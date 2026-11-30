@@ -1,0 +1,294 @@
+// Firestore document shapes (design.md ch.5). Shared by functions and web.
+// Timestamps are typed structurally so both firebase-admin and the web SDK Timestamp fit.
+import type { AccountStatus, AccountType, AuthAccountStatus, ClaimStatus, Stage } from "./constants";
+
+export interface Ts {
+  toMillis(): number;
+}
+
+export interface Committee {
+  code: string;
+  name: string;
+  slug: string;
+  sortOrder: number;
+  claimable: boolean;
+  active: boolean;
+  chairId: string | null;
+  updatedAt?: Ts;
+  updatedBy?: string;
+}
+
+export interface LeaderRedirect {
+  toDeptCode: string;
+  toId: string;
+  reason: string;
+  setBy: { accountId: string; authUid: string };
+  setAt: Ts;
+}
+
+export interface Department {
+  code: string;
+  committeeCode: string;
+  name: string;
+  slug: string;
+  sortOrder: number;
+  claimable: boolean;
+  active: boolean;
+  leaderId: string | null;
+  redirectVersion: number;
+  redirect: LeaderRedirect | null;
+  updatedAt?: Ts;
+  updatedBy?: string;
+}
+
+export interface ItemCode {
+  code: string;
+  departmentCode: string;
+  committeeCode: string;
+  name: string;
+  claimable: boolean;
+  active: boolean;
+  usedCount: number;
+  createdAt?: Ts;
+  createdBy?: string;
+  updatedAt?: Ts;
+  updatedBy?: string;
+}
+
+export interface UserAccount {
+  accountId: string;
+  authUid: string | null;
+  accountType: AccountType;
+  scopeCode: string | null;
+  label: string;
+  status: AccountStatus;
+  registrationRequestNo: number;
+  credentialControl: { epoch: number; opId: string | null } | null;
+  holderRound: number;
+  holderName: string | null;
+  holderPhone: string | null;
+  openAssignments: number;
+  initialLoginUntil: Ts | null;
+  initialLoginFailures: number;
+  createdAt?: Ts;
+  createdBy?: string;
+  lastLoginAt?: Ts | null;
+}
+
+export interface AuthAccount {
+  accountId: string;
+  accountType: AccountType;
+  scopeCode: string | null;
+  status: AuthAccountStatus;
+  createdFor: string; // e.g. "registration" | "password_change" | "password_reset" | "bootstrap" | "operator_recovery" | "reactivation"
+  opId?: string | null;
+  attemptNo?: number | null;
+  enrollingUntil?: Ts | null;
+  createdAt?: Ts;
+  retiredAt?: Ts | null;
+}
+
+export interface NotifyEmail {
+  email: string;
+  status: "pending" | "verified";
+  verifyCodeHash: string | null;
+  verifyExpiresAt: Ts | null;
+  verifyAttempts?: number;
+  addedAt?: Ts;
+  verifiedAt?: Ts | null;
+}
+
+/** Who did something: position account + login uid + holder round/name at that moment. */
+export interface Actor {
+  accountId: string;
+  authUid: string;
+  holderRound: number;
+  holderName: string | null;
+}
+
+export interface StampedActor extends Actor {
+  at: Ts;
+}
+
+export interface Allocation {
+  itemCode: string;
+  itemName: string;
+  description: string;
+  amountCents: number;
+}
+
+export interface ReceiptEntry {
+  receiptId: string;
+  receiptDate: string; // YYYY-MM-DD
+  merchant: string | null;
+  noMerchant?: boolean;
+  merchantKey: string | null;
+  receiptAmountCents: number;
+  fileIds: string[];
+  allocations: Allocation[];
+  claimedCents: number;
+  partialReason: string | null;
+  duplicateException: { reason: string } | null;
+}
+
+export interface Assignee {
+  stage: Stage;
+  accountId: string | null;
+  role: "finance" | null;
+  via: "normal" | "redirect" | "reassign";
+  redirectedFrom: { deptCode: string; accountId: string; redirectVersion: number } | null;
+  since: Ts;
+}
+
+export type Delivery = "pickup" | "mail";
+
+export interface Claim {
+  claimNo: string;
+  draftId: string;
+  status: ClaimStatus;
+  round: number;
+  committeeCode: string;
+  committeeName: string;
+  departmentCode: string;
+  departmentName: string;
+  entries: ReceiptEntry[];
+  totalCents: number;
+  duplicateWarnings: { receiptId: string; kind: "override" | "no_merchant"; reason: string }[];
+  restoreNo: number;
+  duplicateScan: { round: number; status: "pending" | "done" | "partial" | "failed"; at: Ts } | null;
+  claimant: { nameKo: string; nameEn: string; email: string; delivery: Delivery };
+  payee: { nameEn: string } | null;
+  effectivePayee: { nameEn: string; delivery: Delivery };
+  claimantEmailKey: string;
+  usedItemCodes: string[];
+  assignee: Assignee | null;
+  currentAssigneeIds: string[];
+  viewerIds: string[];
+  approvals: { dept: StampedActor | null; chair: StampedActor | null; finance: StampedActor | null };
+  rejection: (StampedActor & { stage: Stage; reason: string }) | null;
+  cancelled: { by: "claimant" | { accountId: string; authUid: string }; reason: string; at: Ts } | null;
+  paymentId: string | null;
+  linkVersion: number;
+  submitterUid: string;
+  submittedAt: Ts;
+  updatedAt: Ts;
+}
+
+export interface ClaimContact {
+  claimantPhone: string;
+  claimantAddress: MailingAddress | null;
+  payeeAddress: MailingAddress | null;
+  effectiveAddress: MailingAddress | null;
+}
+
+export interface MailingAddress {
+  line1: string;
+  line2?: string;
+  city: string;
+  state: string;
+  zip: string;
+}
+
+export interface ClaimFile {
+  fileId: string;
+  path: string;
+  generation: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  pages: number;
+  originalSha256: string;
+  storedSha256: string;
+  fingerprints: string[];
+  thumbnailPath: string | null;
+  addedInRound: number;
+  uploadedAt: Ts;
+}
+
+export interface ClaimRound {
+  round: number;
+  submittedAt: Ts;
+  committeeCode: string;
+  departmentCode: string;
+  entries: ReceiptEntry[];
+  totalCents: number;
+  effectivePayee: { nameEn: string; delivery: Delivery };
+  assignments: { stage: Stage; accountId: string | null; via: Assignee["via"]; since: Ts }[];
+  viewerIds: string[];
+  approvals: Claim["approvals"];
+  rejection: Claim["rejection"];
+}
+
+export type PaymentStatus = "sent" | "deposited" | "void";
+
+export interface Payment {
+  checkNumber: string;
+  idempotencyKey: string;
+  status: PaymentStatus;
+  claimIds: string[];
+  payee: { nameEn: string; delivery: Delivery; mailingAddress: MailingAddress | null };
+  claimantEmailKey: string;
+  totalCents: number;
+  issuedDate: string;
+  memo: string;
+  sentBy: Actor;
+  sentAt: Ts;
+  reminderSchedule: { firstOn: string; everyDays: number };
+  nextReminderOn: string | null;
+  remindersSent: number;
+  blocksNewClaimsFrom: string;
+  deposited: { by: "claimant" | (Actor & { memo: string }); at: Ts } | null;
+  void: {
+    reason: string;
+    physicalStatus: "recovered" | "stop_payment_confirmed" | "pending";
+    by: Actor;
+    at: Ts;
+  } | null;
+}
+
+export type ClaimEventType =
+  | "submitted"
+  | "resubmitted"
+  | "approved"
+  | "rejected"
+  | "cancelled"
+  | "restored"
+  | "redirected"
+  | "reassigned"
+  | "check_sent"
+  | "deposit_reminder"
+  | "deposited"
+  | "payment_void"
+  | "note";
+
+export interface ClaimEvent {
+  type: ClaimEventType;
+  round: number;
+  stage: Stage | null;
+  actor: Actor | "claimant" | "system";
+  reason?: string | null;
+  fromStatus: ClaimStatus | null;
+  toStatus: ClaimStatus | null;
+  at: Ts;
+}
+
+/** Mail recipient spec stored on a mail event (resolved to addresses later, design.md 7.2/7.3). */
+export type MailRecipient =
+  | { kind: "account"; accountId: string; holderRound: number }
+  | { kind: "role"; role: "finance" }
+  | { kind: "admins" }
+  | { kind: "ops" }
+  | { kind: "claimant"; email: string }
+  | { kind: "address"; email: string };
+
+export interface MailEvent {
+  type: string; // template key, see functions/src/mail/templates.ts
+  claimId: string | null;
+  paymentId: string | null;
+  to: MailRecipient[];
+  cc: MailRecipient[];
+  data: Record<string, unknown>; // template data. Never contains link tokens (built at send time).
+  dedupeKey: string | null;
+  status: "pending" | "expanded" | "no_recipient" | "done";
+  createdAt: Ts;
+}

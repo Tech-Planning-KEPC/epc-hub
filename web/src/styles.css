@@ -1,0 +1,103 @@
+/* Shared styles. Breakpoints (design.md 3.1): phone < 640px, tablet 640–1023px, desktop >= 1024px.
+   Areas may add their own CSS files next to their pages; reuse these classes first. */
+:root {
+  --fg: #1d2330;
+  --muted: #5e6675;
+  --line: #d9dde4;
+  --bg: #f6f7f9;
+  --card: #ffffff;
+  --primary: #1f5fbf;
+  --primary-fg: #ffffff;
+  --danger: #b42318;
+  --ok: #1a7f37;
+  --warn: #9a6700;
+  --radius: 10px;
+  font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+  line-height: 1.5;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+h2 { font-size: 1.15rem; margin: 1.25rem 0 0.75rem; }
+h3 { font-size: 1rem; margin: 1rem 0 0.5rem; }
+a { color: var(--primary); }
+
+.page { padding: 1rem; max-width: 1200px; margin: 0 auto; }
+.page.narrow { max-width: 640px; }
+.stack { display: flex; flex-direction: column; gap: 0.75rem; }
+.row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.spacer { flex: 1; }
+.muted { color: var(--muted); font-size: 0.9rem; }
+.error { color: var(--danger); }
+.ok { color: var(--ok); }
+.warn { color: var(--warn); }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; }
+.card + .card { margin-top: 0.75rem; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
+  border: 1px solid var(--line); background: var(--card); color: var(--fg);
+  border-radius: 8px; padding: 0.55rem 0.9rem; font-size: 1rem; cursor: pointer; text-decoration: none;
+  min-height: 44px; /* touch target */
+}
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+.btn.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--primary); }
+.btn.big { padding: 0.9rem 1rem; font-size: 1.05rem; }
+
+.field { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 0.75rem; }
+.field label { font-weight: 600; font-size: 0.95rem; }
+.field input, .field select, .field textarea {
+  font-size: 16px; /* prevents iOS zoom */
+  padding: 0.55rem 0.6rem; border: 1px solid var(--line); border-radius: 8px; background: #fff; width: 100%;
+}
+.field .hint { color: var(--muted); font-size: 0.85rem; }
+.field .err { color: var(--danger); font-size: 0.85rem; }
+
+.badge { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.8rem; background: #eef1f5; }
+.badge.ok { background: #dcfce7; }
+.badge.warn { background: #fef3c7; }
+.badge.danger { background: #fee2e2; }
+
+table.table { width: 100%; border-collapse: collapse; background: var(--card); }
+table.table th, table.table td { border-bottom: 1px solid var(--line); padding: 0.5rem; text-align: left; vertical-align: top; }
+table.table td.num, table.table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.table-wrap { overflow-x: auto; }
+
+.topbar { display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 1rem; background: var(--card); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.topbar .brand { font-weight: 700; }
+.topbar nav { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+
+/* Approver layout: list + detail. Phone: one column, detail replaces list. Desktop: side by side. */
+.split { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+.split .list-item { display: block; padding: 0.75rem; border-bottom: 1px solid var(--line); color: inherit; text-decoration: none; }
+.split .list-item.active { background: #eef4ff; }
+
+/* Action bar: fixed to the bottom on phones (design 3.1), inline on larger screens. */
+.action-bar { display: flex; gap: 0.5rem; }
+@media (max-width: 639px) {
+  .action-bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 0.6rem; background: var(--card); border-top: 1px solid var(--line); z-index: 10; }
+  .action-bar .btn { flex: 1; }
+  .has-action-bar { padding-bottom: 80px; }
+  .hide-phone { display: none !important; }
+}
+@media (min-width: 640px) {
+  .only-phone { display: none !important; }
+}
+@media (min-width: 1024px) {
+  .split { grid-template-columns: minmax(300px, 380px) 1fr; }
+  .only-narrow { display: none !important; }
+}
+
+.dropzone { border: 2px dashed var(--line); border-radius: var(--radius); padding: 1.25rem; text-align: center; color: var(--muted); }
+.dropzone.over { border-color: var(--primary); background: #eef4ff; }
+
+@media print {
+  .no-print, .topbar, .action-bar { display: none !important; }
+  body { background: #fff; }
+  .page { max-width: none; padding: 0; }
+}

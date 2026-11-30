@@ -1,0 +1,74 @@
+// Mail event types (design.md 7.1). Producers enqueue with lib/mailEvents.enqueueMail({ type, ... });
+// the mail module renders one template per type and builds claimant links at send time (never stored).
+// `data` fields listed per type are what producers must provide (plus claimId/paymentId on the event).
+//
+// Links in mail:
+//  - Claimant links (view/edit/cancel/deposit) are minted by the mail module at send time from the claim/payment
+//    docs (current round, linkVersion, paymentId) using lib/links.signToken. Producers pass nothing.
+//  - One-time account links (registration complete, password reset, mail-sender confirm) are passed as
+//    data.link = { purpose, path, ttlDays, payload } (see OneTimeLinkSpec). The mail module signs
+//    { p: purpose, exp, ...payload } at send time. The payload must make the token verifiable against current
+//    state (e.g. accountId + registrationRequestNo) so that a reissue invalidates older links. Never put a
+//    token string itself in mailEvents.
+
+export const MAIL_TYPES = {
+  // claimant
+  claimant_email_code: "data: { code, minutes } — to: address. Code mail for email verification (claimant).",
+  claim_received: "to: claimant. data: { claimNo, totalCents, departmentName }. Links: view.",
+  claim_rejected:
+    "to: claimant; cc: accounts that processed earlier stages (cc template has NO claimant links). data: { claimNo, round, stage, reason, departmentName, totalCents }. Links: view+edit+cancel if canRevise(round), else view+cancel.",
+  claim_reject_reminder_30: "to: claimant. data: { claimNo, round }. Links: view+edit+cancel.",
+  claim_autocancel_warning_83: "to: claimant. data: { claimNo, round }. Links: view+edit+cancel.",
+  claim_cancelled: "to: claimant. data: { claimNo, by: 'claimant'|'auto', reason? }. Links: view.",
+  claim_restored: "to: claimant; cc: admins. data: { claimNo, round, reason }. Links: view+edit+cancel.",
+  check_sent: "to: claimant. data: { checkNumber, totalCents, claimNos[], delivery }. Links: view+deposit (paymentId).",
+  deposit_reminder: "to: claimant. data: { checkNumber, totalCents, claimNos[], reminderNo }. Links: view+deposit. dedupeKey: deposit_reminder:{paymentId}:{n}.",
+  deposit_links_resend: "to: claimant. Built by requestClaimLinks; data: { items: [{claimId, claimNo, purposes[]}] }.",
+  deposited: "to: claimant. data: { checkNumber, claimNos[] }.",
+  payment_void: "to: claimant. data: { checkNumber, claimNos[], reason }.",
+
+  // approvers
+  approval_request:
+    "to: assigned account. data: { claimNo, stage, round, departmentName, committeeName, totalCents, claimantName, redirectedFromDeptName?, isResubmit }. Recheck before send: still assigned to that account at that stage and holderRound unchanged.",
+  finance_review_request: "to: role finance. data: { claimNo, departmentName, totalCents }.",
+  chair_unavailable: "to: admins + ops. data: { claimNo, committeeName }. Chair account not active when assigned.",
+  admin_queue_entered: "to: admins + ops. data: { claimNo, committeeName } (Q25).",
+  unregistered_leader_pending:
+    "to: committee chair; cc: admins. data: { departmentName, deptCode, count }. dedupeKey: unregistered_leader:{deptCode}:{pacificDate}.",
+  redirect_changed: "to: target leader; cc: chair. data: { departmentName, targetDepartmentName, action: 'set'|'cleared'|'auto_cleared', reason? }.",
+  reassigned: "to: new account; cc: admins. data: { claimNo, stage, reason }.",
+  stale_approval_reminder: "to: assigned account. data: { claimNo, days }.",
+  check_pending_overdue: "to: role finance. data: { count }.",
+  unpaid_checks_weekly: "to: role finance (fallback ops). data: { items: [{checkNumber, claimNos[], sentOn}] }.",
+
+  // accounts
+  registration_request: "to: approver (chair for dept accounts, else admins). data: { accountId, label, holderName }.",
+  registration_approved: "to: address (applicant's verified email). data.link: { purpose: 'register_complete', path: PATHS.registerComplete, ttlDays, payload: { a: accountId, n: registrationRequestNo, ... } }.",
+  registration_rejected: "to: address. data: { accountId, reason }.",
+  registration_completed: "to: admins (+ chair for dept). data: { accountId, label, holderName }.",
+  registration_escalated: "to: admins; cc: original approver. data: { accountId }.",
+  password_reset_request: "to: approver. data: { accountId }.",
+  password_reset_link: "to: address. data.link: { purpose: 'password_reset', path: PATHS.passwordComplete, ttlDays, payload }.",
+  reset_blocked_pending: "to: account holder; cc: admins. data: { accountId, openCount }. dedupeKey: reset_blocked:{accountId}:{pacificDate}.",
+  notify_email_code: "to: address. data: { code, minutes, accountId }.",
+  notify_email_removed: "to: address. data: { accountId, by: 'self'|'admin' }.",
+  notify_test: "to: account. data: { accountId }.",
+  initial_login_expired: "to: admins. data: { accountIds[] }.",
+  credential_op_stuck: "to: admins (fallback ops). data: { count }.",
+  last_finance_quarantined: "to: admins + ops. data: { openWork }.",
+
+  // operations
+  mail_sender_test: "to: address (requesting admin's notify email). Uses PENDING sender. data.link: { purpose: 'mail_sender_confirm', path: PATHS.adminMailConfirm, ttlDays: 1/48, payload: { changeId, accountId, baseVersion } }.",
+  mail_failures_summary: "to: admins + ops. data: { count }.",
+  mail_daily_volume_warning: "to: admins. data: { count }.",
+  job_failed: "to: admins + ops. data: { job, error }.",
+} as const;
+
+export type MailType = keyof typeof MAIL_TYPES;
+
+export interface OneTimeLinkSpec {
+  purpose: string;
+  path: string;
+  ttlDays: number;
+  payload: Record<string, string | number>;
+}

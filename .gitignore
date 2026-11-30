@@ -19,3 +19,8 @@ seed/private/
 .DS_Store
 .vscode/
 .idea/
+functions/lib/
+web/dist/
+.emu-*
+coverage/
+*.tsbuildinfo
