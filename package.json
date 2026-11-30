@@ -1,7 +1,12 @@
 {
   "name": "epc-claims",
   "private": true,
-  "workspaces": ["functions", "web", "tests/rules"],
+  "workspaces": [
+    "functions",
+    "web",
+    "tests/rules",
+    "tests/e2e"
+  ],
   "scripts": {
     "build": "npm run build -w functions && npm run build -w web",
     "typecheck": "npm run typecheck -w functions && npm run typecheck -w web",
