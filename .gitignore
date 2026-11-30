@@ -31,3 +31,5 @@ tests/e2e/playwright-report/
 .emu-e2e*
 !web/.env.dev
 !web/.env.prod
+!functions/.env.epc-claims-dev
+!functions/.env.epc-claims-prod

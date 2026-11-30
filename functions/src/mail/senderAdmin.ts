@@ -1,6 +1,7 @@
 // Admin sender change (design.md 7.2 관리자의 발송 설정 변경, Q20):
 // request (pending + test mail with the pending config) → same admin confirms via the one-time link → apply.
 // The app password is only ever passed to Secret Manager as a NEW version; only its number is stored.
+import { MAIL_ADMIN_SA } from "../lib/serviceAccounts";
 import { z } from "zod";
 import { PATHS } from "../shared/urls";
 import { pacificDate } from "../shared/time";
@@ -77,6 +78,7 @@ async function precheck(s: StaffSession) {
 
 export const adminUpdateMailSenderDef = defineCallable(
   {
+    options: MAIL_ADMIN_SA ? { serviceAccount: MAIL_ADMIN_SA } : undefined,
     schema: z.object({
       mode: z.enum(["alias", "mailbox"]),
       fromAddress: z.string().trim().max(254),

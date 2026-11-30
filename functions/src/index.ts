@@ -1,8 +1,9 @@
 // Cloud Functions entry point. Each module owns its folder and re-exports its functions from its index.ts.
 import { setGlobalOptions } from "firebase-functions/v2";
 import { REGION } from "./shared/constants";
+import { RUNTIME_SA } from "./lib/serviceAccounts";
 
-setGlobalOptions({ region: REGION, maxInstances: 10 });
+setGlobalOptions({ region: REGION, maxInstances: 10, ...(RUNTIME_SA ? { serviceAccount: RUNTIME_SA } : {}) });
 
 export * from "./accounts";
 export * from "./codes";

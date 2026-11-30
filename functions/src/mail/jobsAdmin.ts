@@ -1,4 +1,5 @@
 // Admin screens for mail jobs: list failed/retry/unknown jobs, retry a failed job (design.md 7.2 step 4, 11장).
+import { MAIL_SEND_SA } from "../lib/serviceAccounts";
 import { z } from "zod";
 import { defineCallable } from "../lib/callable";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
@@ -49,7 +50,7 @@ export const adminListMailJobsDef = defineCallable(
 );
 
 /** Put a failed job back in the queue with a fresh retry schedule, then try it once right away. */
-export const adminRetryMailJobDef = defineCallable({ schema: z.object({ jobId: z.string().min(1).max(1500) }) }, async (data, req) => {
+export const adminRetryMailJobDef = defineCallable({ schema: z.object({ jobId: z.string().min(1).max(1500) }), options: MAIL_SEND_SA ? { serviceAccount: MAIL_SEND_SA } : undefined }, async (data, req) => {
   const s = await requireStaff(req, { types: ["admin"] });
   const ref = db.doc(`mailJobs/${data.jobId}`);
   await db.runTransaction(async (tx) => {
