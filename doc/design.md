@@ -1633,7 +1633,7 @@ Firebase 설정은 아직 하지 않았고, 설정할 사람이 Firebase에 익�
 | **A2** | **프로젝트 만들기**. Google Analytics는 끈다. 최종 **프로젝트 ID**를 Claude에게 알려 준다 | Firebase 콘솔 → 프로젝트 추가 | M1 |
 | **A3** | **Blaze 요금제로 업그레이드**, 결제 계정 연결, **예산 알림**(월 $10, $25). Storage를 만들려면 Blaze가 먼저 필요하다 | Firebase 콘솔 요금제 / Google Cloud 콘솔 → 결제 | M1 |
 | **A4** | **웹 앱 등록**. 나오는 `firebaseConfig` 값을 Claude에게 붙여 넣는다(비밀 아님) | Firebase 콘솔 → 프로젝트 개요 → 웹(`</>`) | M1 |
-| **A5** | **Authentication**: **이메일/비밀번호**와 **익명** 사용 설정, 비밀번호 정책(10자 이상). **Identity Platform으로 업그레이드**하고 이메일 열거 보호를 켜고, **2단계 인증에서 TOTP를 사용 설정**한다(관리자용, Q7)(새 로그인 차단 함수와 관리자 2단계 인증에 필요, Q34. 이미 발급된 업무 세션을 끊는 것은 로그인 연결 폐기(9.12절)의 몫이다). **익명 계정 자동 정리는 꺼 둔다**(9.11절, 앱 작업이 대신 정리). 이미 켜져 있었다면 끄기 전에 삭제 예정 계정에 열린 초안이 있는지 확인한다 | Firebase 콘솔 → Authentication → 설정 | M1 |
+| **A5** | **Authentication**: **이메일/비밀번호**와 **익명** 사용 설정. 콘솔의 비밀번호 정책은 기본값으로 둔다(비밀번호는 서버 함수만 정하고, 10자 이상·흔한 비밀번호 거부는 함수가 검사한다, 9.11절). **Identity Platform으로 업그레이드**하고 이메일 열거 보호를 켜고, **2단계 인증에서 TOTP를 사용 설정**한다(관리자용, Q7)(새 로그인 차단 함수와 관리자 2단계 인증에 필요, Q34. 이미 발급된 업무 세션을 끊는 것은 로그인 연결 폐기(9.12절)의 몫이다). **익명 계정 자동 정리는 꺼 둔다**(9.11절, 앱 작업이 대신 정리). 이미 켜져 있었다면 끄기 전에 삭제 예정 계정에 열린 초안이 있는지 확인한다. TOTP와 익명 자동 정리는 콘솔에 스위치가 없으므로 Identity Platform 관리 API(`projects/{id}/config` PATCH, `mfa.providerConfigs`·`autodeleteAnonymousUsers`)로 설정하고, 같은 API로 읽어 확인한다 | Firebase 콘솔 → Authentication → 설정, Identity Platform 관리 API | M1 |
 | **A6** | **Firestore**: 위치 **`us-west1`** (나중에 바꿀 수 없음), 프로덕션 모드 | Firebase 콘솔 → Firestore Database | M1 |
 | **A7** | **Storage**: 위치 `us-west1`, 프로덕션 모드 | Firebase 콘솔 → Storage | M1 |
 | **A8** | **개발자를 프로젝트 멤버로 추가** (편집자) | Firebase 콘솔 → 프로젝트 설정 → 사용자 및 권한 | M1 |
