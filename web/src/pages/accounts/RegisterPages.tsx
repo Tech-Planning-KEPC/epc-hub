@@ -7,7 +7,8 @@ import { LIMITS } from "@shared/constants";
 import { auth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { ErrorLine, NewPasswordFlow, type FlowResult } from "./components";
-import { ACCOUNT_TYPE_TEXT, messageOf, REGISTER_TOKEN_KEY, takeHashToken } from "./flows";
+import { ACCOUNT_TYPE_TEXT, messageOf, REGISTER_TOKEN_KEY, scopeOf, takeHashToken } from "./flows";
+import { StaffKakaoNotice } from "./KakaoNotice";
 
 interface RegisterInfo {
   token: string;
@@ -58,6 +59,7 @@ export function RegisterPage() {
     return (
       <main className="page narrow">
         <h1>담당자 등록 신청</h1>
+        <StaffKakaoNotice url={window.location.origin + PATHS.initialLogin} />
         <p>등록 신청 시간이 지났거나 처음 로그인을 하지 않았습니다.</p>
         <Link className="btn primary" to={PATHS.initialLogin}>처음 로그인으로</Link>
       </main>
@@ -119,6 +121,7 @@ export function RegisterPage() {
   return (
     <main className="page narrow">
       <h1>담당자 등록 신청</h1>
+      <StaffKakaoNotice url={window.location.origin + PATHS.initialLogin} />
       <div className="card">
         <p style={{ margin: 0 }}>
           <b>{info.label}</b> ({ACCOUNT_TYPE_TEXT[info.accountType] ?? info.accountType} 계정, 아이디 <code>{info.accountId}</code>)
@@ -214,6 +217,7 @@ function LinkCompletePage({ title, storageKey, fn, intro }: { title: string; sto
   return (
     <main className="page narrow">
       <h1>{title}</h1>
+      {!done && <StaffKakaoNotice url={`${window.location.origin}${window.location.pathname}#t=${encodeURIComponent(token)}`} />}
       {done ? (
         <CompletedView
           openAssignments={done.openAssignments}
@@ -228,6 +232,8 @@ function LinkCompletePage({ title, storageKey, fn, intro }: { title: string; sto
           <NewPasswordFlow
             start={start}
             submitLabel="비밀번호 정하기"
+            persistKey={storageKey}
+            scope={scopeOf(token)}
             onDone={(r) => {
               sessionStorage.removeItem(storageKey);
               setDone({ openAssignments: r.openAssignments });
@@ -294,6 +300,7 @@ export function PasswordForgotPage() {
   return (
     <main className="page narrow">
       <h1>비밀번호를 잊었어요</h1>
+      <StaffKakaoNotice />
       {sent ? (
         <div className="card">
           <p>요청을 접수했습니다. 승인자가 확인 후 연락드립니다.</p>

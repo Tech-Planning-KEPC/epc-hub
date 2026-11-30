@@ -94,7 +94,7 @@ describe("submitClaim with real routing / reserve / eligibility", () => {
     ]);
     expect(mails.find((m) => m.type === "claim_received")!.to).toEqual([{ kind: "claimant", email: "first@example.com" }]);
 
-    // duplicate scan job queued (enqueueDuplicateScan after commit)
+    // duplicate scan job queued in the commit transaction
     expect((await db.doc(`scanJobs/${claimId}_1`).get()).data()).toMatchObject({ kind: "scan", claimId, round: 1, status: "queued" });
     expect((await db.doc(`drafts/${d1}`).get()).data()!.status).toBe("submitted");
 

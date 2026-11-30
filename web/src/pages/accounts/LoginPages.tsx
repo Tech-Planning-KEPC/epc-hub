@@ -18,6 +18,7 @@ import { auth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { useSession } from "../../lib/session";
 import { ErrorLine } from "./components";
+import { StaffKakaoNotice } from "./KakaoNotice";
 import { messageOf, reasonOf, REGISTER_TOKEN_KEY } from "./flows";
 
 const GENERIC = "아이디 또는 비밀번호가 맞지 않습니다.";
@@ -96,6 +97,7 @@ export function LoginPage() {
   return (
     <main className="page narrow">
       <h1>로그인</h1>
+      <StaffKakaoNotice />
       <p className="muted">부장·위원장·재정부·관리자 계정으로 로그인합니다. 청구서를 쓰는 분은 로그인하지 않아도 됩니다.</p>
       {loc.state?.notice && <p className="ok">{loc.state.notice}</p>}
       <form className="card" onSubmit={submit}>
@@ -157,6 +159,7 @@ export function InitialLoginPage() {
   return (
     <main className="page narrow">
       <h1>처음 로그인 (담당자 등록)</h1>
+      <StaffKakaoNotice />
       <div className="card stack">
         <p>
           새로 담당을 맡으셨다면, 안내받은 <b>아이디</b>와 <b>처음 비밀번호</b>로 로그인해 등록을 신청합니다. 처음 비밀번호는 <b>아이디와 같습니다</b>.

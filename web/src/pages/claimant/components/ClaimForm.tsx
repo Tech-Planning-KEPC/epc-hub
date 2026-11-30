@@ -11,6 +11,7 @@ import { errorText } from "../../../lib/errors";
 import { ApiError } from "../../../lib/api";
 import { ReceiptCard, type ConflictKind } from "./ReceiptCard";
 import { ClaimantSection } from "./ClaimantSection";
+import { dropIndex, moveTo } from "../lib/reorder";
 
 interface Props {
   draftId: string;
@@ -83,14 +84,28 @@ export function ClaimForm(p: Props) {
     });
   }
 
-  function move(i: number, dir: -1 | 1) {
+  // 카드 순서 = 출력물의 영수증 순서 (8.1). 위/아래 버튼(휴대폰·키보드)과 끌어서 옮기기가 같은 함수를 쓴다.
+  function moveReceipt(rid: string, to: (from: number) => number) {
     setForm((f) => {
-      const rs = [...f.receipts];
-      const j = i + dir;
-      if (j < 0 || j >= rs.length) return f;
-      [rs[i], rs[j]] = [rs[j], rs[i]];
-      return { ...f, receipts: rs };
+      const from = f.receipts.findIndex((x) => x.receiptId === rid);
+      if (from < 0) return f;
+      const rs = moveTo(f.receipts, from, to(from));
+      return rs === f.receipts ? f : { ...f, receipts: rs };
     });
+  }
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dropMark, setDropMark] = useState<{ rid: string; after: boolean } | null>(null);
+  function endDrag() {
+    setDragId(null);
+    setDropMark(null);
+  }
+  function dropOn(overRid: string, after: boolean) {
+    const src = dragId;
+    endDrag();
+    if (!src || src === overRid) return;
+    const over = form.receipts.findIndex((x) => x.receiptId === overRid);
+    if (over < 0) return;
+    moveReceipt(src, (from) => dropIndex(from, over, after));
   }
 
   // 작성 중에는 이 청구서 안의 카드끼리 같은 파일·같은 정보가 있는지 바로 알려 준다 (checkDraftDuplicates).
@@ -164,7 +179,15 @@ export function ClaimForm(p: Props) {
           showErrors={showErrors}
           onChange={(nr) => updateReceipt(r.receiptId, () => nr)}
           onRemove={() => removeReceipt(r)}
-          onMove={(d) => move(i, d)}
+          onMove={(d) => moveReceipt(r.receiptId, (from) => from + d)}
+          dragging={dragId === r.receiptId}
+          dropMark={dragId && dragId !== r.receiptId && dropMark?.rid === r.receiptId ? (dropMark.after ? "after" : "before") : null}
+          onCardDragStart={() => setDragId(r.receiptId)}
+          onCardDragOver={(after) =>
+            setDropMark((m) => (m?.rid === r.receiptId && m.after === after ? m : { rid: r.receiptId, after }))
+          }
+          onCardDrop={(after) => dropOn(r.receiptId, after)}
+          onCardDragEnd={endDrag}
           onAddFiles={(fs) => addFiles(r.receiptId, fs)}
           onRemoveFile={(f) => removeFile(r.receiptId, f)}
           onOpenFile={p.onOpenFile}

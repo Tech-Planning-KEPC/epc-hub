@@ -15,7 +15,7 @@
 //   settings/admins  { active: [] }                       (9.9 마지막 관리자 보호; bootstrap-admin adds the first)
 //                    An existing doc whose `active` is not an array is repaired to []; a real list is never touched.
 //   settings/mail    { version: 0, active: null, pending: null, previous: null }  (7.2; the operator fills
-//                    `active` at G3 through the admin sender-change flow)
+//                    `active` at G3 with scripts/init-mail-sender.ts; the admin flow needs a working sender)
 // Real projects use Application Default Credentials (`gcloud auth application-default login`).
 import { pathToFileURL } from "node:url";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";

@@ -51,6 +51,10 @@ function claimantLinks(c: TemplateCtx): Block[] {
   ];
 }
 
+/** Missing round counts as round 1 (same default as claim_rejected). */
+const revisable = (c: TemplateCtx) => canRevise(Number(c.data.round) || 1);
+const NO_MORE_REVISION = "제출 가능한 횟수(10회)를 모두 사용하여 더 이상 다시 제출할 수 없습니다. 필요하면 청구를 취소해 주세요.";
+
 function paymentLinks(c: TemplateCtx): Block[] {
   if (c.cc) return [];
   return [
@@ -97,22 +101,26 @@ const T: Record<MailType, Template> = {
         blocks.push({ p: "내용을 고쳐서 다시 제출하실 수 있습니다. 반려 후 90일 안에 다시 제출하지 않으면 자동으로 취소됩니다." });
         if (nextSubmissionIsLast(round)) blocks.push({ p: "다음 제출이 마지막 기회입니다(최대 10회)." });
       } else {
-        blocks.push({ p: "제출 가능한 횟수(10회)를 모두 사용하여 더 이상 다시 제출할 수 없습니다. 필요하면 청구를 취소해 주세요." });
+        blocks.push({ p: NO_MORE_REVISION });
       }
     }
     return { subject: `청구 ${str(c.data.claimNo)} 반려 안내`, blocks: [...blocks, ...claimantLinks(c)] };
   },
-  claim_reject_reminder_30: (c) => ({
-    subject: `청구 ${str(c.data.claimNo)} 수정 안내`,
-    blocks: [
-      { p: `반려된 청구 ${str(c.data.claimNo)}이(가) 30일째 수정되지 않았습니다. 반려 후 90일이 지나면 자동으로 취소됩니다.` },
-      ...claimantLinks(c),
-    ],
-  }),
+  claim_reject_reminder_30: (c) => {
+    const blocks: Block[] = [{ p: `반려된 청구 ${str(c.data.claimNo)}이(가) 30일째 수정되지 않았습니다. 반려 후 90일이 지나면 자동으로 취소됩니다.` }];
+    // Same canRevise result as every other surface (6.6): after the last round only cancel is offered.
+    if (!c.cc && !revisable(c)) blocks.push({ p: NO_MORE_REVISION });
+    return { subject: `청구 ${str(c.data.claimNo)} 수정 안내`, blocks: [...blocks, ...claimantLinks(c)] };
+  },
   claim_autocancel_warning_83: (c) => ({
     subject: `청구 ${str(c.data.claimNo)} 자동 취소 예정`,
     blocks: [
-      { p: `반려된 청구 ${str(c.data.claimNo)}이(가) 7일 뒤 자동으로 취소됩니다. 계속 청구하시려면 그 전에 수정해서 다시 제출해 주세요.` },
+      {
+        p:
+          c.cc || revisable(c)
+            ? `반려된 청구 ${str(c.data.claimNo)}이(가) 7일 뒤 자동으로 취소됩니다. 계속 청구하시려면 그 전에 수정해서 다시 제출해 주세요.`
+            : `반려된 청구 ${str(c.data.claimNo)}이(가) 7일 뒤 자동으로 취소됩니다. ${NO_MORE_REVISION}`,
+      },
       ...claimantLinks(c),
     ],
   }),
@@ -150,6 +158,7 @@ const T: Record<MailType, Template> = {
     subject: `수표 ${str(c.data.checkNumber)} 디파짓 확인 요청`,
     blocks: [
       { p: "보내 드린 수표의 디파짓 완료가 아직 확인되지 않았습니다. 입금하셨다면 아래 버튼을 눌러 알려 주세요. 발송 후 30일이 지나면 새 청구를 하실 수 없습니다." },
+      { p: "이미 디파짓 완료를 누르셨다면 이 메일은 무시하세요." },
       { kv: [["수표 번호", str(c.data.checkNumber)], ["금액", money(c.data.totalCents)], ["청구 번호", nos(c.data.claimNos)]] },
       ...paymentLinks(c),
     ],
@@ -463,7 +472,7 @@ function jobFailed(c: TemplateCtx): TemplateOut {
     default:
       return {
         subject: `예약 작업 실패: ${job}`,
-        blocks: [{ p: `예약 작업 ${job}이(가) 끝나지 않았거나 실패했습니다.` }, { kv: [["오류", str(c.data.error).slice(0, 300)]] }, ...app(c, PATHS.adminHome)],
+        blocks: [{ p: `예약 작업 ${job}이(가) 끝나지 않았거나 실패했습니다.` }, { kv: [["오류", str(c.data.error).slice(0, 300)]] }, ...app(c, PATHS.adminAudit)],
       };
   }
 }

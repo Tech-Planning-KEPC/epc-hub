@@ -7,6 +7,7 @@ import { pacificDate } from "../shared/time";
 import { db } from "../lib/firebase";
 import { enqueueMail } from "../lib/mailEvents";
 import { accountRecipient, incOpen, isActiveUser, newAssignee, orgIsActive, orgUsable, userRef } from "./common";
+import { countRedirected } from "./redirect";
 
 export interface DeptAssignmentContext {
   claimId: string;
@@ -127,6 +128,8 @@ export async function prepareDeptAssignment(
           mode === "redirect" ? { deptCode: dept.code, accountId: leaderId, redirectVersion: dept.redirectVersion ?? 0 } : null,
       });
       incOpen(tx2, assignedTo.accountId, 1);
+      // Redirect history: claims routed through the redirect count toward its period (6.3 이력의 건수).
+      if (mode === "redirect") countRedirected(tx2, dept, "routedCount");
 
       if (mode === "waiting") {
         if (!pendingNoticeExists) {

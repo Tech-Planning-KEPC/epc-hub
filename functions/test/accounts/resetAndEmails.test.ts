@@ -7,7 +7,8 @@ import { auth, db, Timestamp } from "../../src/lib/firebase";
 import { adminSendPasswordResetLinkDef, decidePasswordResetDef, requestPasswordResetDef, verifyRecoveryCodeDef } from "../../src/accounts/passwordReset";
 import { completePasswordResetDef, changePasswordDef } from "../../src/accounts/credentialFns";
 import { addNotifyEmailDef, removeNotifyEmailDef, verifyNotifyEmailDef, listMyNotifyEmailsDef, adminRemoveNotifyEmailDef, updateMyProfileDef } from "../../src/accounts/profile";
-import { listRegistrationRequestsDef } from "../../src/accounts/registration";
+import { expireStaleRegistrations, listRegistrationRequestsDef, RESET_EXPIRE_GRACE_MS } from "../../src/accounts/registration";
+import { RESET_LINK_HOURS } from "../../src/accounts/passwordReset";
 import { getLoginEmailDef, LOGIN_EMAIL_MIN_MS } from "../../src/accounts/login";
 import { hasOpenDraft, runCleanupAnonymousUsers, runCleanupAuthAccounts } from "../../src/accounts/cleanup";
 import { draftRef, newDraftDoc } from "../../src/claimant/drafts";
@@ -49,6 +50,23 @@ describe("password reset, notify emails, login email, cleanup", () => {
     await removeNotifyEmailDef.handler(staffReq({ emailId }, leadUid));
     await expectReason(completePasswordResetDef.handler(noAuthReq({ requestId: rid(), token, newPassword: "fresh new phrase" })), "link_invalid");
     expect((await user("lead-a")).authUid).toBe(oldUid);
+    // The request itself is voided (so a still-queued link mail can be dropped at send time) and leaves the inbox.
+    expect((await db.doc(`registrationRequests/${req.requestId}`).get()).get("status")).toBe("superseded");
+    expect((await listRegistrationRequestsDef.handler(staffReq({}, chairUid))).requests).toHaveLength(0);
+  });
+
+  it("approved resets whose link can no longer be used expire in the daily job and leave the inbox", async () => {
+    await seedActiveAccount("lead-a", "dept", "10.1");
+    await addVerifiedNotifyEmail("lead-a", "kim@example.com");
+    const emails = await db.collection("users/lead-a/notifyEmails").get();
+    const sent = await adminSendPasswordResetLinkDef.handler(staffReq({ accountId: "lead-a", method: "대면", emailId: emails.docs[0].id }, adminUid, { totp: true }));
+    await requestPasswordResetDef.handler(noAuthReq({ accountId: "lead-a" })); // a pending one stays
+    expect(await expireStaleRegistrations()).toBe(0);
+    const later = Date.now() + (RESET_LINK_HOURS * 3600_000 + RESET_EXPIRE_GRACE_MS) + 60_000;
+    expect(await expireStaleRegistrations(later)).toBe(1);
+    expect((await db.doc(`registrationRequests/${sent.requestId}`).get()).get("status")).toBe("expired");
+    const inbox = await listRegistrationRequestsDef.handler(staffReq({}, adminUid, { totp: true }));
+    expect(inbox.requests.map((r: any) => r.status)).toEqual(["pending"]);
   });
 
   it("reset completes as a new login; the link is single use", async () => {

@@ -90,7 +90,9 @@ describe("submitClaim", () => {
     expect(mails).toHaveLength(1);
     expect(mails[0].to).toEqual([{ kind: "claimant", email: "Hong@Example.com" }]);
     expect(JSON.stringify(mails[0].data)).not.toMatch(/token|#t=/);
-    expect(fake.scanCalls).toEqual([{ claimId: res.claimId, round: 1 }]);
+    // 6.8: the duplicate-scan job is written in the commit transaction (not after it).
+    expect(fake.scanCalls).toEqual([]);
+    expect((await db.doc(`scanJobs/${res.claimId}_1`).get()).data()).toMatchObject({ kind: "scan", claimId: res.claimId, round: 1, attempts: 0, status: "queued" });
     expect(fake.reserveCalls[0].mode).toBe("submit");
     const d = (await db.doc(`drafts/${draftId}`).get()).data()!;
     expect(d).toMatchObject({ status: "submitted", lock: null, claimId: res.claimId });

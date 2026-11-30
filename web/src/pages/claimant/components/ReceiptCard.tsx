@@ -1,10 +1,12 @@
 // One receipt card (design.md 8.1 step 3): files (camera / album / picker / drag & drop), date, merchant or
 // [상호 없음], receipt amount, item allocations, [항목 나누기], [일부만 청구], and duplicate notices.
+// Cards are reordered by dragging the header handle (desktop) or with the ▲/▼ buttons (phones, keyboard, screen readers).
 import { useRef, useState, type DragEvent } from "react";
 import { LIMITS } from "@shared/constants";
 import { formatCents, parseDollarsToCents } from "@shared/money";
 import { addDays, pacificDate } from "@shared/time";
 import type { PubItem } from "../lib/codes";
+import { CARD_DRAG_TYPE } from "../lib/reorder";
 import { autoAllocation, claimedCents, newKey, receiptProblems, type UiFile, type UiReceipt } from "../lib/formModel";
 
 export type ConflictKind = "same_file" | "same_file_in_claim" | "same_info" | "same_info_in_claim";
@@ -28,16 +30,32 @@ interface Props {
   onChange: (r: UiReceipt) => void;
   onRemove: () => void;
   onMove: (dir: -1 | 1) => void;
+  /** This card is the one being dragged. */
+  dragging?: boolean;
+  /** Where the dragged card would land relative to this card. */
+  dropMark?: "before" | "after" | null;
+  onCardDragStart?: () => void;
+  onCardDragOver?: (after: boolean) => void;
+  onCardDrop?: (after: boolean) => void;
+  onCardDragEnd?: () => void;
   onAddFiles: (files: File[]) => void;
   onRemoveFile: (f: UiFile) => void;
   onOpenFile: (f: UiFile) => void;
 }
+
+const isCardDrag = (e: DragEvent) => Array.from(e.dataTransfer.types).includes(CARD_DRAG_TYPE);
+/** Lower half of the card → drop after it, upper half → before it. */
+const isAfter = (e: DragEvent<HTMLElement>) => {
+  const box = e.currentTarget.getBoundingClientRect();
+  return e.clientY > box.top + box.height / 2;
+};
 
 export function ReceiptCard(p: Props) {
   const r = p.receipt;
   const set = (patch: Partial<UiReceipt>) => p.onChange({ ...r, ...patch });
   const camRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
+  const cardRef = useRef<HTMLElement>(null);
   const [over, setOver] = useState(false);
   const today = pacificDate(new Date());
   const problems = p.showErrors ? receiptProblems(r, today) : [];
@@ -54,6 +72,7 @@ export function ReceiptCard(p: Props) {
     p.onAddFiles([...list].slice(0, LIMITS.filesPerReceipt - r.files.length));
   };
   const onDrop = (e: DragEvent) => {
+    if (isCardDrag(e)) return; // a card dropped on the file zone: let the card handler below reorder
     e.preventDefault();
     setOver(false);
     pick(e.dataTransfer.files);
@@ -63,8 +82,40 @@ export function ReceiptCard(p: Props) {
     set({ allocations: r.allocations.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
 
   return (
-    <section className={`card receipt-card${p.conflicts.length ? " has-conflict" : ""}`} aria-label={`영수증 ${p.index + 1}`}>
+    <section
+      ref={cardRef}
+      className={`card receipt-card${p.conflicts.length ? " has-conflict" : ""}${p.dragging ? " dragging" : ""}${p.dropMark ? ` drop-${p.dropMark}` : ""}`}
+      aria-label={`영수증 ${p.index + 1}`}
+      onDragOver={(e) => {
+        if (!isCardDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        p.onCardDragOver?.(isAfter(e));
+      }}
+      onDrop={(e) => {
+        if (!isCardDrag(e)) return;
+        e.preventDefault();
+        p.onCardDrop?.(isAfter(e));
+      }}
+    >
       <div className="row">
+        {p.count > 1 && (
+          <span
+            className="drag-handle hide-phone"
+            draggable
+            title="끌어서 순서 바꾸기"
+            aria-hidden="true"
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData(CARD_DRAG_TYPE, r.receiptId);
+              if (cardRef.current) e.dataTransfer.setDragImage(cardRef.current, 24, 24);
+              p.onCardDragStart?.();
+            }}
+            onDragEnd={() => p.onCardDragEnd?.()}
+          >
+            ⠿
+          </span>
+        )}
         <h3 style={{ margin: 0 }}>영수증 {p.index + 1}</h3>
         <span className="spacer" />
         <button className="btn ghost" aria-label="위로" disabled={p.index === 0} onClick={() => p.onMove(-1)}>▲</button>
@@ -111,7 +162,11 @@ export function ReceiptCard(p: Props) {
               </div>
               <div
                 className={`dropzone hide-phone${over ? " over" : ""}`}
-                onDragOver={(e) => (e.preventDefault(), setOver(true))}
+                onDragOver={(e) => {
+                  if (isCardDrag(e)) return;
+                  e.preventDefault();
+                  setOver(true);
+                }}
                 onDragLeave={() => setOver(false)}
                 onDrop={onDrop}
               >

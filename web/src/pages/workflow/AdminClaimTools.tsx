@@ -1,4 +1,5 @@
-// Admin tools on the claim detail: reassign the current approver (6.1) and restore a cancelled claim (6.6).
+// Admin tools on the claim detail: reassign the current approver (6.1), restore a cancelled claim (6.6), and
+// invalidate the claimant's links when a leak is suspected (10.3 linkVersion bump).
 import { useEffect, useState } from "react";
 import { call } from "../../lib/api";
 import { LIMITS } from "@shared/constants";
@@ -53,7 +54,7 @@ export function ReassignForm({ item, onDone }: { item: QueueItem; onDone: (msg: 
 
 export function AdminClaimTools({ claim }: { claim: WorkflowClaim }) {
   const [item, setItem] = useState<QueueItem | null>(null);
-  const [open, setOpen] = useState<"reassign" | "restore" | null>(null);
+  const [open, setOpen] = useState<"reassign" | "restore" | "rotate" | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const reassignable = claim.status === "dept_review" || claim.status === "chair_review";
   useEffect(() => {
@@ -88,10 +89,22 @@ export function AdminClaimTools({ claim }: { claim: WorkflowClaim }) {
             {(claim.restoreNo ?? 0) >= 1 ? "이미 한 번 복구한 청구입니다." : "취소 후 30일이 지나 복구할 수 없습니다."}
           </p>
         ))}
-      {!reassignable && claim.status !== "cancelled" && <p className="muted">이 단계에서는 관리자 작업이 없습니다.</p>}
+      <div className="stack" style={{ marginTop: "0.75rem" }}>
+        <p className="muted">
+          청구인 링크가 다른 사람에게 넘어간 것 같으면, 지금까지 보낸 링크(보기·수정·취소·디파짓 완료)를 모두 못 쓰게 하고 새 링크를 보낼 수 있습니다.
+        </p>
+        <div>
+          <button className="btn" onClick={() => setOpen("rotate")}>청구인 링크 재발급</button>
+        </div>
+      </div>
       {open === "reassign" && item && (
         <Modal title="결재자 재지정" onClose={() => setOpen(null)}>
           <ReassignForm item={item} onDone={(m) => { setMsg(m); setOpen(null); }} />
+        </Modal>
+      )}
+      {open === "rotate" && (
+        <Modal title="청구인 링크 재발급" onClose={() => setOpen(null)}>
+          <RotateLinksForm claimId={claim.id} onDone={(m) => { setMsg(m); setOpen(null); }} />
         </Modal>
       )}
       {open === "restore" && (
@@ -131,6 +144,56 @@ function RestoreForm({ claimId, onDone }: { claimId: string; onDone: (m: string)
         }}
       >
         {busy ? "처리 중…" : "복구하기"}
+      </button>
+    </div>
+  );
+}
+
+function RotateLinksForm({ claimId, onDone }: { claimId: string; onDone: (m: string) => void }) {
+  const [reason, setReason] = useState("");
+  const [sendLinks, setSendLinks] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <div className="stack">
+      <p>이전에 보낸 청구인 링크는 모두 바로 쓸 수 없게 됩니다. 되돌릴 수 없습니다.</p>
+      <div className="field">
+        <label htmlFor="wf-rotate-why">사유 (5자 이상)</label>
+        <input
+          id="wf-rotate-why"
+          value={reason}
+          maxLength={200}
+          placeholder="예: 청구인이 링크가 전달되었다고 알려 옴"
+          onChange={(e) => setReason(e.target.value)}
+          autoFocus
+        />
+      </div>
+      <label className="row">
+        <input type="checkbox" checked={sendLinks} onChange={(e) => setSendLinks(e.target.checked)} />
+        청구인 이메일로 새 링크 보내기
+      </label>
+      {err && <p className="error">{err}</p>}
+      <button
+        className="btn primary"
+        disabled={busy || reason.trim().length < 5}
+        onClick={async () => {
+          setBusy(true);
+          setErr(null);
+          try {
+            const r = await call<{ linkVersion: number; mailed: boolean }>("adminRotateClaimLinks", {
+              claimId,
+              reason: reason.trim(),
+              sendLinks,
+            });
+            onDone(r.mailed ? "이전 링크를 무효로 하고 청구인에게 새 링크를 보냅니다." : "이전 링크를 무효로 했습니다.");
+          } catch (e: any) {
+            setErr(e.message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? "처리 중…" : "재발급"}
       </button>
     </div>
   );

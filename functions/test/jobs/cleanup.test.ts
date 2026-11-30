@@ -1,8 +1,9 @@
 // cleanupJobs (design 7.4, 6.5/6.6 보관 사본, 6.8 보관과 정리, 10.4).
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bucket, db, Timestamp } from "../../src/lib/firebase";
 import {
   CLEANUP_TASKS,
+  cleanStrayCopies,
   cleanupCancelledDuplicates,
   cleanupExpiredDrafts,
   cleanupExpiredRecords,
@@ -82,6 +83,70 @@ describe("cleanupJobs", () => {
     // Idempotent re-run.
     const r2 = await cleanupExpiredDrafts({ nowMs: now, today: "x" });
     expect(r2).toMatchObject({ expired: 1, deleted: 0, skippedLocked: 1, strayCopiesDeleted: 0 });
+  });
+
+  describe("stray copies vs a commit landing mid-scan", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    // R2 holds lock L2 and has copied claims/c1/files/F/L2; its resubmit commit creates files/F and clears the lock.
+    async function seedRace(now: number) {
+      await seedDraft("r1", { expiresAt: Timestamp.fromMillis(now - 3600_000), kind: "revision" });
+      await seedDraft("r2", { expiresAt: Timestamp.fromMillis(now + DAY), kind: "revision", lock: { lockId: "L2", expiresAt: Timestamp.fromMillis(now + 300_000) } });
+      await put("claims/c1/files/F/L2");
+      await put("claims/c1/files/G/stray");
+    }
+    const commit = async () => {
+      await db.doc("claims/c1/files/F").set({ fileId: "F", path: "claims/c1/files/F/L2", generation: "1" });
+      await db.doc("drafts/r2").update({ lock: null, status: "submitted" });
+    };
+
+    it("a commit just before the lock read is seen through the file doc", async () => {
+      const now = Date.now();
+      await seedRace(now);
+      const realCollection = db.collection.bind(db);
+      let fired = false;
+      vi.spyOn(db, "collection").mockImplementation((path: string) => {
+        const c = realCollection(path);
+        if (path !== "drafts") return c;
+        const realWhere = c.where.bind(c) as (...a: any[]) => any;
+        (c as any).where = (...args: any[]) => {
+          const q = realWhere(...args);
+          const realGet = q.get.bind(q);
+          q.get = async () => {
+            if (!fired) {
+              fired = true;
+              await commit();
+            }
+            return realGet();
+          };
+          return q;
+        };
+        return c;
+      });
+      expect(await cleanStrayCopies("c1", now)).toBe(1);
+      expect(fired).toBe(true);
+      expect(await exists("claims/c1/files/F/L2")).toBe(true);
+      expect(await exists("claims/c1/files/G/stray")).toBe(false);
+    });
+
+    it("a commit just after the file-doc read is still covered by the lock read before it", async () => {
+      const now = Date.now();
+      await seedRace(now);
+      const realGetAll = db.getAll.bind(db);
+      let fired = false;
+      vi.spyOn(db, "getAll").mockImplementation(async (...refs: any[]) => {
+        const res = await realGetAll(...refs);
+        if (!fired) {
+          fired = true;
+          await commit();
+        }
+        return res;
+      });
+      expect(await cleanStrayCopies("c1", now)).toBe(1);
+      expect(fired).toBe(true);
+      expect(await exists("claims/c1/files/F/L2")).toBe(true);
+      expect(await exists("claims/c1/files/G/stray")).toBe(false);
+    });
   });
 
   it("deletes docs past expiresAt in submitDecisions / claimantLimits / verifiedDevices / rateLimits only", async () => {

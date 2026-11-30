@@ -48,6 +48,12 @@ async function deleteObject(name: string, generation: string | number | undefine
 /**
  * Delete claims/{claimId}/files/{fileId}/{lockId} objects that no committed file doc points to and whose lock is
  * not held by any draft right now. Only the generation that was listed is deleted (ifGenerationMatch).
+ *
+ * Order matters (a submit/resubmit commit creates the file doc and clears the draft lock in one transaction):
+ * objects are listed first, then the live locks are read, then the file docs. A commit that lands before the
+ * file-doc read is seen through its file doc; one that lands after it was still holding its lock when the locks
+ * were read (the object was copied under that lock before it was listed). The file doc is read once more right
+ * before each delete as a second guard.
  */
 export async function cleanStrayCopies(claimId: string, nowMs: number): Promise<number> {
   const [objects] = await bucket().getFiles({ prefix: `claims/${claimId}/files/` });
@@ -55,17 +61,20 @@ export async function cleanStrayCopies(claimId: string, nowMs: number): Promise<
     .map((o) => ({ o, parts: o.name.split("/") }))
     .filter(({ parts }) => parts.length === 5 && parts[0] === "claims" && parts[2] === "files" && parts[3] && parts[4]);
   if (!parsed.length) return 0;
-  const fileIds = [...new Set(parsed.map((p) => p.parts[3]))];
-  const fileSnaps = await db.getAll(...fileIds.map((f) => db.doc(`claims/${claimId}/files/${f}`)));
-  const committedPath = new Map(fileSnaps.map((s) => [s.id, s.exists ? String(s.get("path") ?? "") : null]));
   const drafts = await db.collection("drafts").where("claimId", "==", claimId).get();
   const liveLocks = new Set(
     drafts.docs.map((d) => d.data() as DraftLike).filter((d) => lockLive(d.lock, nowMs)).map((d) => d.lock!.lockId),
   );
+  const fileRef = (fileId: string) => db.doc(`claims/${claimId}/files/${fileId}`);
+  const fileIds = [...new Set(parsed.map((p) => p.parts[3]))];
+  const fileSnaps = await db.getAll(...fileIds.map(fileRef));
+  const committedPath = new Map(fileSnaps.map((s) => [s.id, s.exists ? String(s.get("path") ?? "") : null]));
   let deleted = 0;
   for (const { o, parts } of parsed) {
-    if (committedPath.get(parts[3]) === o.name) continue;
     if (liveLocks.has(parts[4])) continue;
+    if (committedPath.get(parts[3]) === o.name) continue;
+    const again = await fileRef(parts[3]).get();
+    if (again.exists && String(again.get("path") ?? "") === o.name) continue;
     if (await deleteObject(o.name, o.metadata.generation)) deleted++;
   }
   return deleted;

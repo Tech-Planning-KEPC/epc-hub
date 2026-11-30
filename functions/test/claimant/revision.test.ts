@@ -128,7 +128,8 @@ describe("revision and resubmit", () => {
     expect(events.find((e) => e.type === "resubmitted")).toMatchObject({ round: 2, fromStatus: "rejected", toStatus: "dept_review" });
     expect(fake.reserveCalls.at(-1)).toMatchObject({ mode: "resubmit", round: 2 });
     expect(fake.routingCalls.at(-1)).toMatchObject({ isResubmit: true, round: 2, departmentCode: "10.2" });
-    expect(fake.scanCalls.at(-1)).toEqual({ claimId, round: 2 });
+    expect(fake.scanCalls).toEqual([]);
+    expect((await db.doc(`scanJobs/${claimId}_2`).get()).data()).toMatchObject({ kind: "scan", claimId, round: 2, attempts: 0, status: "queued" });
 
     // Same draft again: one processing only.
     const again: any = await H.resubmitClaim(req({ draftId: s.draftId, form: form([receipt("r1", [{ fileId: fileA }])]) }, "anon-2"));

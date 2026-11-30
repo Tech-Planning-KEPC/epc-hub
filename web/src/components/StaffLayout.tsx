@@ -21,6 +21,7 @@ const MENU: MenuItem[] = [
   { to: PATHS.financeCodes, label: "항목 코드", types: ["finance"] },
   { to: PATHS.financeAliases, label: "상호 별칭", types: ["finance"] },
   { to: PATHS.financeCsv, label: "CSV", types: ["finance", "admin"] },
+  { to: PATHS.adminHome, label: "관리자 홈", types: ["admin"] },
   { to: PATHS.adminAccounts, label: "계정", types: ["admin"] },
   { to: PATHS.adminCodes, label: "위원회·부서", types: ["admin"] },
   { to: PATHS.adminQueue, label: "관리자 대기열", types: ["admin"] },

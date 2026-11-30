@@ -111,6 +111,19 @@ export async function cancelReason(job: JobDoc, ctx: SendContext): Promise<strin
       ctx.live = { ...(ctx.live ?? {}), count };
       return null;
     }
+    case "password_reset_link": {
+      // 9.7/9.8: the reset request must still be approved with this link number, and an email delivery must
+      // still go to a verified notify address of the account (removing the address supersedes the request).
+      const pl = (d.link?.payload ?? {}) as { q?: string; k?: number };
+      if (!pl.q) return "reset_request_closed";
+      const r = (await db.doc(`registrationRequests/${pl.q}`).get()).data() as Record<string, any> | undefined;
+      if (!r || r.status !== "approved" || (r.linkNo ?? 0) !== pl.k) return "reset_request_closed";
+      if (r.delivery?.kind === "email") {
+        const e = await db.doc(`users/${r.accountId}/notifyEmails/${r.delivery.emailId}`).get();
+        if (!e.exists || e.get("status") !== "verified" || e.get("email") !== r.delivery.email) return "address_removed";
+      }
+      return null;
+    }
     case "mail_sender_test": {
       const changeId = (d.link?.payload ?? {}).changeId;
       return ctx.mail.pending?.changeId === changeId ? null : "change_superseded";

@@ -1,8 +1,14 @@
 // claims (workflow) module: approvals, redirects, admin queue/reassign/restore, approver read functions.
 // Tests import the `*Def` objects from the files directly and call `.handler`.
 import { approveClaimDef, rejectClaimDef } from "./approve";
-import { getCommitteeDepartmentsDef, setLeaderRedirectDef } from "./redirect";
-import { adminReassignDef, adminRejectQueuedDef, adminRestoreCancelledClaimDef, listAdminQueueDef } from "./admin";
+import { getCommitteeDepartmentsDef, listRedirectHistoryDef, setLeaderRedirectDef } from "./redirect";
+import {
+  adminReassignDef,
+  adminRejectQueuedDef,
+  adminRestoreCancelledClaimDef,
+  adminRotateClaimLinksDef,
+  listAdminQueueDef,
+} from "./admin";
 import { getClaimContactDef, getClaimRoundDiffDef, getReceiptUrlDef, listClaimEventsDef } from "./read";
 
 export const approveClaim = approveClaimDef.fn;
@@ -13,9 +19,11 @@ export const adminReassign = adminReassignDef.fn;
 export const listAdminQueue = listAdminQueueDef.fn;
 export const adminRejectQueued = adminRejectQueuedDef.fn;
 export const adminRestoreCancelledClaim = adminRestoreCancelledClaimDef.fn;
+export const adminRotateClaimLinks = adminRotateClaimLinksDef.fn;
+export const listRedirectHistory = listRedirectHistoryDef.fn;
 export const listClaimEvents = listClaimEventsDef.fn;
 export const getReceiptUrl = getReceiptUrlDef.fn;
 export const getClaimRoundDiff = getClaimRoundDiffDef.fn;
 export const getClaimContact = getClaimContactDef.fn;
-export { moveRedirectedClaims } from "./redirect";
+export { moveRedirectedClaims, resumeRedirectMoves } from "./redirect";
 

@@ -29,3 +29,5 @@ functions/.secret.local
 tests/e2e/test-results/
 tests/e2e/playwright-report/
 .emu-e2e*
+!web/.env.dev
+!web/.env.prod

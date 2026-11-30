@@ -39,3 +39,14 @@
 .wf-diff-removed { background: #fdecec; text-decoration: line-through; }
 .wf-only-wide { display: none; }
 @media (min-width: 1024px) { .wf-only-wide { display: block; } }
+
+/* Admin QR sheet (/admin/qr): on screen a preview, in print the only content on the page. */
+.wf-qr-sheet { text-align: center; border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; background: #fff; max-width: 520px; }
+.wf-qr-sheet img { width: 100%; max-width: 360px; height: auto; image-rendering: pixelated; }
+.wf-qr-url { word-break: break-all; font-size: 0.95rem; }
+@media print {
+  .wf-qr-sheet { border: none; max-width: none; margin: 0 auto; padding-top: 2cm; }
+  .wf-qr-sheet h2 { font-size: 28pt; }
+  .wf-qr-sheet img { max-width: 12cm; }
+  .wf-qr-url { font-size: 14pt; }
+}

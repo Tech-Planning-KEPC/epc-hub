@@ -16,6 +16,10 @@ interface Log {
 }
 
 const ACTION_TEXT: Record<string, string> = {
+  "redirect.set": "리다이렉트 설정",
+  "redirect.change": "리다이렉트 변경",
+  "redirect.clear": "리다이렉트 해제",
+  "claim.rotate_links": "청구인 링크 재발급",
   "account.create": "계정 생성",
   "account.reset.start": "계정 리셋 시작",
   "account.reset": "계정 리셋",

@@ -2,6 +2,8 @@
 // creates a NEW Auth user per attempt and switches users/{accountId}.authUid to it in one transaction.
 //   start (tx)  -> attempt k pending (tx) -> Auth createUser(uid_k) -> confirmed (tx) -> [admin: TOTP enroll] -> switch (tx)
 // One op per account (credentialControl.opId), one winner per op, epoch guards against reset/quarantine/suspend.
+import { closeRedirectHistory } from "../claims/redirect";
+import type { Department } from "../shared/types";
 import type { Transaction } from "firebase-admin/firestore";
 import type { CallableRequest } from "firebase-functions/v2/https";
 import { LIMITS } from "../shared/constants";
@@ -222,6 +224,10 @@ function abandonEnrollingDocs(tx: Transaction, op: Pick<CredentialOpDoc, "accoun
  * the same call; admin ops return `enroll_totp` and finish with completeCredentialOp (9.11 2-1).
  */
 export async function runCredentialFlow(ev: EvidenceInput, req: CallableRequest, requestId: string, newPassword: string): Promise<FlowResult> {
+  if (ev.kind === "change") {
+    const finished = await finishedChangeOp(req, requestId);
+    if (finished) return finished;
+  }
   const r = await resolveEvidence(ev, req);
   requireGoodPassword(newPassword, r.accountId);
   const opId = opIdFor(r.kind, r.accountId, requestId);
@@ -326,6 +332,28 @@ export async function runCredentialFlow(ev: EvidenceInput, req: CallableRequest,
   }
   const done = await switchLogin(opId, t1.k, null);
   return { ...done, opId, opSecret };
+}
+
+/**
+ * 9.11 끊긴 경우 for a password change: after the switch the caller's (old) login is retired, so requireStaff would
+ * reject a retry. A retry with the same requestId from that same old uid whose op already finished only REPORTS
+ * done (with the op secret it would have received); it grants nothing and changes nothing.
+ */
+async function finishedChangeOp(req: CallableRequest, requestId: string): Promise<FlowResult | null> {
+  let uid: string;
+  try {
+    uid = checkStaffToken(req.auth).uid;
+  } catch {
+    return null;
+  }
+  const login = (await authAccountRef(uid).get()).data() as AuthAccount | undefined;
+  if (!login?.accountId || login.status === "active") return null; // active login: the normal path handles it
+  const opId = opIdFor("change", login.accountId, requestId);
+  const op = (await opRef(opId).get()).data() as CredentialOpDoc | undefined;
+  const evidenceHash = sha256Hex(`change|${uid}`);
+  if (!op || op.status !== "done" || op.kind !== "change" || op.startAuthUid !== uid || op.evidenceHash !== evidenceHash) return null;
+  const u = (await userRef(op.accountId).get()).data() as UserDoc | undefined;
+  return { stage: "done", accountId: op.accountId, openAssignments: u?.openAssignments ?? 0, opId, opSecret: opSecretFor(opId, evidenceHash) };
 }
 
 async function setAttemptStatus(opId: string, k: number, from: CredentialAttempt["status"], to: CredentialAttempt["status"]) {
@@ -521,6 +549,8 @@ function commitActivation(
   }
   // 6.3 / Q16: a dept leader finishing registration clears the redirect on its department.
   if (x.dept?.redirect) {
+    // Close the redirect period in the history before the version bump (workflow module, 6.3 이력).
+    closeRedirectHistory(tx, x.dept as unknown as Department, { kind: "auto_cleared", by: "system" });
     tx.update(db.doc(`departments/${x.dept.code}`), {
       redirect: null,
       redirectVersion: x.dept.redirectVersion + 1,

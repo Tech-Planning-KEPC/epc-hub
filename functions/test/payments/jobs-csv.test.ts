@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, Timestamp } from "../../src/lib/firebase";
 import { isClaimantBlocked } from "../../src/payments/eligibility";
 import { listUnpaidOver30, nextReminderAfter, sendDueDepositReminders } from "../../src/payments/jobs";
@@ -7,6 +7,7 @@ import { sendPaymentDef } from "../../src/payments/send";
 import { addDays, pacificDate } from "../../src/shared/time";
 import { fakeRequest, resetEmulators, seedActiveAccount, staffToken } from "../helpers";
 import { mailEvents, newKey, seedClaim, seedFinance } from "./seed";
+import { PartialFailure } from "../../src/jobs/runner";
 
 async function seedPayment(id: string, o: { email?: string; sentOn: string; status?: string; next?: string | null; reminders?: number }) {
   await seedClaim(`claim-${id}`, { email: o.email, status: "check_sent" });
@@ -67,6 +68,24 @@ describe("deposit reminders, block and weekly list", () => {
     expect(claimEv.docs.map((d) => d.get("type"))).toEqual(["deposit_reminder"]);
   });
 
+  it("isolates a payment that throws: later payments still get their reminder, then PartialFailure", async () => {
+    const today = "2026-12-20";
+    // Malformed payment first in query order (earliest nextReminderOn): no claimIds -> its transaction throws.
+    await seedPayment("pay1", { sentOn: "2026-12-01", next: "2026-12-08" });
+    await db.doc("payments/pay1").update({ claimIds: [] });
+    await seedPayment("pay2", { sentOn: "2026-12-13" });
+    let err: unknown;
+    try {
+      await sendDueDepositReminders(today);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(PartialFailure);
+    expect((err as PartialFailure).counts).toMatchObject({ sent: 1, failed: 1, paymentIds: ["pay2"], failedIds: ["pay1"] });
+    expect((await mailEvents("deposit_reminder")).map((e) => e.id)).toEqual(["deposit_reminder:pay2:1"]);
+    expect((await db.doc("payments/pay1").get()).get("remindersSent")).toBe(0);
+  });
+
   it("blocks from D+30 00:00 PT and stays blocked while any overdue sent check remains", async () => {
     await seedPayment("pay1", { sentOn: "2026-10-01" }); // blocks from 10-31
     await seedPayment("pay2", { sentOn: "2026-10-05" }); // blocks from 11-04
@@ -87,6 +106,25 @@ describe("deposit reminders, block and weekly list", () => {
 
 describe("exportCsv", () => {
   beforeEach(resetEmulators);
+  afterEach(() => vi.restoreAllMocks());
+
+  it("re-checks the login right before handing the CSV out (9.12): retired mid-export gets nothing, no audit", async () => {
+    const fin = await seedFinance(5);
+    await seedClaim("c1", { totalCents: 5000 });
+    const today = pacificDate(new Date());
+    await sendPaymentDef.handler(
+      fin.req({ idempotencyKey: newKey(), claimIds: ["c1"], checkNumber: "21", issuedDate: today, confirmedTotalCents: 5000 }),
+    );
+    // The login is retired while the export is building rows (after requireStaff passed).
+    const orig = db.getAll.bind(db);
+    vi.spyOn(db, "getAll").mockImplementationOnce(async (...args: Parameters<typeof db.getAll>) => {
+      await db.doc("users/finance").update({ authUid: "someone-else" });
+      return orig(...args);
+    });
+    await expect(exportCsvDef.handler(fin.req({ kind: "monthly", month: today.slice(0, 7) }))).rejects.toThrow(/login_not_active/);
+    const audits = await db.collection("auditLogs").where("action", "==", "csv.export").get();
+    expect(audits.size).toBe(0);
+  });
 
   it("guards formula injection", () => {
     expect(guardCell("=SUM(A1)")).toBe("'=SUM(A1)");

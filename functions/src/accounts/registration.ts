@@ -26,6 +26,7 @@ import {
   type UserDoc,
 } from "./model";
 import { assertCanDecideTx, canDecideSync, resolveApproverTx } from "./approvers";
+import { RECOVERY_MINUTES, RESET_LINK_HOURS } from "./passwordReset";
 
 export const REGISTRATION_LINK_HOURS = 72;
 export const REGISTRATION_EXPIRE_DAYS = 7;
@@ -327,11 +328,11 @@ export const resendRegistrationLinkDef = defineCallable(
 
 export const listRegistrationRequestsDef = defineCallable({ schema: z.object({}).passthrough() }, async (_d, req) => {
   const s = await requireStaff(req, { types: ["chair", "admin"] });
-  const q =
-    s.accountType === "chair"
-      ? db.collection("registrationRequests").where("approverAccountId", "==", s.accountId)
-      : db.collection("registrationRequests").where("status", "in", ["pending", "approved"]);
-  const snap = await q.limit(300).get();
+  // Only open requests are read (the daily job moves dead approved resets to `expired`), so the window holds the
+  // whole inbox; both filters are equality/in only and are served by single-field indexes.
+  const open = db.collection("registrationRequests").where("status", "in", ["pending", "approved"]);
+  const q = s.accountType === "chair" ? open.where("approverAccountId", "==", s.accountId) : open;
+  const snap = await q.limit(500).get();
   const docs = snap.docs
     .map((d) => ({ id: d.id, r: d.data() as RegistrationRequestDoc }))
     .filter((x) => x.r.status === "pending" || x.r.status === "approved")
@@ -398,12 +399,47 @@ export async function escalateStaleRegistrations(nowMs = Date.now()): Promise<nu
   return n;
 }
 
-/** 9.5: a registration not completed within 7 days of the request is void; the account goes back (unregistered). */
+/** Extra time after a reset link's nominal 1 h life: the link is signed when the mail is SENT, which can be later. */
+export const RESET_EXPIRE_GRACE_MS = 24 * 3600_000;
+
+/**
+ * When an APPROVED password_reset request is certainly dead (9.7): the link lives RESET_LINK_HOURS from sending,
+ * an unverified recovery code RECOVERY_MINUTES from approval. null = keep (pending, or not yet due).
+ */
+export function resetRequestDeadline(r: Pick<RegistrationRequestDoc, "kind" | "status" | "linkSentAt" | "decision" | "delivery" | "updatedAt">): number | null {
+  if (r.kind !== "password_reset" || r.status !== "approved") return null;
+  const sent = r.linkSentAt?.toMillis?.() ?? null;
+  if (sent != null) return sent + RESET_LINK_HOURS * 3600_000 + RESET_EXPIRE_GRACE_MS;
+  const at = r.decision?.at?.toMillis?.() ?? r.updatedAt?.toMillis?.() ?? null;
+  if (at == null) return null;
+  return at + (r.delivery?.kind === "recovery" ? RECOVERY_MINUTES * 60_000 : RESET_LINK_HOURS * 3600_000) + RESET_EXPIRE_GRACE_MS;
+}
+
+/**
+ * 9.5: a registration not completed within 7 days of the request is void; the account goes back (unregistered).
+ * 9.7: an approved password reset whose link (or recovery code) can no longer be used becomes `expired`, so dead
+ * cards leave the approvers' inbox.
+ */
 export async function expireStaleRegistrations(nowMs = Date.now()): Promise<number> {
   const snap = await db.collection("registrationRequests").where("status", "in", ["pending", "approved"]).get();
   let n = 0;
   for (const d of snap.docs) {
     const r = d.data() as RegistrationRequestDoc;
+    if (r.kind === "password_reset") {
+      const due = resetRequestDeadline(r);
+      if (due == null || due > nowMs) continue;
+      await db.runTransaction(async (tx) => {
+        const cur = (await tx.get(d.ref)).data() as RegistrationRequestDoc | undefined;
+        if (!cur) return;
+        const curDue = resetRequestDeadline(cur);
+        if (curDue == null || curDue > nowMs) return;
+        tx.update(d.ref, { status: "expired", updatedAt: FieldValue.serverTimestamp() });
+        if (cur.delivery?.kind === "recovery") tx.update(db.doc(`recoveryDeliveries/${cur.delivery.deliveryId}`), { cancelled: true });
+        writeAudit(tx, { action: "password_reset.expire", actor: "system", target: `users/${cur.accountId}`, details: { requestId: d.id } });
+        n++;
+      });
+      continue;
+    }
     if (r.kind !== "registration" || nowMs - r.createdAt.toMillis() < REGISTRATION_EXPIRE_DAYS * 86400_000) continue;
     await db.runTransaction(async (tx) => {
       const cur = (await tx.get(d.ref)).data() as RegistrationRequestDoc | undefined;

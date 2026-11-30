@@ -1,24 +1,48 @@
 // Claimant deposit page (/claim/deposit#t=<deposit token>), design 8.1 and 10.3:
 // opening the link changes nothing; [디파짓 완료] + confirm sends a POST through the callable.
 // The token is read from the URL fragment and removed from the address bar right away.
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { formatCents } from "@shared/money";
 import { call, ApiError } from "../../lib/api";
 import type { DepositInfo } from "./types";
 
-function takeTokenFromUrl(): string | null {
-  const m = /(?:^#|&)t=([^&]+)/.exec(window.location.hash);
+function parseToken(hash: string): string | null {
+  const m = /(?:^#|&)t=([^&]+)/.exec(hash);
   if (!m) return null;
-  window.history.replaceState(null, "", window.location.pathname);
-  return decodeURIComponent(m[1]);
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
 }
 
-// Read once per page load (survives React StrictMode double effects).
-let tokenOnce: string | null | undefined;
+// Token per navigation (keyed by the router location key), not per page load: a second deposit link opened in
+// the same tab without a reload is a new navigation with its own #t. The map keeps the value across React
+// StrictMode double renders after the fragment has already been removed from the address bar.
+const tokenByNav = new Map<string, string | null>();
+
+function tokenFor(navKey: string, hash: string): string | null {
+  const fresh = parseToken(hash);
+  if (fresh !== null) {
+    tokenByNav.set(navKey, fresh);
+    // Remove the token from the address bar; keep history.state so the router's location key stays the same.
+    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    return fresh;
+  }
+  return tokenByNav.get(navKey) ?? null;
+}
 
 export default function ClaimDepositPage() {
-  const [token] = useState<string | null>(() => (tokenOnce === undefined ? (tokenOnce = takeTokenFromUrl()) : tokenOnce));
+  const location = useLocation();
+  const navKey = location.key;
+  // Read the live fragment (the router's copy still holds the token after our replaceState); recompute on every
+  // navigation or fragment change.
+  const token = useMemo(() => tokenFor(navKey, window.location.hash), [navKey, location.hash]);
+  return <DepositView key={`${navKey}:${token ?? ""}`} token={token} />;
+}
+
+function DepositView({ token }: { token: string | null }) {
   const [info, setInfo] = useState<DepositInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

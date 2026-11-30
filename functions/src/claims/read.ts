@@ -51,7 +51,7 @@ export const listClaimEventsDef = defineCallable({ schema: z.object({ claimId: c
 function pickDetails(d: Record<string, unknown> | undefined) {
   if (!d) return null;
   const out: Record<string, unknown> = {};
-  for (const k of ["from", "to", "adminQueue", "fromAdminQueue", "redirectVersion"]) if (k in d) out[k] = d[k];
+  for (const k of ["kind", "from", "to", "adminQueue", "fromAdminQueue", "redirectVersion"]) if (k in d) out[k] = d[k];
   return Object.keys(out).length ? out : null;
 }
 

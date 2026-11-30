@@ -46,3 +46,11 @@
   .claimant-page.page.narrow { max-width: 1000px; }
   .receipt-grid { grid-template-columns: 300px 1fr; }
 }
+
+/* Receipt card drag-to-reorder (8.1). The ▲/▼ buttons stay for phones and keyboard users. */
+.drag-handle { cursor: grab; user-select: none; font-size: 1.2rem; line-height: 1; padding: 0.25rem 0.4rem; color: var(--muted); border-radius: 6px; }
+.drag-handle:hover { background: #f3f4f6; }
+.drag-handle:active { cursor: grabbing; }
+.receipt-card.dragging { opacity: 0.5; }
+.receipt-card.drop-before { box-shadow: 0 -3px 0 0 var(--primary); }
+.receipt-card.drop-after { box-shadow: 0 3px 0 0 var(--primary); }

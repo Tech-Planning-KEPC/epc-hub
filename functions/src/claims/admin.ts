@@ -11,6 +11,7 @@ import { enqueueMail } from "../lib/mailEvents";
 import { writeAudit } from "../lib/audit";
 import { prepareReservations, type ReceiptForReservation } from "../duplicates/reserve";
 import { prepareRejection } from "./approve";
+import { purposesFor } from "../claimant/links";
 import {
   accountRecipient,
   claimRef,
@@ -388,6 +389,9 @@ export const adminRestoreCancelledClaimDef = defineCallable(
         restoreNo: (claim.restoreNo ?? 0) + 1,
         linkVersion: (claim.linkVersion ?? 1) + 1,
         cancelled: null,
+        // The claim is live again: a stale cancel-time closedAt would make "ended N days ago" checks (deposit
+        // link 180-day rule, retention) treat it as finished. It is set again when the claim really ends.
+        closedAt: null,
         // Deadlines (30/83/90 days) restart from the restore time: it becomes the new "last rejection" time.
         rejection: claim.rejection
           ? { ...claim.rejection, at: now, rejectedAt: claim.rejection.at }
@@ -419,6 +423,63 @@ export const adminRestoreCancelledClaimDef = defineCallable(
         data: { claimNo: claim.claimNo, round: claim.round, reason },
       });
       return { status: "rejected" as const, restoreNo: (claim.restoreNo ?? 0) + 1 };
+    });
+  },
+);
+
+// ---------- adminRotateClaimLinks (10.3: linkVersion bump on admin request when a leak is suspected) ----------
+
+export const adminRotateClaimLinksDef = defineCallable(
+  {
+    schema: z.object({
+      claimId: z.string().min(1).max(128),
+      reason: z.string().max(400),
+      /** Mail fresh links (for what the claimant can do now) to the claimant's email. */
+      sendLinks: z.boolean().default(true),
+    }),
+  },
+  async (data, req) => {
+    const reason = cleanReason(data.reason);
+    const s = await requireStaff(req, { types: ["admin"] });
+    return db.runTransaction(async (tx) => {
+      const claim = await getClaimTx(tx, data.claimId);
+      const me = await recheckStaffInTx(tx, s);
+      const from = claim.linkVersion ?? 1;
+      const linkVersion = from + 1;
+      // ---- writes ----
+      // Every claimant token (view/edit/cancel/deposit) carries the linkVersion it was minted with, so all
+      // links issued so far stop working at once.
+      tx.update(claimRef(data.claimId), { linkVersion, updatedAt: FieldValue.serverTimestamp() });
+      const actor = actorOf(s, me);
+      writeEvent(tx, data.claimId, {
+        type: "note",
+        round: claim.round,
+        stage: null,
+        actor,
+        reason,
+        fromStatus: claim.status,
+        toStatus: claim.status,
+        details: { kind: "links_rotated", fromLinkVersion: from, toLinkVersion: linkVersion, sentLinks: data.sendLinks },
+      });
+      writeAudit(tx, {
+        action: "claim.rotate_links",
+        actor: { accountId: s.accountId, authUid: s.uid },
+        target: `claims/${data.claimId}`,
+        reason,
+        details: { claimNo: claim.claimNo, linkVersion, sentLinks: data.sendLinks },
+      });
+      const email = claim.claimant?.email;
+      const mailed = data.sendLinks && !!email;
+      if (mailed) {
+        // Tokens are minted at send time from the current claim (new linkVersion).
+        enqueueMail(tx, {
+          type: "deposit_links_resend",
+          claimId: data.claimId,
+          to: [{ kind: "claimant", email }],
+          data: { items: [{ claimId: data.claimId, claimNo: claim.claimNo, purposes: purposesFor(claim) }] },
+        });
+      }
+      return { linkVersion, mailed };
     });
   },
 );

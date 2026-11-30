@@ -38,6 +38,19 @@ describe("credential ops", () => {
     await expectReason(getCredentialOpResultDef.handler(noAuthReq({ opId: r.opId, opSecret: "x".repeat(43) })), "op_not_found");
   });
 
+  it("a password change retried with the same requestId after the switch reports done (old login now retired)", async () => {
+    const oldUid = await seedActiveAccount("dept-r", "dept", "10.1");
+    const requestId = rid();
+    const r = await changePasswordDef.handler(staffReq({ requestId, newPassword: "a much better pass" }, oldUid));
+    // Response "lost": the same page presses again with the same requestId and the (now retired) session.
+    const again = await changePasswordDef.handler(staffReq({ requestId, newPassword: "a much better pass" }, oldUid));
+    expect(again).toMatchObject({ stage: "done", accountId: "dept-r", opId: r.opId, opSecret: r.opSecret });
+    expect((await authAccount(oldUid)).status).toBe("retired");
+    expect((await db.collection("credentialOps").get()).size).toBe(1);
+    // A different requestId from the retired login is still refused.
+    await expectReason(changePasswordDef.handler(staffReq({ requestId: rid(), newPassword: "a much better pass" }, oldUid)), "login_not_active");
+  });
+
   it("two concurrent password changes: exactly one login ends up linked and active", async () => {
     const uid = await seedActiveAccount("dept-z", "dept", "10.1");
     const results = await Promise.allSettled([

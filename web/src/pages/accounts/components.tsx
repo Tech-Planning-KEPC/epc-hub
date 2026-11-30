@@ -1,6 +1,7 @@
 // Shared UI for the accounts screens: modal, re-auth dialog (9.6/9.10 최근 5분 재인증), new-password flow with
 // admin TOTP enrollment (9.11 2-1).
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import QRCode from "qrcode";
 import {
   EmailAuthProvider,
   getMultiFactorResolver,
@@ -16,7 +17,7 @@ import {
 import { FirebaseError } from "firebase/app";
 import { auth } from "../../lib/firebase";
 import { call } from "../../lib/api";
-import { callOn, messageOf, newRequestId, openSideSession, reasonOf, type SideSession } from "./flows";
+import { callOn, clearStoredRequestId, messageOf, openSideSession, reasonOf, storedRequestId, type SideSession } from "./flows";
 import "./accounts.css";
 
 export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose?: () => void }) {
@@ -133,19 +134,26 @@ const OP_KEY = "epc.credentialOp";
 
 /**
  * Password form for every credential op (registration complete, reset, change). `start` calls the server with a
- * stable request id (re-pressing after a cut connection continues the same op). Admin accounts continue with
- * TOTP enrollment in a side session, then completeCredentialOp.
+ * stable request id (re-pressing after a cut connection continues the same op, or reports it done). The id is kept
+ * in sessionStorage under `persistKey`, bound to `scope` (the link token's fingerprint, or the login uid), so a
+ * reload of the tab still continues the same op instead of starting one that the finished op made invalid.
+ * Admin accounts continue with TOTP enrollment in a side session, then completeCredentialOp.
  */
 export function NewPasswordFlow({
   start,
   submitLabel,
   onDone,
+  persistKey,
+  scope,
 }: {
   start: (requestId: string, newPassword: string) => Promise<FlowResult>;
   submitLabel: string;
   onDone: (r: { accountId: string; openAssignments: number }) => void;
+  persistKey: string;
+  scope: string;
 }) {
-  const requestId = useRef(newRequestId());
+  const requestId = useRef<string>("");
+  if (!requestId.current) requestId.current = storedRequestId(persistKey, scope);
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
   const [busy, setBusy] = useState(false);
@@ -162,6 +170,7 @@ export function NewPasswordFlow({
       const r = await start(requestId.current, pw);
       if (r.stage === "done") {
         sessionStorage.removeItem(OP_KEY);
+        clearStoredRequestId(persistKey);
         onDone(r);
       } else {
         sessionStorage.setItem(OP_KEY, JSON.stringify({ opId: r.opId, opSecret: r.opSecret }));
@@ -169,14 +178,17 @@ export function NewPasswordFlow({
       }
     } catch (ex) {
       const reason = reasonOf(ex);
-      if (reason === "op_expired" || reason === "op_superseded" || reason === "op_conflict") requestId.current = newRequestId();
+      if (reason === "op_expired" || reason === "op_superseded" || reason === "op_conflict") requestId.current = storedRequestId(persistKey, scope, true);
       setErr(messageOf(ex));
     } finally {
       setBusy(false);
     }
   }
 
-  if (enroll) return <TotpEnroll info={enroll} password={pw} onDone={() => onDone({ accountId: enroll.accountId, openAssignments: 0 })} />;
+  if (enroll) return <TotpEnroll info={enroll} password={pw} onDone={() => {
+          clearStoredRequestId(persistKey);
+          onDone({ accountId: enroll.accountId, openAssignments: 0 });
+        }} />;
 
   return (
     <form onSubmit={submit} className="card">
@@ -286,8 +298,9 @@ function TotpEnroll({ info, password, onDone }: { info: Extract<FlowResult, { st
       {step === "scan" && secret && (
         <form onSubmit={enrollCode} className="stack">
           <p>
-            1. 인증 앱에서 <b>계정 추가 → 설정 키 입력</b>을 고르고 아래 키를 입력하세요. 휴대폰에서 이 화면을 보고 있다면 아래 버튼으로 인증 앱을 바로 열 수 있습니다.
+            1. 인증 앱에서 <b>계정 추가 → QR 코드 스캔</b>으로 아래 QR 코드를 찍으세요. 찍을 수 없으면 <b>설정 키 입력</b>을 고르고 아래 키를 입력하세요. 휴대폰에서 이 화면을 보고 있다면 아래 버튼으로 인증 앱을 바로 열 수 있습니다.
           </p>
+          <TotpQr url={secret.generateQrCodeUrl(info.accountId, "임마누엘 지출청구")} />
           <div className="secret-key" aria-label="설정 키">
             {secret.secretKey.replace(/(.{4})/g, "$1 ").trim()}
           </div>
@@ -318,4 +331,20 @@ function TotpEnroll({ info, password, onDone }: { info: Extract<FlowResult, { st
       {step === "intro" && <ErrorLine msg={err} />}
     </div>
   );
+}
+
+/** QR of the otpauth:// URL for scanning with the phone's authenticator app (computers; hidden on phones). */
+function TotpQr({ url }: { url: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    QRCode.toDataURL(url, { margin: 1, width: 200, errorCorrectionLevel: "M" })
+      .then((d) => live && setSrc(d))
+      .catch(() => live && setSrc(null));
+    return () => {
+      live = false;
+    };
+  }, [url]);
+  if (!src) return null;
+  return <img className="hide-phone totp-qr" src={src} width={200} height={200} alt="인증 앱으로 찍을 QR 코드" />;
 }

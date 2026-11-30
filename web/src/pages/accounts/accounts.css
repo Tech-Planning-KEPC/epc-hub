@@ -17,3 +17,5 @@
 @media (min-width: 1024px) {
   .acct-detail-back { display: none; }
 }
+.kakao-notice { border-color: var(--warn); background: #fffbeb; margin-bottom: 1rem; }
+.totp-qr { display: block; margin: 0.25rem auto; image-rendering: pixelated; background: #fff; padding: 6px; border-radius: 8px; }

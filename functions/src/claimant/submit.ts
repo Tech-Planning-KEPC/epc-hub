@@ -1,6 +1,5 @@
 // submitClaim (design.md 6.5 fully, 6.7 "제출" row, 6.8 제출할 때).
 import type { Transaction } from "firebase-admin/firestore";
-import { logger } from "firebase-functions/v2";
 import { z } from "zod";
 import type { Claim } from "../shared/types";
 import { pacificDate, pacificYear } from "../shared/time";
@@ -10,7 +9,8 @@ import { clientIp, requireAnonymous } from "../lib/session";
 import { fail, precondition } from "../lib/errors";
 import { enqueueMail } from "../lib/mailEvents";
 import { isClaimantBlocked } from "../payments/eligibility";
-import { enqueueDuplicateScan, prepareReservations, type ReservationConflict } from "../duplicates/reserve";
+import { prepareReservations, type ReservationConflict } from "../duplicates/reserve";
+import { queueScanJobInTx } from "../jobs/scanJobs";
 import { prepareDeptAssignment } from "../claims/routing";
 import { draftIdSchema, draftRef, loadDraft, loadDraftInTx, requireVerified } from "./drafts";
 import { claimFormSchema, validateForm, type NormalizedForm } from "./form";
@@ -104,7 +104,6 @@ export const submitClaimDef = defineCallable(
     }
 
     if (out.kind === "accepted") {
-      await enqueueDuplicateScan(claimId, 1).catch((e) => logger.error("enqueueDuplicateScan failed", { claimId, err: String(e) }));
       await deleteUploads(newFiles);
     } else {
       await deleteCopies(copies);
@@ -244,6 +243,8 @@ async function submitTx(
     submittedAt: now,
     updatedAt: now,
   });
+  // 6.8: the duplicate-scan job is created in the same commit (jobs/scanJobs sweeps any that are missing).
+  queueScanJobInTx(tx, claimId, 1, now);
   tx.create(db.doc(`claims/${claimId}/private/contact`), contactDoc(form));
   for (const f of a.newFiles.values()) tx.create(db.doc(`claims/${claimId}/files/${f.fileId}`), newFileDoc(f, 1));
   tx.create(claimRef.collection("events").doc(), {

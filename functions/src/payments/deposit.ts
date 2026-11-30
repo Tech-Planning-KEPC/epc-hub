@@ -40,7 +40,9 @@ async function loadForToken(t: DepositToken, tx?: Transaction) {
   const c = cSnap.data() as Claim;
   // The mail module mints v = claim.linkVersion ?? 0 for any claim of the payment (mail/mintLinks.ts).
   if (!p.claimIds.includes(t.c) || (c.linkVersion ?? 0) !== t.v) fail("permission-denied", "link_invalid");
-  const endedAt = millis(c.closedAt ?? null) ?? (p.deposited ? millis(p.deposited.at) : null);
+  // Only a claim that really ended (deposited or cancelled) starts the 180-day expiry; a restored claim may carry an old closedAt.
+  const ended = c.status === "deposited" || c.status === "cancelled";
+  const endedAt = ended ? (millis(c.closedAt ?? null) ?? (p.deposited ? millis(p.deposited.at) : null)) : null;
   if (endedAt && Date.now() - endedAt > ENDED_LINK_DAYS * 86400_000) fail("permission-denied", "link_invalid");
   return { p, c };
 }

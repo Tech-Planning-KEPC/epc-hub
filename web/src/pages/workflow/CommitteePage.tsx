@@ -1,12 +1,13 @@
 // /app/committee — 우리 위원회 부서 (design 6.3, 8.2): leader account status, set/clear approval redirect.
-// Chairs see their committee; admins pick any committee.
+// Chairs see their committee; admins pick any committee. Below the table: redirect history (period, moved/routed
+// counts, who set it) so load piling up on one leader can be noticed (6.3, 8.2 리다이렉트 이력).
 import { useCallback, useEffect, useState } from "react";
 import { StaffLayout } from "../../components/StaffLayout";
 import { useSession } from "../../lib/session";
 import { call } from "../../lib/api";
 import { Modal } from "./Modal";
 import { ACCOUNT_STATUS_LABEL } from "./adminApi";
-import { fmtDate } from "./format";
+import { fmtDate, fmtDateTime } from "./format";
 
 interface DeptView {
   code: string;
@@ -23,6 +24,96 @@ interface Result {
   departments: DeptView[];
 }
 
+export interface RedirectHistoryView {
+  id: string;
+  deptCode: string;
+  departmentName: string;
+  committeeCode: string;
+  toDeptCode: string;
+  toDeptName: string | null;
+  toId: string;
+  reason: string;
+  setBy: { accountId: string; holderName: string | null } | null;
+  setAt: number | null;
+  endedAt: number | null;
+  endKind: "changed" | "cleared" | "auto_cleared" | null;
+  endedBy: { accountId: string; holderName: string | null } | "system" | null;
+  endReason: string | null;
+  current: boolean;
+  movedCount: number;
+  routedCount: number;
+}
+
+const END_LABEL: Record<string, string> = { changed: "대상 변경", cleared: "해제", auto_cleared: "부장 등록으로 자동 해제" };
+const DAY_MS = 86_400_000;
+
+export function RedirectHistory({ committeeCode, refreshKey }: { committeeCode?: string; refreshKey?: number }) {
+  const [items, setItems] = useState<RedirectHistoryView[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    setErr(null);
+    call<{ items: RedirectHistoryView[] }>("listRedirectHistory", committeeCode ? { committeeCode } : {})
+      .then((r) => setItems(r.items))
+      .catch((e) => setErr(e.message));
+  }, [committeeCode, refreshKey]);
+  if (err) return <p className="error">{err}</p>;
+  if (!items) return <p className="muted">불러오는 중…</p>;
+  if (!items.length) return <p className="muted">리다이렉트 이력이 없습니다.</p>;
+  // Load per target leader over the listed periods (to spot one leader absorbing many departments).
+  const load = new Map<string, number>();
+  for (const i of items) load.set(i.toId, (load.get(i.toId) ?? 0) + i.movedCount + i.routedCount);
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            <th>부서</th>
+            <th>받은 부서</th>
+            <th>기간</th>
+            <th>이동·배정 건수</th>
+            <th className="hide-phone">설정</th>
+            <th className="hide-phone">종료</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((h) => {
+            const end = h.endedAt ?? (h.current ? Date.now() : null);
+            const days = h.setAt && end ? Math.max(1, Math.ceil((end - h.setAt) / DAY_MS)) : null;
+            return (
+              <tr key={h.id}>
+                <td>{h.deptCode} {h.departmentName}</td>
+                <td>
+                  {h.toDeptName ?? h.toDeptCode}
+                  <div className="muted">{h.toId} (총 {load.get(h.toId) ?? 0}건)</div>
+                </td>
+                <td>
+                  {fmtDate(h.setAt ?? 0)} ~ {h.current ? <span className="badge warn">진행 중</span> : h.endedAt ? fmtDate(h.endedAt) : "종료"}
+                  {days !== null && <div className="muted">{days}일</div>}
+                </td>
+                <td>
+                  {h.movedCount + h.routedCount}건
+                  <div className="muted">대기 이동 {h.movedCount} · 새 청구 {h.routedCount}</div>
+                </td>
+                <td className="hide-phone">
+                  {h.setBy ? `${h.setBy.accountId}${h.setBy.holderName ? " " + h.setBy.holderName : ""}` : "—"}
+                  <div className="muted">{h.reason}</div>
+                </td>
+                <td className="hide-phone">
+                  {h.endKind ? END_LABEL[h.endKind] ?? h.endKind : h.current ? "" : "—"}
+                  {h.endedAt ? <div className="muted">{fmtDateTime(h.endedAt)}</div> : null}
+                  {h.endedBy && h.endedBy !== "system" && (
+                    <div className="muted">{h.endedBy.accountId}{h.endedBy.holderName ? " " + h.endedBy.holderName : ""}</div>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export default function CommitteePage() {
   const { account } = useSession();
   const isAdmin = account?.accountType === "admin";
@@ -31,6 +122,7 @@ export default function CommitteePage() {
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [editing, setEditing] = useState<DeptView | null>(null);
+  const [historyKey, setHistoryKey] = useState(0);
 
   const load = useCallback(() => {
     setErr(null);
@@ -120,6 +212,15 @@ export default function CommitteePage() {
                 </tbody>
               </table>
             </div>
+            <h2>리다이렉트 이력</h2>
+            <p className="muted">기간마다 대신 받은 부장에게 넘어간 청구 수(대기 중이던 청구 이동 + 새로 들어온 청구)입니다.</p>
+            <RedirectHistory committeeCode={data.committee.code} refreshKey={historyKey} />
+          </>
+        )}
+        {isAdmin && !code && data && (
+          <>
+            <h2>전체 리다이렉트 이력</h2>
+            <RedirectHistory refreshKey={historyKey} />
           </>
         )}
         {editing && data && (
@@ -131,6 +232,7 @@ export default function CommitteePage() {
                 setEditing(null);
                 setMsg(m);
                 load();
+                setHistoryKey((k) => k + 1);
               }}
             />
           </Modal>

@@ -1,4 +1,5 @@
-// Routes owned by the workflow module (approver queue, history, claim detail/print, committee, admin queue).
+// Routes owned by the workflow module (approver queue, history/search, claim detail/print, committee, admin queue,
+// admin home, claim-entry QR).
 import type { RouteObject } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import "./errorTexts";
@@ -9,6 +10,8 @@ import ClaimPage from "./ClaimPage";
 import PrintPage from "./PrintPage";
 import CommitteePage from "./CommitteePage";
 import AdminQueuePage from "./AdminQueuePage";
+import AdminHomePage, { ADMIN_QR_PATH } from "./AdminHomePage";
+import AdminQrPage from "./AdminQrPage";
 
 export const routes: RouteObject[] = [
   { path: PATHS.approverQueue, element: <QueuePage /> },
@@ -17,4 +20,6 @@ export const routes: RouteObject[] = [
   { path: "/app/claims/:claimId/print", element: <PrintPage /> },
   { path: PATHS.committeeDepartments, element: <CommitteePage /> },
   { path: PATHS.adminQueue, element: <AdminQueuePage /> },
+  { path: PATHS.adminHome, element: <AdminHomePage /> },
+  { path: ADMIN_QR_PATH, element: <AdminQrPage /> },
 ];

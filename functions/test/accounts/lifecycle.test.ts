@@ -16,6 +16,7 @@ import { adminReissueRegistrationDef, adminBulkCreateAccountsDef, adminCreateAcc
 import { decideRegistrationDef } from "../../src/accounts/registration";
 import { completeRegistrationDef } from "../../src/accounts/credentialFns";
 import { prepareEnsurePositionAccount } from "../../src/accounts/contract";
+import { ensureAccounts, specsFromFirestore } from "../../src/accounts/create";
 import { authOps } from "../../src/accounts/authOps";
 import { resetEmulators, seedActiveAccount, addVerifiedNotifyEmail, fakeRequest, staffToken } from "../helpers";
 import { authAccount, expectReason, lastMail, mailsOfType, noAuthReq, rid, seedOrg, seedUnregistered, signLink, staffReq, user } from "./util";
@@ -166,6 +167,12 @@ describe("account lifecycle", () => {
     await expectReason(adminCreateAccountDef.handler(asAdmin({ accountType: "finance", accountId: "admin-3" })), "invalid_account_id");
     await adminCreateAccountDef.handler(asAdmin({ accountType: "admin", accountId: "admin-2" }));
     expect((await user("admin-2")).label).toBe("관리자 2");
+    // 9.12: the bulk run re-checks the admin login inside each chunk transaction (quarantined mid-run -> no writes).
+    await db.doc("users/lead-a").delete();
+    await db.doc(`authAccounts/${adminUid}`).update({ status: "retired" });
+    await expectReason(ensureAccounts(await specsFromFirestore(), { uid: adminUid, accountId: "admin", accountType: "admin", scopeCode: null, authTime: Math.floor(Date.now() / 1000) }), "login_not_active");
+    expect((await db.doc("users/lead-a").get()).exists).toBe(false);
+    expect((await ensureAccounts(await specsFromFirestore(), "system")).created).toEqual(["lead-a"]);
     await db.runTransaction(async (tx) => {
       const p = await prepareEnsurePositionAccount(tx, { accountId: "new-dept", accountType: "dept", scopeCode: "10.3", label: "새 부서 부장" });
       expect(p.exists).toBe(false);

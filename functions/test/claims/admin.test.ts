@@ -15,6 +15,7 @@ import {
   adminReassignDef,
   adminRejectQueuedDef,
   adminRestoreCancelledClaimDef,
+  adminRotateClaimLinksDef,
   listAdminQueueDef,
 } from "../../src/claims/admin";
 import { resetEmulators } from "../helpers";
@@ -134,6 +135,7 @@ describe("adminRestoreCancelledClaim (6.6, 6.7)", () => {
     await db.doc(`claims/${id}`).update({
       status: "cancelled",
       cancelled: { by: "claimant", reason: "", at: Timestamp.fromMillis(Date.now() - daysAgo * 86_400_000) },
+      closedAt: Timestamp.fromMillis(Date.now() - daysAgo * 86_400_000),
     });
     await db.doc(`claims/${id}/files/f1`).set({ fileId: "f1", originalSha256: "abc", path: "claims/x/f1" });
     return id;
@@ -148,6 +150,8 @@ describe("adminRestoreCancelledClaim (6.6, 6.7)", () => {
     expect(c.restoreNo).toBe(1);
     expect(c.linkVersion).toBe(before.linkVersion + 1);
     expect(c.cancelled).toBeNull();
+    // The cancel-time closedAt must not survive (deposit link 180-day rule would treat the live claim as ended).
+    expect(c.closedAt).toBeNull();
     expect(c.rejection.at.toMillis()).toBeGreaterThan(before.rejection.at.toMillis());
     expect(c.rejection.reason).toBe("영수증이 흐립니다");
     const call = vi.mocked(prepareReservations).mock.calls[0][1];
@@ -186,5 +190,40 @@ describe("adminRestoreCancelledClaim (6.6, 6.7)", () => {
     });
     expect(await reason(restore(asAdmin(u.admin, { claimId: closed, reason: "실수로 취소함" })))).toBe("restore_conflict");
     expect((await getClaim(closed)).status).toBe("cancelled");
+  });
+});
+
+describe("adminRotateClaimLinks (10.3 유출 의심 시 관리자 요청)", () => {
+  const rotate = adminRotateClaimLinksDef.handler;
+
+  it("bumps linkVersion, audits, records an event and mails fresh links", async () => {
+    const id = await makeClaim("10.2");
+    const res = await rotate(asAdmin(u.admin, { claimId: id, reason: "링크가 전달된 것 같음" }));
+    expect(res).toEqual({ linkVersion: 2, mailed: true });
+    expect((await getClaim(id)).linkVersion).toBe(2);
+    const audit = await db.collection("auditLogs").where("action", "==", "claim.rotate_links").get();
+    expect(audit.size).toBe(1);
+    expect(audit.docs[0].get("reason")).toBe("링크가 전달된 것 같음");
+    const [m] = await mailEventsOf("deposit_links_resend");
+    expect(m.to).toEqual([{ kind: "claimant", email: "hong@example.com" }]);
+    expect(m.data.items).toEqual([{ claimId: id, claimNo: expect.any(String), purposes: ["view"] }]);
+    const ev = (await eventsOf(id)).find((e) => e.type === "note");
+    expect(ev.details).toMatchObject({ kind: "links_rotated", fromLinkVersion: 1, toLinkVersion: 2 });
+
+    // Without mail: version still moves.
+    const r2 = await rotate(asAdmin(u.admin, { claimId: id, reason: "다시 한 번 교체", sendLinks: false }));
+    expect(r2).toEqual({ linkVersion: 3, mailed: false });
+    expect(await mailEventsOf("deposit_links_resend")).toHaveLength(1);
+  });
+
+  it("rejected claims get edit/cancel links too; admin only; reason required", async () => {
+    const id = await makeClaim("10.2");
+    await rejectClaimDef.handler(as(u.training, { claimId: id, reason: "영수증이 흐립니다" }));
+    await rotate(asAdmin(u.admin, { claimId: id, reason: "링크 유출 의심" }));
+    const [m] = await mailEventsOf("deposit_links_resend");
+    expect(m.data.items[0].purposes).toEqual(["view", "edit", "cancel"]);
+    expect(await reason(rotate(as(u.finance, { claimId: id, reason: "링크 유출 의심" })))).toBe("wrong_account_type");
+    expect(await reason(rotate(asAdmin(u.admin, { claimId: id, reason: "짧음" })))).toBe("reason_too_short");
+    expect(await reason(rotate(asAdmin(u.admin, { claimId: "nope", reason: "링크 유출 의심" })))).toBe("claim_not_found");
   });
 });

@@ -1,7 +1,9 @@
 // Functions used by the jobs module (design.md 6.4, 7.4): daily deposit reminders and weekly unpaid list.
+import { logger } from "firebase-functions/v2";
 import { db, FieldValue } from "../lib/firebase";
 import { enqueueMail } from "../lib/mailEvents";
 import { addDays } from "../shared/time";
+import { eachIsolated, PartialFailure } from "../jobs/runner";
 import type { Claim } from "../shared/types";
 import { addClaimEvent, claimRef, paymentRef, type PaymentDoc } from "./common";
 
@@ -16,6 +18,8 @@ export function nextReminderAfter(current: string, everyDays: number, todayPacif
  * Finds payments with status sent and nextReminderOn <= today (not "== today", so a failed day is caught up),
  * and per payment in one transaction: re-checks the state, enqueues deposit_reminder with dedupe key
  * deposit_reminder:{paymentId}:{n}, and advances nextReminderOn. Safe to run twice on the same day.
+ * A payment whose transaction throws is skipped and counted; the rest still run, then PartialFailure is thrown
+ * (counts: sent, failed, paymentIds, failedIds) so the job run records the failure and the next day retries it.
  */
 export async function sendDueDepositReminders(todayPacific: string): Promise<{ sent: number; paymentIds: string[] }> {
   const due = await db
@@ -24,7 +28,9 @@ export async function sendDueDepositReminders(todayPacific: string): Promise<{ s
     .where("nextReminderOn", "<=", todayPacific)
     .get();
   const paymentIds: string[] = [];
-  for (const d of due.docs) {
+  const failedIds: string[] = [];
+  // Each payment is isolated (7.4): one bad payment must not stop the later ones' reminders.
+  const failed = await eachIsolated(due.docs, async (d) => {
     const did = await db.runTransaction(async (tx) => {
       const snap = await tx.get(paymentRef(d.id));
       const p = snap.data() as PaymentDoc | undefined;
@@ -63,6 +69,12 @@ export async function sendDueDepositReminders(todayPacific: string): Promise<{ s
       return true;
     });
     if (did) paymentIds.push(d.id);
+  }, (d, e) => {
+    failedIds.push(d.id);
+    logger.error("deposit reminder failed", { paymentId: d.id, error: e instanceof Error ? e.message : String(e) });
+  });
+  if (failed) {
+    throw new PartialFailure(`${failed} deposit reminder(s) failed`, { sent: paymentIds.length, failed, paymentIds, failedIds });
   }
   return { sent: paymentIds.length, paymentIds };
 }

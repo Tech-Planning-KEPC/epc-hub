@@ -3,7 +3,7 @@ import { z } from "zod";
 import { defineCallable } from "../lib/callable";
 import { db } from "../lib/firebase";
 import { invalid } from "../lib/errors";
-import { requireStaff } from "../lib/session";
+import { recheckStaffInTx, requireStaff } from "../lib/session";
 import { writeAudit } from "../lib/audit";
 import { pacificDate } from "../shared/time";
 import type { ClaimStatus } from "../shared/constants";
@@ -144,11 +144,16 @@ export const exportCsvDef = defineCallable({ schema }, async (data, req) => {
   } else {
     invalid("invalid_input");
   }
-  await writeAudit(null, {
-    action: "csv.export",
-    actor: { accountId: session.accountId, authUid: session.uid },
-    target: null,
-    details: { kind: data.kind, month: data.kind === "monthly" ? data.month : null, rows: count },
+  // 9.12: re-check the login right before handing the CSV out, and write the export record in the same
+  // transaction, so a login retired/suspended during a long export gets nothing and leaves no audit credit.
+  await db.runTransaction(async (tx) => {
+    await recheckStaffInTx(tx, session);
+    writeAudit(tx, {
+      action: "csv.export",
+      actor: { accountId: session.accountId, authUid: session.uid },
+      target: null,
+      details: { kind: data.kind, month: data.kind === "monthly" ? data.month : null, rows: count },
+    });
   });
   return { fileName, content: toCsv(rows), rows: count };
 });

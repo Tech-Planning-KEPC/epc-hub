@@ -38,7 +38,7 @@ export function accountSummary(u: UserDoc) {
 
 export const adminBulkCreateAccountsDef = defineCallable({ schema: z.object({}).passthrough() }, async (_d, req) => {
   const s = await requireStaff(req, { types: ["admin"] });
-  return ensureAccounts(await specsFromFirestore(), { accountId: s.accountId, authUid: s.uid });
+  return ensureAccounts(await specsFromFirestore(), s);
 });
 
 const EXTRA_ID_RE = /^(finance|admin)(-[0-9]{1,3})?$/;

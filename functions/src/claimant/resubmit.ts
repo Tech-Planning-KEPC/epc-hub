@@ -1,7 +1,6 @@
 // resubmitClaim (design.md 6.6 다시 제출 처리, 6.7 "다시 제출" row, 5.6.2 rounds).
 // Not subject to the deposit block (Q26). Max 10 rounds (Q27).
 import type { Transaction } from "firebase-admin/firestore";
-import { logger } from "firebase-functions/v2";
 import { z } from "zod";
 import type { Claim, ClaimContact, ClaimFile, ClaimRound } from "../shared/types";
 import { canRevise } from "../shared/claimRules";
@@ -11,7 +10,8 @@ import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
 import { clientIp, requireAnonymous } from "../lib/session";
 import { fail, invalid, precondition } from "../lib/errors";
-import { enqueueDuplicateScan, prepareReservations, type ReservationConflict } from "../duplicates/reserve";
+import { prepareReservations, type ReservationConflict } from "../duplicates/reserve";
+import { queueScanJobInTx } from "../jobs/scanJobs";
 import { prepareDeptAssignment } from "../claims/routing";
 import { draftIdSchema, draftRef, loadDraft, loadDraftInTx, requireVerified } from "./drafts";
 import { claimFormSchema, validateForm, type NormalizedForm } from "./form";
@@ -130,9 +130,6 @@ export const resubmitClaimDef = defineCallable(
       throw e;
     }
     if (out.kind === "accepted") {
-      await enqueueDuplicateScan(claimId, out.round).catch((e) =>
-        logger.error("enqueueDuplicateScan failed", { claimId, err: String(e) }),
-      );
       await deleteUploads(newFiles);
     } else {
       await deleteCopies(copies);
@@ -286,6 +283,8 @@ async function resubmitTx(
     submittedAt: now,
     updatedAt: now,
   });
+  // 6.8: the duplicate-scan job for the new round is created in the same commit.
+  queueScanJobInTx(tx, claimId, newRound, now);
   tx.set(contactRef, contactDoc(form));
   for (const f of a.newFiles.values()) tx.create(claimRef.collection("files").doc(f.fileId), newFileDoc(f, newRound));
   tx.create(claimRef.collection("events").doc(), {

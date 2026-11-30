@@ -11,7 +11,7 @@ import { enqueueMail } from "../lib/mailEvents";
 import { writeAudit } from "../lib/audit";
 import { isValidReason } from "../shared/claimRules";
 import { reexpandNoRecipientEvents } from "../mail/contract";
-import { accountRecipient, getUserTx, holderRef, normalizeEmail, notifyEmailsCol, requireAccountId, userRef } from "./model";
+import { accountRecipient, getUserTx, holderRef, normalizeEmail, notifyEmailsCol, requireAccountId, userRef, type RegistrationRequestDoc } from "./model";
 import { REAUTH_SECONDS } from "./registration";
 
 const codeHash = (accountId: string, emailId: string, code: string) => hmacHex("notify-email-code", accountId, emailId, code);
@@ -163,12 +163,22 @@ async function removeEmailTx(
   const d = (await tx.get(ref)).data();
   if (!d) notFound("email_not_found");
   const rest = await tx.get(notifyEmailsCol(accountId).where("status", "==", "verified"));
+  // 9.8 삭제: reset links already issued to this address become invalid. Superseding the request voids the link at
+  // the switch (assertState) AND lets the mail send-time check drop a still-queued password_reset_link mail.
+  const reqs = await tx.get(db.collection("registrationRequests").where("accountId", "==", accountId));
   const remainingVerified = rest.docs.filter((x) => x.id !== emailId).length;
+  const voided: string[] = [];
+  for (const r of reqs.docs) {
+    const x = r.data() as RegistrationRequestDoc;
+    if (x.kind !== "password_reset" || x.status !== "approved" || x.delivery?.kind !== "email" || x.delivery.emailId !== emailId) continue;
+    tx.update(r.ref, { status: "superseded", updatedAt: FieldValue.serverTimestamp() });
+    voided.push(r.id);
+  }
   tx.delete(ref);
   if (d.status === "verified") {
     enqueueMail(tx, { type: "notify_email_removed", to: [{ kind: "address", email: String(d.email) }], data: { accountId, by } });
   }
-  writeAudit(tx, { action: "notify_email.remove", actor, target: `users/${accountId}`, reason, details: { email: d.email, by } });
+  writeAudit(tx, { action: "notify_email.remove", actor, target: `users/${accountId}`, reason, details: { email: d.email, by, ...(voided.length ? { voidedResetRequests: voided } : {}) } });
   return { removed: true, remainingVerified };
 }
 

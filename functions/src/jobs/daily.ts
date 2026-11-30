@@ -11,6 +11,7 @@ import type { Claim, Committee, Department, UserAccount } from "../shared/types"
 import { coarseCutoffMs, daysSince } from "./days";
 import { enqueueOnce, mailEventExists } from "./mail";
 import { processRejectedClaims } from "./rejected";
+import { missingScanJobs } from "./scanJobs";
 import { eachIsolated, PartialFailure, type JobCtx, type Task } from "./runner";
 
 export const STALE_APPROVAL_DAYS = 7;
@@ -263,5 +264,6 @@ export const DAILY_TASKS: Task[] = [
   { name: "credentialOpsStuck", run: credentialOpsStuck },
   { name: "initialLoginExpired", run: initialLoginExpired },
   { name: "mailFailuresSummary", run: mailFailuresSummary },
+  { name: "missingScanJobs", run: missingScanJobs },
   { name: "stuckScanJobs", run: stuckScanJobs },
 ];

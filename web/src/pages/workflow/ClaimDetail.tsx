@@ -30,8 +30,13 @@ export interface ClaimEventView {
   reason: string | null;
   fromStatus: string | null;
   toStatus: string | null;
+  details?: Record<string, unknown> | null;
   at: number | null;
 }
+
+const NOTE_KIND_LABEL: Record<string, string> = { links_rotated: "청구인 링크 재발급" };
+const eventLabel = (e: ClaimEventView) =>
+  (e.type === "note" && typeof e.details?.kind === "string" && NOTE_KIND_LABEL[e.details.kind]) || EVENT_LABEL[e.type] || e.type;
 
 const EVENT_LABEL: Record<string, string> = {
   submitted: "제출",
@@ -257,7 +262,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
         <ul className="wf-events card">
           {events.map((e) => (
             <li key={e.id}>
-              <span className="muted">{fmtDateTime(e.at ?? 0)}</span> · {e.round}회차 · {EVENT_LABEL[e.type] ?? e.type}
+              <span className="muted">{fmtDateTime(e.at ?? 0)}</span> · {e.round}회차 · {eventLabel(e)}
               {e.stage ? ` (${STAGE_LABEL[e.stage]})` : ""} ·{" "}
               {typeof e.actor === "string" ? (e.actor === "claimant" ? "청구인" : "시스템") : `${e.actor.accountId}${e.actor.holderName ? " " + e.actor.holderName : ""}`}
               {e.reason ? ` — ${e.reason}` : ""}

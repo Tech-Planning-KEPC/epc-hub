@@ -174,6 +174,8 @@ function ChangePassword() {
         <NewPasswordFlow
           start={start}
           submitLabel="비밀번호 바꾸기"
+          persistKey="change"
+          scope={auth.currentUser?.uid ?? "none"}
           onDone={() => void signOut(auth).finally(() => nav(PATHS.login, { replace: true, state: { notice: "비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요." } }))}
         />
       )}

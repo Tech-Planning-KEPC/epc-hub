@@ -8,8 +8,16 @@ vi.mock("../../src/duplicates/reserve", () => ({
   enqueueDuplicateScan: vi.fn(),
 }));
 
-import { db } from "../../src/lib/firebase";
-import { getCommitteeDepartmentsDef, processRedirectMove, setLeaderRedirectDef } from "../../src/claims/redirect";
+import { db, Timestamp } from "../../src/lib/firebase";
+import {
+  closeRedirectHistory,
+  getCommitteeDepartmentsDef,
+  listRedirectHistoryDef,
+  processRedirectMove,
+  resumeStalledRedirectMoves,
+  setLeaderRedirectDef,
+  STALLED_MOVE_MS,
+} from "../../src/claims/redirect";
 import { approveClaimDef } from "../../src/claims/approve";
 import { resetEmulators } from "../helpers";
 import { as, asAdmin, eventsOf, getClaim, mailEventsOf, makeClaim, openOf, reason, seedOrg } from "./fixtures";
@@ -136,5 +144,100 @@ describe("getCommitteeDepartments", () => {
     const adm = await getDepts(asAdmin(u.admin, { committeeCode: "20" }));
     expect(adm.departments.map((d) => d.code)).toEqual(["20.1"]);
     expect(adm.committees.length).toBe(3);
+  });
+});
+
+describe("redirect move resume (worker crash safety net)", () => {
+  it("a move left pending/running is resumed by the sweep once stalled; fresh moves are left to the trigger", async () => {
+    const waiting = [await makeClaim("10.1"), await makeClaim("10.1")];
+    const res = await setRedirect(as(u.evChair, { deptCode: "10.1", toDeptCode: "10.2", reason: "부장 미선출" }));
+    // Simulate a worker that died after marking the move running.
+    await db.doc(`redirectMoves/${res.moveId}`).update({ status: "running" });
+    expect((await resumeStalledRedirectMoves()).resumed).toEqual([]); // too recent: the trigger may still run
+    expect((await getClaim(waiting[0])).assignee.accountId).toBe("new-life-evangelism");
+
+    const r = await resumeStalledRedirectMoves(Date.now() + STALLED_MOVE_MS + 1000);
+    expect(r.resumed).toEqual([res.moveId]);
+    for (const id of waiting) expect((await getClaim(id)).assignee.accountId).toBe("training-support");
+    const move = (await db.doc(`redirectMoves/${res.moveId}`).get()).data() as any;
+    expect(move.status).toBe("done");
+    expect(move.moved).toBe(2);
+    // Done moves are not picked up again.
+    expect((await resumeStalledRedirectMoves(Date.now() + STALLED_MOVE_MS + 1000)).resumed).toEqual([]);
+  });
+});
+
+describe("redirect history (6.3 이력: 기간·건수·설정 위원장)", () => {
+  const list = listRedirectHistoryDef.handler;
+
+  it("records set/change/clear periods with moved and routed counts", async () => {
+    await makeClaim("10.1");
+    const first = await setRedirect(as(u.evChair, { deptCode: "10.1", toDeptCode: "10.2", reason: "2027년 부장 미선출" }));
+    await processRedirectMove(first.moveId!);
+    await makeClaim("10.1"); // routed through the redirect at submit time
+    await makeClaim("10.1");
+    // Change the target: closes period 1, opens period 2.
+    await setRedirect(asAdmin(u.admin, { deptCode: "10.1", toDeptCode: "10.3", reason: "훈련지원부 부담 분산" }));
+    await makeClaim("10.1");
+    await setRedirect(as(u.evChair, { deptCode: "10.1", toDeptCode: null, reason: "" }));
+
+    const r = await list(asAdmin(u.admin, {}));
+    expect(r.items.length).toBe(2);
+    const p1 = r.items.find((i) => i.toDeptCode === "10.2")!;
+    const p2 = r.items.find((i) => i.toDeptCode === "10.3")!;
+    expect(p1).toMatchObject({
+      deptCode: "10.1",
+      departmentName: "새생명전도부",
+      toDeptName: "훈련지원부",
+      movedCount: 1,
+      routedCount: 2,
+      endKind: "changed",
+      current: false,
+      setBy: { accountId: "evangelism-chair", holderName: "최위원장" },
+      reason: "2027년 부장 미선출",
+    });
+    expect(p1.setAt).toBeTypeOf("number");
+    expect(p1.endedAt).toBeTypeOf("number");
+    expect(p2).toMatchObject({ movedCount: 0, routedCount: 1, endKind: "cleared", setBy: { accountId: "admin" } });
+    expect(p2.endedBy).toMatchObject({ accountId: "evangelism-chair" });
+  });
+
+  it("chair sees own committee only; current flag; auto-clear helper closes the period", async () => {
+    await setRedirect(as(u.evChair, { deptCode: "10.1", toDeptCode: "10.2", reason: "부장 미선출" }));
+    const mine = await list(as(u.evChair, {}));
+    expect(mine.committeeCode).toBe("10");
+    expect(mine.items).toHaveLength(1);
+    expect(mine.items[0].current).toBe(true);
+    expect(mine.items[0].endedAt).toBeNull();
+    expect(await reason(list(as(u.facChair, { committeeCode: "10" })))).toBe("not_committee_chair");
+    expect((await list(as(u.facChair, {}))).items).toEqual([]);
+    expect(await reason(list(as(u.training, {})))).toBe("wrong_account_type");
+
+    // The accounts module's auto-clear (leader registered) closes the period through closeRedirectHistory.
+    await db.runTransaction(async (tx) => {
+      const d = (await tx.get(db.doc("departments/10.1"))).data() as any;
+      closeRedirectHistory(tx, d, { kind: "auto_cleared", by: "system" });
+      tx.update(db.doc("departments/10.1"), { redirect: null, redirectVersion: d.redirectVersion + 1 });
+    });
+    const after = await list(asAdmin(u.admin, { committeeCode: "10" }));
+    expect(after.items[0]).toMatchObject({ endKind: "auto_cleared", endedBy: "system", current: false });
+  });
+
+  it("a period that began before history existed is backfilled from the department when it ends", async () => {
+    await db.doc("departments/10.1").update({
+      redirect: {
+        toDeptCode: "10.2",
+        toId: "training-support",
+        reason: "예전 설정",
+        setBy: { accountId: "evangelism-chair", authUid: "uid-evangelism-chair" },
+        setAt: Timestamp.fromMillis(Date.now() - 86_400_000),
+      },
+      redirectVersion: 4,
+    });
+    await makeClaim("10.1"); // routed: creates the record by merge
+    await setRedirect(as(u.evChair, { deptCode: "10.1", toDeptCode: null, reason: "" }));
+    const r = await list(asAdmin(u.admin, {}));
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatchObject({ id: "10.1_4", routedCount: 1, endKind: "cleared", toDeptName: "훈련지원부", reason: "예전 설정" });
   });
 });
