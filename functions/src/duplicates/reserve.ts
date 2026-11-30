@@ -65,3 +65,17 @@ export async function enqueueDuplicateScan(claimId: string, round: number): Prom
   void round;
   throw new Error("enqueueDuplicateScan: not implemented yet (duplicates module)");
 }
+
+/**
+ * Used by workflow approveClaim at the finance stage (design 6 table, 6.8 재정부 승인 트랜잭션): duplicateScan
+ * is done for the current round (or partial/failed acknowledged), and every exception-request receipt has a
+ * matching [중복 아님 확인] whose summary `version` is unchanged. Reads only.
+ */
+export async function checkFinanceApprovable(
+  tx: Transaction,
+  args: { claimId: string; claim: Claim },
+): Promise<{ ok: true } | { ok: false; reason: "scan_pending" | "scan_unacknowledged" | "duplicate_unconfirmed" | "duplicate_changed" }> {
+  void tx;
+  void args;
+  throw new Error("checkFinanceApprovable: not implemented yet (duplicates module)");
+}
