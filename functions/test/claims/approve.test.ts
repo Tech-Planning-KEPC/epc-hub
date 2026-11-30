@@ -8,7 +8,8 @@ vi.mock("../../src/duplicates/reserve", () => ({
   enqueueDuplicateScan: vi.fn(),
 }));
 
-import { db } from "../../src/lib/firebase";
+import { db, FieldValue } from "../../src/lib/firebase";
+import { prepareDeptAssignment } from "../../src/claims/routing";
 import { checkFinanceApprovable } from "../../src/duplicates/reserve";
 import { approveClaimDef, rejectClaimDef } from "../../src/claims/approve";
 import { resetEmulators } from "../helpers";
@@ -71,6 +72,35 @@ describe("routing contract (prepareDeptAssignment)", () => {
     expect(await openOf("new-life-evangelism")).toBe(0);
     const [m] = await mailEventsOf("approval_request");
     expect(m.data.redirectedFromDeptName).toBe("새생명전도부");
+  });
+});
+
+describe("routing contract: organization usable (6.7)", () => {
+  const ok = () =>
+    db.runTransaction(async (tx) => (await prepareDeptAssignment(tx, { committeeCode: "10", departmentCode: "10.2" })).departmentOk);
+
+  it("needs active && claimable && status active on both department and committee", async () => {
+    expect(await ok()).toBe(true);
+    const cases: [string, Record<string, unknown>][] = [
+      ["departments/10.2", { status: "closing" }],
+      ["departments/10.2", { status: "closed" }],
+      ["departments/10.2", { claimable: false }],
+      ["departments/10.2", { active: false }],
+      ["committees/10", { status: "closing" }],
+      ["committees/10", { claimable: false }],
+      ["committees/10", { active: false }],
+    ];
+    for (const [path, patch] of cases) {
+      const before = (await db.doc(path).get()).data()!;
+      await db.doc(path).update(patch);
+      expect(await ok(), `${path} ${JSON.stringify(patch)}`).toBe(false);
+      await db.doc(path).set(before);
+    }
+    // Missing status counts as active.
+    await db.doc("departments/10.2").update({ status: FieldValue.delete() });
+    expect(await ok()).toBe(true);
+    await db.doc("departments/10.2").update({ status: "active" });
+    expect(await ok()).toBe(true);
   });
 });
 

@@ -1,7 +1,7 @@
 // Login helpers: getMyAccount, getLoginEmail (9.11 응답 안정성), initialLogin (9.2), beforeSignIn (9.11 새 로그인 검사).
 import { z } from "zod";
 import { beforeUserSignedIn, HttpsError, type AuthBlockingEvent } from "firebase-functions/v2/identity";
-import { REGION } from "../shared/constants";
+import { LIMITS, REGION } from "../shared/constants";
 import { defineCallable } from "../lib/callable";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { denied } from "../lib/errors";
@@ -85,7 +85,7 @@ export const initialLoginDef = defineCallable(
       if (!u || u.status !== "unregistered") return null;
       const until = u.initialLoginUntil?.toMillis() ?? 0;
       if (Date.now() >= until) return null;
-      if ((u.initialLoginFailures ?? 0) >= 5) return null;
+      if ((u.initialLoginFailures ?? 0) >= LIMITS.initialLoginMaxFailures) return null;
       if (data.password.trim().toLowerCase() !== id) {
         tx.update(userRef(id), { initialLoginFailures: FieldValue.increment(1) });
         return null;

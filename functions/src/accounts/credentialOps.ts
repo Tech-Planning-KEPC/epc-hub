@@ -5,7 +5,7 @@
 import type { Transaction } from "firebase-admin/firestore";
 import type { CallableRequest } from "firebase-functions/v2/https";
 import { LIMITS } from "../shared/constants";
-import type { AuthAccount, MailRecipient } from "../shared/types";
+import type { AuthAccount, LeaderRedirect, MailRecipient } from "../shared/types";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { denied, fail, invalid, notFound, precondition } from "../lib/errors";
 import { writeAudit } from "../lib/audit";
@@ -443,7 +443,7 @@ export async function switchLogin(opId: string, k: number, callerUid: string | n
 
 interface ActivationReads {
   existingEmails: string[];
-  dept: { code: string; name: string; redirect: any; redirectVersion: number } | null;
+  dept: { code: string; name: string; redirect: LeaderRedirect | null; redirectVersion: number } | null;
   targetDeptName: string | null;
   targetLeader: UserDoc | null;
   chair: UserDoc | null;
@@ -459,7 +459,7 @@ async function readActivationTx(tx: Transaction, op: CredentialOpDoc, u: UserDoc
   if (u.accountType === "dept" && u.scopeCode) {
     const d = await tx.get(db.doc(`departments/${u.scopeCode}`));
     if (d.exists) {
-      out.dept = { code: u.scopeCode, name: String(d.get("name") ?? u.label), redirect: d.get("redirect") ?? null, redirectVersion: Number(d.get("redirectVersion") ?? 0) };
+      out.dept = { code: u.scopeCode, name: String(d.get("name") ?? u.label), redirect: (d.get("redirect") as LeaderRedirect | null) ?? null, redirectVersion: Number(d.get("redirectVersion") ?? 0) };
       const red = out.dept.redirect;
       if (red?.toDeptCode) out.targetDeptName = ((await tx.get(db.doc(`departments/${red.toDeptCode}`))).get("name") as string) ?? red.toDeptCode;
       if (red?.toId) out.targetLeader = await getUserTx(tx, red.toId);
@@ -512,11 +512,12 @@ function commitActivation(
       });
     }
   }
-  if (u.accountType === "finance") {
+  // Counters move only when the account becomes active here (revoke took it out when it left `active`).
+  if (u.accountType === "finance" && u.status !== "active") {
     tx.set(financeRef(), { activeAccounts: counters.finance.activeAccounts + 1 }, { merge: true });
   }
   if (u.accountType === "admin" && !counters.admins.includes(u.accountId)) {
-    tx.set(adminsRef(), { active: [...counters.admins, u.accountId], updatedAt: at }, { merge: true });
+    tx.set(adminsRef(), { active: [...counters.admins, u.accountId] }, { merge: true });
   }
   // 6.3 / Q16: a dept leader finishing registration clears the redirect on its department.
   if (x.dept?.redirect) {

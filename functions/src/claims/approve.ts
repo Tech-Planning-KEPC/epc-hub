@@ -2,7 +2,7 @@
 import { z } from "zod";
 import type { Transaction } from "firebase-admin/firestore";
 import { STAGE_STATUS, type ClaimStatus, type Stage } from "../shared/constants";
-import type { Actor, Committee, MailRecipient, UserAccount } from "../shared/types";
+import type { Actor, ApprovalRecord, Committee, MailRecipient, UserAccount } from "../shared/types";
 import { isValidReason } from "../shared/claimRules";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
@@ -63,7 +63,7 @@ export const approveClaimDef = defineCallable({ schema: z.object(turnFields) }, 
     const actor = actorOf(s, me);
     // Extra context on the approval record for screens and print (12.1): position label, and for redirects
     // "OO부 대신 승인" (6.3).
-    const record = {
+    const record: ApprovalRecord = {
       ...stamp(actor),
       label: me.label,
       via: claim.assignee!.via,
@@ -74,8 +74,6 @@ export const approveClaimDef = defineCallable({ schema: z.object(turnFields) }, 
     return approveFinance(tx, data.claimId, claim, actor, record);
   });
 });
-
-type ApprovalRecord = ReturnType<typeof stamp> & { label: string; via: string; onBehalfOfDeptName: string | null };
 
 async function approveDept(tx: Transaction, claimId: string, claim: ClaimDoc, s: StaffSession, actor: Actor, record: ApprovalRecord) {
   const cSnap = await tx.get(db.doc(`committees/${claim.committeeCode}`));
@@ -176,7 +174,7 @@ async function approveChair(tx: Transaction, claimId: string, claim: ClaimDoc, a
 }
 
 async function approveFinance(tx: Transaction, claimId: string, claim: ClaimDoc, actor: Actor, record: ApprovalRecord) {
-  const ok = await checkFinanceApprovable(tx, { claimId, claim: claim as any });
+  const ok = await checkFinanceApprovable(tx, { claimId, claim });
   if (!ok.ok) precondition(ok.reason);
   // finance_review → check_pending stays finance work: openWork unchanged (6.7). No claimant mail (Q5).
   tx.update(claimRef(claimId), {
@@ -204,10 +202,10 @@ export const rejectClaimDef = defineCallable(
       const me = await recheckStaffInTx(tx, s);
       const stage = checkTurn(claim, s, data);
       const prep = await prepareRejection(tx, data.claimId, claim, stage);
-      const role = stage === "finance" ? ((await tx.get(financeRoleRef())).data() ?? {}) : null;
+      const role = stage === "finance" ? (((await tx.get(financeRoleRef())).data() ?? {}) as { openWork?: number }) : null;
       // ---- writes ----
       const actor = actorOf(s, me);
-      if (stage === "finance") tx.set(financeRoleRef(), { openWork: Math.max(0, ((role as any).openWork ?? 0) - 1) }, { merge: true });
+      if (stage === "finance") tx.set(financeRoleRef(), { openWork: Math.max(0, (role?.openWork ?? 0) - 1) }, { merge: true });
       else incOpen(tx, s.accountId, -1);
       prep.commit(tx, actor, reason, "reject");
       return { status: "rejected" as const };

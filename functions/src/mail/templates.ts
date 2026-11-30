@@ -291,13 +291,16 @@ const T: Record<MailType, Template> = {
     subject: `담당자 등록 완료: ${str(c.data.label || c.data.accountId)}`,
     blocks: [{ p: `${str(c.data.label || c.data.accountId)} 계정에 ${str(c.data.holderName)} 님의 등록이 끝났습니다.` }, ...app(c, PATHS.adminAccounts)],
   }),
-  registration_escalated: (c) => ({
-    subject: `등록 승인 지연: ${str(c.data.accountId)}`,
-    blocks: [
-      { p: `${str(c.data.accountId)} 계정의 등록 신청이 3일 동안 처리되지 않아 관리자에게 넘어왔습니다.` },
-      ...app(c, PATHS.registrations),
-    ],
-  }),
+  registration_escalated: (c) => {
+    const what = c.data.kind === "password_reset" ? "비밀번호 재설정 요청" : "등록 신청";
+    return {
+      subject: `${c.data.kind === "password_reset" ? "비밀번호 재설정" : "등록"} 승인 지연: ${str(c.data.accountId)}`,
+      blocks: [
+        { p: `${str(c.data.accountId)} 계정의 ${what}이 3일 동안 처리되지 않아 관리자에게 넘어왔습니다. 확인 후 처리해 주세요.` },
+        ...app(c, PATHS.registrations),
+      ],
+    };
+  },
   password_reset_request: (c) => ({
     subject: `비밀번호 재설정 요청: ${str(c.data.accountId)}`,
     blocks: [{ p: `${str(c.data.accountId)} 계정의 비밀번호 재설정 요청이 있습니다. 본인이 맞는지 확인 후 처리해 주세요.` }, ...app(c, PATHS.registrations)],
@@ -317,22 +320,51 @@ const T: Record<MailType, Template> = {
       ...app(c, PATHS.approverQueue),
     ],
   }),
-  notify_email_code: (c) => ({
-    subject: "알림 이메일 확인 코드",
-    blocks: [
-      { p: `${str(c.data.accountId)} 계정의 알림 이메일을 확인하는 코드입니다.` },
-      { p: `확인 코드: ${str(c.data.code)}` },
-      { p: `${str(c.data.minutes || 15)}분 안에 입력해 주세요. 본인이 요청하지 않았다면 이 메일을 무시하셔도 됩니다.` },
-    ],
-  }),
+  notify_email_code: (c) => {
+    const acc = c.data.accountId ? `${str(c.data.accountId)} 계정의 ` : "";
+    const purpose = c.data.purpose === "recovery" ? "recovery" : c.data.purpose === "registration" ? "registration" : "notify";
+    const head =
+      purpose === "recovery"
+        ? { subject: "비밀번호 재설정 확인 코드", p: `${acc}비밀번호 재설정을 위해 복구 이메일 주소를 확인하는 코드입니다.` }
+        : purpose === "registration"
+          ? { subject: "담당자 등록 이메일 확인 코드", p: `${acc}담당자 등록 신청에 쓸 이메일 주소를 확인하는 코드입니다.` }
+          : { subject: "알림 이메일 확인 코드", p: `${acc}알림 이메일을 확인하는 코드입니다.` };
+    return {
+      subject: head.subject,
+      blocks: [
+        { p: head.p },
+        { p: `확인 코드: ${str(c.data.code)}` },
+        {
+          p:
+            purpose === "recovery"
+              ? `${str(c.data.minutes || 15)}분 안에 입력해 주세요. 본인이 비밀번호 재설정을 요청하지 않았다면 이 코드를 아무에게도 알려 주지 말고 재정부나 관리자에게 알려 주세요.`
+              : `${str(c.data.minutes || 15)}분 안에 입력해 주세요. 본인이 요청하지 않았다면 이 메일을 무시하셔도 됩니다.`,
+        },
+      ],
+    };
+  },
+  leader_account_reset: (c) => {
+    const name = str(c.data.label || c.data.departmentCode || c.data.accountId);
+    return {
+      subject: `부장 계정 리셋: ${name}`,
+      blocks: [
+        {
+          p: `${name} 부장 계정이 리셋되어 미등록 상태입니다. 새 담당자에게 아이디(${str(c.data.accountId)})를 알리거나, 필요하면 같은 위원회의 다른 부장에게 승인 요청 리다이렉트를 설정해 주세요.`,
+        },
+        ...app(c, PATHS.committeeDepartments),
+      ],
+    };
+  },
   notify_email_removed: (c) => ({
-    subject: "알림 이메일이 삭제되었습니다",
+    subject: c.data.cause === "reset" ? "알림 수신이 종료되었습니다" : "알림 이메일이 삭제되었습니다",
     blocks: [
       {
         p:
-          c.data.by === "admin"
-            ? `관리자가 이 주소를 ${str(c.data.accountId)} 계정의 알림 이메일에서 삭제했습니다. 앞으로 이 계정의 알림은 이 주소로 오지 않습니다.`
-            : `이 주소가 ${str(c.data.accountId)} 계정의 알림 이메일에서 삭제되었습니다. 앞으로 이 계정의 알림은 이 주소로 오지 않습니다.`,
+          c.data.cause === "reset"
+            ? `${str(c.data.accountId)} 계정이 리셋되어 이 주소로의 알림 수신이 종료되었습니다. 앞으로 이 계정의 알림은 이 주소로 오지 않습니다.`
+            : c.data.by === "admin"
+              ? `관리자가 이 주소를 ${str(c.data.accountId)} 계정의 알림 이메일에서 삭제했습니다. 앞으로 이 계정의 알림은 이 주소로 오지 않습니다.`
+              : `이 주소가 ${str(c.data.accountId)} 계정의 알림 이메일에서 삭제되었습니다. 앞으로 이 계정의 알림은 이 주소로 오지 않습니다.`,
       },
     ],
   }),
@@ -381,11 +413,60 @@ const T: Record<MailType, Template> = {
       ...app(c, PATHS.adminMailJobs),
     ],
   }),
-  job_failed: (c) => ({
-    subject: `예약 작업 실패: ${str(c.data.job)}`,
-    blocks: [{ p: `예약 작업 ${str(c.data.job)}이(가) 끝나지 않았거나 실패했습니다.` }, { kv: [["오류", str(c.data.error).slice(0, 300)]] }, ...app(c, PATHS.adminHome)],
-  }),
+  job_failed: (c) => jobFailed(c),
 };
+
+/** job_failed, including the auth alerts of cleanupAuthAccounts (job = '<kind>:<accountId>' or a job name). */
+function jobFailed(c: TemplateCtx): TemplateOut {
+  const job = str(c.data.job);
+  const [kind, ...rest] = job.split(":");
+  const id = rest.join(":");
+  const err: Block[] = c.data.error ? [{ kv: [["오류", str(c.data.error).slice(0, 300)]] }] : [];
+  switch (kind) {
+    case "auth_email_mismatch_last_admin":
+      return {
+        subject: `긴급: 유일한 관리자 계정 로그인 주소 불일치 (${id})`,
+        blocks: [
+          { p: `관리자 계정 ${id}의 로그인용(Auth) 이메일이 저장된 값과 다릅니다. 이 계정이 사용 중인 유일한 관리자 계정이라 다른 관리자가 처리할 수 없습니다.` },
+          { p: "운영자(프로젝트 소유 권한)는 지금 바로 scripts/recover-admin을 실행해 관리자 계정을 복구해 주세요." },
+          ...err,
+          ...app(c, PATHS.adminAudit),
+        ],
+      };
+    case "auth_email_mismatch":
+      return {
+        subject: `로그인 주소 불일치: ${id}`,
+        blocks: [
+          { p: `계정 ${id}의 로그인용(Auth) 이메일이 저장된 값과 다릅니다. 누군가 로그인 정보를 바꿨을 수 있으니 계정을 확인하고 필요하면 리셋해 주세요.` },
+          ...err,
+          ...app(c, PATHS.adminAccounts),
+        ],
+      };
+    case "auth_unknown_users":
+      return {
+        subject: "알 수 없는 로그인 사용자 발견",
+        blocks: [
+          { p: "어느 계정에도 연결되지 않은 로그인(Auth) 사용자가 발견되었습니다. 감사 기록을 확인해 주세요." },
+          ...err,
+          ...app(c, PATHS.adminAudit),
+        ],
+      };
+    case "cleanupAuthAccounts":
+      return {
+        subject: "로그인 사용자 정리 작업 실패",
+        blocks: [
+          { p: "로그인(Auth) 사용자 정리 작업(cleanupAuthAccounts)이 끝나지 않았거나 실패했습니다. 다음 실행에서 다시 시도합니다." },
+          ...err,
+          ...app(c, PATHS.adminAudit),
+        ],
+      };
+    default:
+      return {
+        subject: `예약 작업 실패: ${job}`,
+        blocks: [{ p: `예약 작업 ${job}이(가) 끝나지 않았거나 실패했습니다.` }, { kv: [["오류", str(c.data.error).slice(0, 300)]] }, ...app(c, PATHS.adminHome)],
+      };
+  }
+}
 
 export function hasTemplate(type: string): type is MailType {
   return Object.prototype.hasOwnProperty.call(T, type);

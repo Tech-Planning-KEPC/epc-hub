@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { db } from "../../src/lib/firebase";
+import { db, FieldValue, Timestamp } from "../../src/lib/firebase";
+import { mintClaimantLinks } from "../../src/mail/mintLinks";
 import { expIn, signToken } from "../../src/lib/links";
 import { sendPaymentDef } from "../../src/payments/send";
 import { confirmDepositDef, financeConfirmDepositDef, getDepositInfoDef } from "../../src/payments/deposit";
@@ -127,5 +128,68 @@ describe("deposit and void", () => {
     const st = (await db.doc(`payments/${paymentId}`).get()).get("status");
     const cs = (await db.doc("claims/c1").get()).get("status");
     expect([st, cs]).toEqual(st === "void" ? ["void", "check_pending"] : ["deposited", "deposited"]);
+  });
+});
+
+describe("deposit token minted by the mail module", () => {
+  // Same call the mail worker makes for check_sent / deposit_reminder (mail/send.ts -> mintLinks.ts).
+  const mailToken = (claimId: string, claim: { round: number; linkVersion?: number; status: string }, pay: string) => {
+    const url = mintClaimantLinks("https://hub.example.org", claimId, claim as any, ["deposit"], pay).deposit!;
+    expect(url).toContain("/claim/deposit#t=");
+    return decodeURIComponent(url.split("#t=")[1]);
+  };
+
+  beforeEach(async () => {
+    await resetEmulators();
+  });
+
+  it("confirms the deposit with a link minted for any claim of the payment, and sets closedAt", async () => {
+    const fin = await seedFinance(2);
+    await seedClaim("m1");
+    await seedClaim("m2");
+    const { paymentId } = await sendPaymentDef.handler(
+      fin.req({ idempotencyKey: newKey(), claimIds: ["m1", "m2"], checkNumber: "300", issuedDate: today(), confirmedTotalCents: 24000 }),
+    );
+    const m2 = (await db.doc("claims/m2").get()).data() as any;
+    const token = mailToken("m2", m2, paymentId);
+    const info = await getDepositInfoDef.handler(anonReq({ token }));
+    expect(info).toMatchObject({ status: "sent", checkNumber: "300" });
+    expect(await confirmDepositDef.handler(anonReq({ token }))).toEqual({ status: "deposited", alreadyDone: false });
+    for (const id of ["m1", "m2"]) {
+      const c = (await db.doc(`claims/${id}`).get()).data()!;
+      expect(c.status).toBe("deposited");
+      expect(c.closedAt).toBeInstanceOf(Timestamp);
+    }
+    // A link minted for the first claim works too (idempotent after completion).
+    const m1 = (await db.doc("claims/m1").get()).data() as any;
+    expect(await confirmDepositDef.handler(anonReq({ token: mailToken("m1", m1, paymentId) }))).toEqual({
+      status: "deposited",
+      alreadyDone: true,
+    });
+  });
+
+  it("accepts v=0 for a claim without linkVersion, as the mail module mints it", async () => {
+    const fin = await seedFinance(1);
+    await seedClaim("m3");
+    await db.doc("claims/m3").update({ linkVersion: FieldValue.delete() });
+    const { paymentId } = await sendPaymentDef.handler(
+      fin.req({ idempotencyKey: newKey(), claimIds: ["m3"], checkNumber: "301", issuedDate: today(), confirmedTotalCents: 12000 }),
+    );
+    const m3 = (await db.doc("claims/m3").get()).data() as any;
+    expect(m3.linkVersion).toBeUndefined();
+    const token = mailToken("m3", m3, paymentId);
+    expect(await confirmDepositDef.handler(anonReq({ token }))).toEqual({ status: "deposited", alreadyDone: false });
+  });
+
+  it("finance proxy deposit also sets closedAt", async () => {
+    const fin = await seedFinance(1);
+    await seedClaim("m4");
+    const { paymentId } = await sendPaymentDef.handler(
+      fin.req({ idempotencyKey: newKey(), claimIds: ["m4"], checkNumber: "302", issuedDate: today(), confirmedTotalCents: 12000 }),
+    );
+    await financeConfirmDepositDef.handler(fin.req({ paymentId, memo: "은행 입금 확인함" }));
+    const c = (await db.doc("claims/m4").get()).data()!;
+    expect(c.status).toBe("deposited");
+    expect(c.closedAt).toBeInstanceOf(Timestamp);
   });
 });

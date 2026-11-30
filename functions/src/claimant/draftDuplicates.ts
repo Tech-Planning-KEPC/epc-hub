@@ -6,6 +6,7 @@ import { hitLimits } from "../lib/rateLimit";
 import { parseDollarsToCents } from "../shared/money";
 import { normalizeMerchant } from "../shared/merchant";
 import { LIMITS } from "../shared/constants";
+import { findInClaimConflicts, sameInfo } from "../duplicates/inClaim";
 import { draftIdSchema, loadDraft } from "./drafts";
 
 export interface DraftCard {
@@ -14,6 +15,7 @@ export interface DraftCard {
   merchantKey: string | null; // null = [상호 없음]
   receiptAmountCents: number | null;
   fileHashes: string[];
+  exceptionReason?: string | null;
 }
 
 export interface DraftConflict {
@@ -22,27 +24,37 @@ export interface DraftConflict {
   withReceiptIds: string[];
 }
 
-/** Pure comparison shared by tests: same file hash, or same date+amount with equal merchant or either [상호 없음]. */
+/**
+ * Decides with findInClaimConflicts (the same rule the submit transaction uses, duplicates/inClaim.ts), so the draft
+ * screen and submit give the same answer. withReceiptIds only says which other cards match, for display.
+ * Cards without a usable date or amount yet are left out of the info comparison.
+ */
 export function compareDraftCards(cards: DraftCard[]): DraftConflict[] {
+  const rs = cards.map((c) => ({
+    receiptId: c.receiptId,
+    receiptDate: c.receiptDate,
+    receiptAmountCents: c.receiptAmountCents ?? Number.NaN,
+    merchantKey: c.merchantKey,
+    exceptionReason: c.exceptionReason ?? null,
+    files: c.fileHashes.map((h) => ({ originalSha256: h })),
+  }));
+  const comparable = (r: (typeof rs)[number]) => !!r.receiptDate && Number.isFinite(r.receiptAmountCents);
+  const fileConflicts = findInClaimConflicts(rs).filter((c) => c.kind === "same_file_in_claim");
+  const infoConflicts = findInClaimConflicts(rs.filter(comparable)).filter((c) => c.kind === "same_info_in_claim");
+  const byId = new Map(rs.map((r) => [r.receiptId, r]));
   const out: DraftConflict[] = [];
-  for (const a of cards) {
-    const sameFile = new Set<string>();
-    const sameInfo = new Set<string>();
-    for (const b of cards) {
-      if (a === b) continue;
-      if (a.fileHashes.some((h) => b.fileHashes.includes(h))) sameFile.add(b.receiptId);
-      if (
-        a.receiptDate &&
-        a.receiptAmountCents !== null &&
-        a.receiptDate === b.receiptDate &&
-        a.receiptAmountCents === b.receiptAmountCents &&
-        (a.merchantKey === null || b.merchantKey === null || a.merchantKey === b.merchantKey)
-      ) {
-        sameInfo.add(b.receiptId);
-      }
-    }
-    if (sameFile.size) out.push({ receiptId: a.receiptId, kind: "same_file_in_claim", withReceiptIds: [...sameFile] });
-    if (sameInfo.size) out.push({ receiptId: a.receiptId, kind: "same_info_in_claim", withReceiptIds: [...sameInfo] });
+  for (const c of [...fileConflicts, ...infoConflicts]) {
+    const a = byId.get(c.receiptId)!;
+    const hashes = new Set(a.files.map((f) => f.originalSha256));
+    const withIds = rs
+      .filter((b) => b !== a)
+      .filter((b) =>
+        c.kind === "same_file_in_claim"
+          ? b.files.some((f) => hashes.has(f.originalSha256))
+          : comparable(b) && sameInfo(a, b),
+      )
+      .map((b) => b.receiptId);
+    out.push({ receiptId: c.receiptId, kind: c.kind as DraftConflict["kind"], withReceiptIds: withIds });
   }
   return out;
 }
@@ -58,6 +70,7 @@ const schema = z.object({
         noMerchant: z.boolean().optional(),
         receiptAmount: z.string().max(20),
         fileHashes: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(LIMITS.filesPerReceipt),
+        exceptionReason: z.string().max(LIMITS.reasonMaxLen).nullable().optional(),
       }),
     )
     .max(LIMITS.receiptsPerClaim),
@@ -73,6 +86,7 @@ export const checkDraftDuplicatesDef = defineCallable({ schema }, async ({ draft
     merchantKey: r.noMerchant ? null : normalizeMerchant(r.merchant ?? "") ?? `__empty_${r.receiptId}`,
     receiptAmountCents: parseDollarsToCents(r.receiptAmount),
     fileHashes: r.fileHashes,
+    exceptionReason: r.exceptionReason ?? null,
   }));
   return { conflicts: compareDraftCards(cards) };
 });

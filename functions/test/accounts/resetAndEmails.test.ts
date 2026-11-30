@@ -9,7 +9,8 @@ import { completePasswordResetDef, changePasswordDef } from "../../src/accounts/
 import { addNotifyEmailDef, removeNotifyEmailDef, verifyNotifyEmailDef, listMyNotifyEmailsDef, adminRemoveNotifyEmailDef, updateMyProfileDef } from "../../src/accounts/profile";
 import { listRegistrationRequestsDef } from "../../src/accounts/registration";
 import { getLoginEmailDef, LOGIN_EMAIL_MIN_MS } from "../../src/accounts/login";
-import { runCleanupAnonymousUsers, runCleanupAuthAccounts } from "../../src/accounts/cleanup";
+import { hasOpenDraft, runCleanupAnonymousUsers, runCleanupAuthAccounts } from "../../src/accounts/cleanup";
+import { draftRef, newDraftDoc } from "../../src/claimant/drafts";
 import { authOps } from "../../src/accounts/authOps";
 import { reexpandNoRecipientEvents } from "../../src/mail/contract";
 import { resetEmulators, seedActiveAccount, addVerifiedNotifyEmail } from "../helpers";
@@ -159,18 +160,45 @@ describe("password reset, notify emails, login email, cleanup", () => {
     expect(await authOps.exists(uid)).toBe(true);
   });
 
-  it("cleanupAnonymousUsers keeps recent or draft-holding anonymous users", async () => {
-    await auth.createUser({ uid: "anon-old" });
-    await auth.createUser({ uid: "anon-draft" });
-    await auth.createUser({ uid: "anon-new" });
-    await db.doc("drafts/d1").set({ anonUid: "anon-draft", expiresAt: Timestamp.fromMillis(Date.now() + 40 * 86400_000) });
-    // Pretend we run 31 days later; anon-new is "recent" only relative to now, so give it a fresh draft-less window.
+  it("cleanupAnonymousUsers keeps idle users with an open draft of any kind (claimant DraftDoc fields)", async () => {
+    const far = { expiresAt: Timestamp.fromMillis(Date.now() + 40 * 86400_000) };
+    for (const uid of ["anon-old", "anon-new", "anon-rev", "anon-cancel", "anon-submitted", "anon-void", "anon-expired", "anon-other"]) {
+      await auth.createUser({ uid });
+    }
+    await draftRef("d_new0000000001").set(newDraftDoc("new", "anon-new", "c_aaaaaaaaaaaaaaa", far));
+    await draftRef("d_rev0000000001").set(newDraftDoc("revision", "anon-rev", "c_bbbbbbbbbbbbbbb", { ...far, baseRound: 1 }));
+    await draftRef("d_can0000000001").set(newDraftDoc("cancel", "anon-cancel", "c_ccccccccccccccc", far));
+    await draftRef("d_sub0000000001").set(newDraftDoc("new", "anon-submitted", "c_ddddddddddddddd", { ...far, status: "submitted", submittedAt: Timestamp.now() }));
+    await draftRef("d_void000000001").set(newDraftDoc("revision", "anon-void", "c_eeeeeeeeeeeeeee", { ...far, status: "void" }));
+    // Default 48-hour expiry: open but expired 31 days later.
+    await draftRef("d_exp0000000001").set(newDraftDoc("new", "anon-expired", "c_fffffffffffffff"));
+    // A draft owned by someone else never protects anon-other.
+    await draftRef("d_oth0000000001").set(newDraftDoc("new", "someone-else", "c_ggggggggggggggg", far));
+
     const future = Date.now() + 31 * 86400_000;
     const r = await runCleanupAnonymousUsers({ nowMs: future });
-    expect(r.deleted).toBe(2); // anon-old, anon-new (both idle 31 days, no draft)
-    expect(await authOps.exists("anon-draft")).toBe(true);
-    expect(await authOps.exists("anon-old")).toBe(false);
+    for (const uid of ["anon-new", "anon-rev", "anon-cancel"]) expect(await authOps.exists(uid)).toBe(true);
+    for (const uid of ["anon-old", "anon-submitted", "anon-void", "anon-expired", "anon-other"]) expect(await authOps.exists(uid)).toBe(false);
+    expect(r).toEqual({ deleted: 5, kept: 3 });
+    expect(await hasOpenDraft("anon-rev", future)).toBe(true);
+    expect(await hasOpenDraft("anon-expired", future)).toBe(false);
+
+    // Run now: everyone left was active within 30 days, nothing is deleted.
     const r0 = await runCleanupAnonymousUsers();
     expect(r0.deleted).toBe(0);
+  });
+
+  it("cleanupAnonymousUsers re-checks drafts right before deleting (draft created during the run)", async () => {
+    await auth.createUser({ uid: "anon-race" });
+    const future = Date.now() + 31 * 86400_000;
+    const real = auth.getUser.bind(auth);
+    // The first draft check passes; a draft appears before the re-check (simulated inside the user re-fetch).
+    vi.spyOn(auth, "getUser").mockImplementation(async (uid: string) => {
+      await draftRef("d_race000000001").set(newDraftDoc("new", uid, "c_hhhhhhhhhhhhhhh", { expiresAt: Timestamp.fromMillis(future + 86400_000) }));
+      return real(uid);
+    });
+    const r = await runCleanupAnonymousUsers({ nowMs: future });
+    expect(r.deleted).toBe(0);
+    expect(await authOps.exists("anon-race")).toBe(true);
   });
 });

@@ -39,6 +39,24 @@ export function mintClaimantLinks(
   return out;
 }
 
+/**
+ * Purposes still valid for a claim right now (deposit_links_resend re-check at send time, same rule as
+ * claimant/links.purposesFor): view always; edit only when rejected and canRevise(round); cancel only when
+ * rejected; deposit only when check_sent and its payment is still `sent`.
+ */
+export function validClaimantPurposes(
+  claim: Pick<Claim, "round" | "status" | "paymentId">,
+  payment: { status?: string } | null,
+): ClaimLinkPurpose[] {
+  const out: ClaimLinkPurpose[] = ["view"];
+  if (claim.status === "rejected") {
+    if (canRevise(claim.round)) out.push("edit");
+    out.push("cancel");
+  }
+  if (claim.status === "check_sent" && claim.paymentId && payment?.status === "sent") out.push("deposit");
+  return out;
+}
+
 /** One-time account link from data.link (see shared/mailTypes.ts header). */
 export function mintOneTimeLink(base: string, spec: OneTimeLinkSpec | undefined | null): string | null {
   if (!spec || typeof spec.purpose !== "string" || typeof spec.path !== "string" || !(spec.ttlDays > 0)) return null;

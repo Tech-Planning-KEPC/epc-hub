@@ -2,6 +2,7 @@
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { expandEvent } from "./expand";
 import { processJob, type ProcessOutcome } from "./send";
+import { planCodeScrub } from "./scrub";
 
 const BATCH = 200;
 
@@ -25,7 +26,9 @@ export async function reclaimExpiredLeases(now = Date.now()): Promise<number> {
       if (((cur.leaseExpiresAt as Timestamp | null)?.toMillis() ?? 0) > now) return false;
       const base = { leaseId: null, leaseExpiresAt: null, updatedAt: FieldValue.serverTimestamp() };
       if (cur.unknownRetried) {
+        const scrub = await planCodeScrub(tx, String(cur.type), String(cur.eventId), d.id);
         tx.update(d.ref, { ...base, status: "failed", nextAttemptAt: null, lastError: "unknown_after_retry" });
+        scrub?.();
       } else {
         tx.update(d.ref, { ...base, status: "unknown", unknownRetried: true, nextAttemptAt: Timestamp.fromMillis(now), lastError: "lease_expired" });
       }

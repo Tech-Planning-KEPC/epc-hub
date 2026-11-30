@@ -133,8 +133,9 @@ async function resetStep3(s: StaffSession | "system", id: string, reason: string
       reason,
       details: { previousHolderName: u.holderName, previousHolderRound: u.holderRound, newHolderRound: u.holderRound + 1, removedEmails: emails.size },
     });
-    if (u.accountType === "dept" && chair) {
-      const to: MailRecipient[] = chair.status === "active" ? [accountRecipient(chair)] : [ADMINS_RECIPIENT];
+    // 9.4 step 3: tell the committee chair (admins when the chair account is missing or not active).
+    if (u.accountType === "dept") {
+      const to: MailRecipient[] = chair && chair.status === "active" && chair.authUid ? [accountRecipient(chair)] : [ADMINS_RECIPIENT];
       enqueueMail(tx, { type: "leader_account_reset", to, data: { accountId: id, label: u.label, departmentCode: u.scopeCode } });
     }
   });

@@ -1,6 +1,7 @@
 // "Is this mail still meaningful?" — checked right before sending (design.md 7.2 step 3).
 import { STAGE_STATUS, type Stage } from "../shared/constants";
-import type { Claim, MailEvent, Payment } from "../shared/types";
+import type { Claim, Department, MailEvent, Payment, UserAccount } from "../shared/types";
+import { db } from "../lib/firebase";
 import type { MailSettings } from "./config";
 import type { AddressSource } from "./recipients";
 import { stillVerified } from "./recipients";
@@ -24,6 +25,25 @@ export interface SendContext {
   claim: Claim | null;
   payment: Payment | null;
   mail: MailSettings;
+  /** Values recomputed at send time that override event data in the template (e.g. a live count). */
+  live?: Record<string, unknown>;
+}
+
+/** Mail types whose event data carries a one-time code; the code is scrubbed once the event is done (10.x). */
+export const CODE_TYPES: ReadonlySet<string> = new Set(["claimant_email_code", "notify_email_code"]);
+
+/**
+ * Claims still waiting on a department's (unregistered) leader account: dept_review assigned to it (6.3).
+ * Two equality filters only, served by single-field indexes.
+ */
+export async function waitingOnLeader(leaderId: string): Promise<number> {
+  const agg = await db
+    .collection("claims")
+    .where("status", "==", "dept_review")
+    .where("assignee.accountId", "==", leaderId)
+    .count()
+    .get();
+  return agg.data().count;
 }
 
 /** Returns null when the mail should still go out, or a reason code for `cancelled`. */
@@ -67,6 +87,30 @@ export async function cancelReason(job: JobDoc, ctx: SendContext): Promise<strin
     case "deposit_reminder":
       if (!payment) return "payment_missing";
       return payment.status === "sent" ? null : "payment_not_sent";
+    case "claimant_email_code":
+    case "notify_email_code":
+      // The code is removed from the event once it is done; a later retry must not send an empty code.
+      return d.code ? null : "code_scrubbed";
+    case "deposit_links_resend": {
+      const items = Array.isArray(d.items) ? (d.items as { claimId?: unknown }[]) : [];
+      const ids = [...new Set(items.map((i) => i?.claimId).filter((x): x is string => typeof x === "string" && !!x))];
+      if (ids.length === 0) return "no_items";
+      const snaps = await db.getAll(...ids.map((id) => db.doc(`claims/${id}`)));
+      return snaps.some((x) => x.exists) ? null : "claims_missing";
+    }
+    case "unregistered_leader_pending": {
+      // 6.3: recompute right before sending and drop resolved claims; nothing left → cancel.
+      const deptCode = typeof d.deptCode === "string" ? d.deptCode : "";
+      if (!deptCode) return "department_missing";
+      const dept = (await db.doc(`departments/${deptCode}`).get()).data() as Department | undefined;
+      if (!dept?.leaderId) return "department_missing";
+      const leader = (await db.doc(`users/${dept.leaderId}`).get()).data() as UserAccount | undefined;
+      if (leader?.status === "active") return "leader_registered";
+      const count = await waitingOnLeader(dept.leaderId);
+      if (count === 0) return "already_resolved";
+      ctx.live = { ...(ctx.live ?? {}), count };
+      return null;
+    }
     case "mail_sender_test": {
       const changeId = (d.link?.payload ?? {}).changeId;
       return ctx.mail.pending?.changeId === changeId ? null : "change_superseded";

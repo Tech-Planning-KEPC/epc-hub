@@ -1,24 +1,14 @@
 // Workflow module helpers: claim refs, assignment counters, events, round visibility (design.md 5.6–5.8, 6.7, 10.2).
 import type { DocumentReference, Transaction } from "firebase-admin/firestore";
 import type { ClaimStatus, Stage } from "../shared/constants";
-import type { Actor, Assignee, Claim, ClaimEvent, ClaimEventType, ClaimRound, ReceiptEntry, UserAccount } from "../shared/types";
+import type { Actor, Assignee, Claim, ClaimEvent, ClaimEventType, ClaimRound, OrgStatus, ReceiptEntry, UserAccount } from "../shared/types";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import type { StaffSession } from "../lib/session";
 import { recheckStaffInTx } from "../lib/session";
 import { notFound } from "../lib/errors";
 
-/**
- * Assignee as stored by this module. Design 6.7 (Q25) adds role "admin_queue" for the chair stage when the
- * chair account already approved the dept stage. The shared `Assignee.role` type only lists "finance";
- * see sharedChangesNeeded.
- */
-export type WorkflowAssignee = Omit<Assignee, "role"> & { role: "finance" | "admin_queue" | null };
-
-export type ClaimDoc = Omit<Claim, "assignee"> & {
-  assignee: WorkflowAssignee | null;
-  /** Set by adminRestoreCancelledClaim (6.7 취소 복구). */
-  lastRestore?: { by: Actor; reason: string; at: Timestamp } | null;
-};
+/** Claim document as read by this module (shared type; assignee.role includes "admin_queue", 6.7 Q25). */
+export type ClaimDoc = Claim;
 
 export const claimRef = (id: string) => db.doc(`claims/${id}`) as DocumentReference;
 export const userRef = (accountId: string) => db.doc(`users/${accountId}`);
@@ -34,11 +24,16 @@ export async function getClaimTx(tx: Transaction, claimId: string): Promise<Clai
 
 export const REVIEW_STATUSES: ClaimStatus[] = ["dept_review", "chair_review", "finance_review"];
 
-/** Organization lifecycle (codes module): `status` if present, else active flag. Only "active" counts as open. */
-export function orgIsActive(d: { active?: boolean; status?: string; claimable?: boolean } | undefined | null): boolean {
-  if (!d) return false;
-  const status = d.status ?? (d.active ? "active" : "closing");
-  return status === "active" && d.active !== false;
+type OrgLike = { active?: boolean; status?: OrgStatus; claimable?: boolean } | undefined | null;
+
+/** Organization is open (6.7 위원회·부서 종료): active flag set and lifecycle status (missing = "active") is "active". */
+export function orgIsActive(d: OrgLike): boolean {
+  return !!d && d.active === true && (d.status ?? "active") === "active";
+}
+
+/** Organization accepts claims (submit, restore): active && claimable && (status ?? "active") === "active". */
+export function orgUsable(d: OrgLike): boolean {
+  return orgIsActive(d) && d!.claimable === true;
 }
 
 export const isActiveUser = (u: UserAccount | undefined | null): u is UserAccount => !!u && u.status === "active";
@@ -76,8 +71,8 @@ export function writeEvent(
 export function newAssignee(
   stage: Stage,
   accountId: string | null,
-  opts: Partial<Pick<WorkflowAssignee, "role" | "via" | "redirectedFrom">> = {},
-): WorkflowAssignee {
+  opts: Partial<Pick<Assignee, "role" | "via" | "redirectedFrom">> = {},
+): Assignee {
   return {
     stage,
     accountId,

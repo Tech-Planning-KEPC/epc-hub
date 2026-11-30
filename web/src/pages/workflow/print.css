@@ -20,6 +20,10 @@
 .pr-receipt-page { page-break-before: always; break-before: page; text-align: center; padding-top: 0.1in; }
 .pr-receipt-page h3 { margin: 0 0 0.08in; font-size: 11pt; text-align: left; }
 .pr-receipt-page img { max-width: 100%; max-height: 9.3in; object-fit: contain; }
+/* Each further PDF page gets its own sheet (12.1). */
+.pr-pdf-next { page-break-before: always; break-before: page; padding-top: 0.1in; }
+.pr-pdf-page img { max-height: 9in; }
+.pr-pdf-pageno { font-size: 8pt; text-align: right; }
 @media screen { .pr-receipt-page { border-top: 2px dashed #bbb; margin-top: 0.4in; } }
 @media print {
   .pr-sheet { padding: 0; max-width: none; }

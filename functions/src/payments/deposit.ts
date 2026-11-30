@@ -38,8 +38,9 @@ async function loadForToken(t: DepositToken, tx?: Transaction) {
   if (!pSnap.exists || !cSnap.exists) fail("permission-denied", "link_invalid");
   const p = pSnap.data() as PaymentDoc;
   const c = cSnap.data() as Claim;
-  if (!p.claimIds.includes(t.c) || c.linkVersion !== t.v) fail("permission-denied", "link_invalid");
-  const endedAt = p.deposited ? millis(p.deposited.at) : null;
+  // The mail module mints v = claim.linkVersion ?? 0 for any claim of the payment (mail/mintLinks.ts).
+  if (!p.claimIds.includes(t.c) || (c.linkVersion ?? 0) !== t.v) fail("permission-denied", "link_invalid");
+  const endedAt = millis(c.closedAt ?? null) ?? (p.deposited ? millis(p.deposited.at) : null);
   if (endedAt && Date.now() - endedAt > ENDED_LINK_DAYS * 86400_000) fail("permission-denied", "link_invalid");
   return { p, c };
 }
@@ -89,7 +90,12 @@ function commitDeposited(
   tx.set(checkNumberRef(p.checkNumber), { status: "deposited" }, { merge: true });
   claims.forEach((c, i) => {
     const id = p.claimIds[i];
-    tx.update(claimRef(id), { status: "deposited", updatedAt: FieldValue.serverTimestamp() });
+    // deposited ends the claim: closedAt starts the 180-day link expiry (10.3).
+    tx.update(claimRef(id), {
+      status: "deposited",
+      closedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
     addClaimEvent(tx, id, {
       type: "deposited",
       round: c.round,

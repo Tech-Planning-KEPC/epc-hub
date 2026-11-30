@@ -41,7 +41,7 @@ export const startClaimRevisionDef = defineCallable({ schema: tokenSchema }, asy
     if (!canRevise(claim.round)) precondition("revision_limit_reached");
     const ids = [...new Set(claim.entries.flatMap((e) => e.fileIds))];
     const fileSnaps = ids.length ? await tx.getAll(...ids.map((id) => db.doc(`claims/${claimId}/files/${id}`))) : [];
-    const prevId = (claim as Claim & { revisionDraftId?: string | null }).revisionDraftId;
+    const prevId = claim.revisionDraftId;
     const prev = prevId ? (await tx.get(draftRef(prevId))).data() : undefined;
 
     if (prevId && prev && prev.status === "open") tx.update(draftRef(prevId), { status: "void", lock: null });
@@ -86,7 +86,7 @@ export const startClaimCancelDef = defineCallable({ schema: tokenSchema }, async
 export function assertRevisionCurrent(claim: Claim | undefined, d: DraftDoc, draftId: string): asserts claim is Claim {
   if (!claim) precondition("claim_not_found");
   if (claim.status !== "rejected" || claim.round !== d.baseRound) precondition("revision_stale");
-  if ((claim as Claim & { revisionDraftId?: string | null }).revisionDraftId !== draftId) precondition("revision_replaced");
+  if (claim.revisionDraftId !== draftId) precondition("revision_replaced");
 }
 
 export const getClaimForEditDef = defineCallable({ schema: z.object({ draftId: draftIdSchema }) }, async ({ draftId }, req) => {
@@ -110,7 +110,7 @@ export const getClaimForEditDef = defineCallable({ schema: z.object({ draftId: d
   const unavailableItemCodes = itemSnaps
     .filter((s) => {
       const it = s.data() as ItemCode | undefined;
-      return !it || !it.active || !it.claimable || it.departmentCode !== claim.departmentCode;
+      return !it || it.active !== true || it.claimable !== true || it.departmentCode !== claim.departmentCode;
     })
     .map((s) => s.id);
   return {

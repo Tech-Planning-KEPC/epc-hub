@@ -1,5 +1,6 @@
 // Shapes returned by the codes module's functions (functions/src/codes/list.ts, publicCodes.ts).
-export type OrgStatus = "active" | "closing" | "closed";
+import type { OrgStatus } from "@shared/types";
+export type { OrgStatus };
 
 export interface ListedCommittee {
   code: string;

@@ -6,7 +6,8 @@ import type { AccountStatus } from "../shared/constants";
 import { FieldValue } from "../lib/firebase";
 import { precondition } from "../lib/errors";
 import { writeAudit, type AuditEntry } from "../lib/audit";
-import { adminsRef, authAccountRef, epochOf, financeRef, getUserTx, userRef, type UserDoc } from "./model";
+import { adminsRef, authAccountRef, epochOf, financeRef, getUserTx, userRef, type FinanceRoleDoc, type UserDoc } from "./model";
+import type { AdminsSettings } from "../shared/types";
 import { authOps } from "./authOps";
 import { db } from "../lib/firebase";
 
@@ -18,11 +19,11 @@ export interface RoleCounters {
 /** Reads roles/finance and settings/admins (both may be missing). Call before writes. */
 export async function readRoleCounters(tx: Transaction): Promise<RoleCounters> {
   const [f, a] = await Promise.all([tx.get(financeRef()), tx.get(adminsRef())]);
-  const fd = f.data() ?? {};
-  const ad = a.data() ?? {};
+  const fd: Partial<FinanceRoleDoc> = f.data() ?? {};
+  const ad: Partial<AdminsSettings> = a.data() ?? {};
   return {
     finance: { activeAccounts: Number(fd.activeAccounts ?? 0), openWork: Number(fd.openWork ?? 0) },
-    admins: Array.isArray(ad.active) ? (ad.active as string[]) : [],
+    admins: Array.isArray(ad.active) ? ad.active : [],
   };
 }
 
@@ -87,7 +88,7 @@ export function commitRevoke(tx: Transaction, u: UserDoc, c: RoleCounters, w: Re
     tx.set(financeRef(), { activeAccounts: Math.max(0, c.finance.activeAccounts - 1) }, { merge: true });
   }
   if (u.accountType === "admin" && c.admins.includes(u.accountId)) {
-    tx.set(adminsRef(), { active: c.admins.filter((id) => id !== u.accountId), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    tx.set(adminsRef(), { active: c.admins.filter((id) => id !== u.accountId) }, { merge: true });
   }
   writeAudit(tx, { ...w.audit, target: `users/${u.accountId}` });
   return { retiredUid };

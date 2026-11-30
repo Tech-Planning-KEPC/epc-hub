@@ -1,0 +1,328 @@
+// cleanupJobs tasks (design.md 7.4, 6.5, 6.6 영수증 처리, 6.8 보관과 정리, 10.4 보관 기간).
+import type { DocumentReference, DocumentSnapshot, QueryDocumentSnapshot } from "firebase-admin/firestore";
+import { logger } from "firebase-functions/v2";
+import { bucket, db, Timestamp } from "../lib/firebase";
+import { fpChunks, fpMemberIdOf, memberIdOf, metaKeyOf, refs as dupRefs } from "../duplicates/keys";
+import { syncFingerprintMembers } from "../duplicates/scan";
+import type { Claim, ClaimFile, ReceiptEntry } from "../shared/types";
+import { DAY_MS } from "./days";
+import { eachIsolated, PartialFailure, type JobCtx, type Task } from "./runner";
+
+/** A submit lock counts as live until this long after its expiresAt (a commit can never be that late). */
+export const LOCK_MARGIN_MS = 10 * 60_000;
+export const MAIL_RETENTION_DAYS = 90;
+/** 6.8: members of cancelled claims are removed once the restore window (30 days) is over. */
+export const DUP_PURGE_AFTER_DAYS = 30;
+/** Cancelled claims are looked at for this many days after the purge deadline (later ones were done already). */
+export const DUP_PURGE_WINDOW_DAYS = 90;
+export const RETENTION_YEARS = 7;
+
+const PAGE = 200;
+const MAX_PAGES = 50;
+
+interface DraftLike {
+  kind?: string;
+  uid?: string;
+  claimId?: string;
+  lock?: { lockId: string; expiresAt: Timestamp } | null;
+  expiresAt?: Timestamp;
+}
+
+const lockLive = (lock: DraftLike["lock"], nowMs: number) => !!lock && lock.expiresAt.toMillis() + LOCK_MARGIN_MS > nowMs;
+const isGone = (e: any) => Number(e?.code) === 404 || Number(e?.code) === 412;
+
+async function deleteObject(name: string, generation: string | number | undefined): Promise<boolean> {
+  try {
+    await bucket()
+      .file(name)
+      .delete(generation !== undefined ? { ifGenerationMatch: generation as any } : {});
+    return true;
+  } catch (e) {
+    if (isGone(e)) return false; // already gone, or replaced since we read it
+    throw e;
+  }
+}
+
+// ---------- stray archived copies (6.5/6.6: 경합에서 진 보관 사본) ----------
+
+/**
+ * Delete claims/{claimId}/files/{fileId}/{lockId} objects that no committed file doc points to and whose lock is
+ * not held by any draft right now. Only the generation that was listed is deleted (ifGenerationMatch).
+ */
+export async function cleanStrayCopies(claimId: string, nowMs: number): Promise<number> {
+  const [objects] = await bucket().getFiles({ prefix: `claims/${claimId}/files/` });
+  const parsed = objects
+    .map((o) => ({ o, parts: o.name.split("/") }))
+    .filter(({ parts }) => parts.length === 5 && parts[0] === "claims" && parts[2] === "files" && parts[3] && parts[4]);
+  if (!parsed.length) return 0;
+  const fileIds = [...new Set(parsed.map((p) => p.parts[3]))];
+  const fileSnaps = await db.getAll(...fileIds.map((f) => db.doc(`claims/${claimId}/files/${f}`)));
+  const committedPath = new Map(fileSnaps.map((s) => [s.id, s.exists ? String(s.get("path") ?? "") : null]));
+  const drafts = await db.collection("drafts").where("claimId", "==", claimId).get();
+  const liveLocks = new Set(
+    drafts.docs.map((d) => d.data() as DraftLike).filter((d) => lockLive(d.lock, nowMs)).map((d) => d.lock!.lockId),
+  );
+  let deleted = 0;
+  for (const { o, parts } of parsed) {
+    if (committedPath.get(parts[3]) === o.name) continue;
+    if (liveLocks.has(parts[4])) continue;
+    if (await deleteObject(o.name, o.metadata.generation)) deleted++;
+  }
+  return deleted;
+}
+
+// ---------- expired drafts (all kinds) with their slots and uploads ----------
+
+export interface DraftCleanupCounts {
+  expired: number;
+  deleted: number;
+  skippedLocked: number;
+  uploadsDeleted: number;
+  slotsDeleted: number;
+  strayCopiesDeleted: number;
+  failed: number;
+}
+
+async function cleanDraft(snap: QueryDocumentSnapshot, nowMs: number, out: DraftCleanupCounts) {
+  const draftId = snap.id;
+  const d = snap.data() as DraftLike;
+  if (lockLive(d.lock, nowMs)) {
+    out.skippedLocked++;
+    return;
+  }
+  // Stray copies first: the draft (and its claim id) must still exist if this run stops half way.
+  if (d.claimId && d.kind !== "cancel") out.strayCopiesDeleted += await cleanStrayCopies(d.claimId, nowMs);
+  if (d.uid) {
+    const [uploads] = await bucket().getFiles({ prefix: `uploads/${d.uid}/${draftId}/` });
+    for (const u of uploads) if (await deleteObject(u.name, u.metadata.generation)) out.uploadsDeleted++;
+  }
+  const slots = await snap.ref.collection("slots").get();
+  for (let i = 0; i < slots.size; i += 400) {
+    const b = db.batch();
+    slots.docs.slice(i, i + 400).forEach((s) => b.delete(s.ref));
+    await b.commit();
+  }
+  out.slotsDeleted += slots.size;
+  const deleted = await db.runTransaction(async (tx) => {
+    const cur = (await tx.get(snap.ref)).data() as DraftLike | undefined;
+    if (!cur) return false;
+    if ((cur.expiresAt?.toMillis() ?? 0) > nowMs || lockLive(cur.lock, nowMs)) return false;
+    tx.delete(snap.ref);
+    return true;
+  });
+  if (deleted) out.deleted++;
+}
+
+export async function cleanupExpiredDrafts(ctx: JobCtx): Promise<DraftCleanupCounts> {
+  const out: DraftCleanupCounts = { expired: 0, deleted: 0, skippedLocked: 0, uploadsDeleted: 0, slotsDeleted: 0, strayCopiesDeleted: 0, failed: 0 };
+  let cursor: QueryDocumentSnapshot | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    let q = db.collection("drafts").where("expiresAt", "<=", Timestamp.fromMillis(ctx.nowMs)).orderBy("expiresAt").limit(PAGE);
+    if (cursor) q = q.startAfter(cursor);
+    const snap = await q.get();
+    if (snap.empty) break;
+    cursor = snap.docs[snap.size - 1];
+    out.expired += snap.size;
+    out.failed += await eachIsolated(snap.docs, (d) => cleanDraft(d, ctx.nowMs, out), (d, e) =>
+      logger.warn("draft cleanup failed", { draftId: d.id, error: e instanceof Error ? e.message : String(e) }),
+    );
+    if (snap.size < PAGE) break;
+  }
+  if (out.failed) throw new PartialFailure(`${out.failed} draft(s) could not be cleaned`, out);
+  return out;
+}
+
+// ---------- docs past expiresAt ----------
+
+export const EXPIRING_COLLECTIONS = ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits"] as const;
+
+/** Delete docs whose expiresAt has passed; each delete is conditioned on the doc being unchanged since read. */
+async function deleteWithPrecondition(docs: QueryDocumentSnapshot[]): Promise<number> {
+  let deleted = 0;
+  const w = db.bulkWriter();
+  w.onWriteError(() => false); // a doc refreshed meanwhile (e.g. a rate-limit window) is left alone
+  for (const d of docs) {
+    w.delete(d.ref, { lastUpdateTime: d.updateTime })
+      .then(() => deleted++)
+      .catch(() => undefined);
+  }
+  await w.close();
+  return deleted;
+}
+
+export async function cleanupExpiredRecords(ctx: JobCtx) {
+  const out: Record<string, number> = {};
+  for (const col of EXPIRING_COLLECTIONS) {
+    let n = 0;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const snap = await db.collection(col).where("expiresAt", "<=", Timestamp.fromMillis(ctx.nowMs)).limit(PAGE * 2).get();
+      if (snap.empty) break;
+      const del = await deleteWithPrecondition(snap.docs);
+      n += del;
+      if (snap.size < PAGE * 2 || del === 0) break;
+    }
+    out[col] = n;
+  }
+  return out;
+}
+
+// ---------- old mail (10.4: 발송 작업 90일) ----------
+
+async function deleteOlderThan(
+  col: string,
+  cutoff: Timestamp,
+  keep?: (d: QueryDocumentSnapshot) => boolean,
+  field = "createdAt",
+): Promise<number> {
+  let n = 0;
+  let cursor: QueryDocumentSnapshot | undefined;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    let q = db.collection(col).where(field, "<=", cutoff).orderBy(field).limit(PAGE * 2);
+    if (cursor) q = q.startAfter(cursor);
+    const snap = await q.get();
+    if (snap.empty) break;
+    cursor = snap.docs[snap.size - 1];
+    n += await deleteWithPrecondition(snap.docs.filter((d) => !keep?.(d)));
+    if (snap.size < PAGE * 2) break;
+  }
+  return n;
+}
+
+/**
+ * mailJobs older than 90 days; also their mail events (except ones still pending expansion), and finished
+ * jobRuns records older than 90 days.
+ */
+export async function cleanupOldMail(ctx: JobCtx) {
+  const cutoff = Timestamp.fromMillis(ctx.nowMs - MAIL_RETENTION_DAYS * DAY_MS);
+  const mailJobs = await deleteOlderThan("mailJobs", cutoff);
+  const mailEvents = await deleteOlderThan("mailEvents", cutoff, (d) => d.get("status") === "pending");
+  const jobRuns = await deleteOlderThan("jobRuns", cutoff, (d) => d.get("status") === "running", "startedAt");
+  return { mailJobs, mailEvents, jobRuns };
+}
+
+// ---------- duplicate reservations of claims cancelled more than 30 days ago (6.8 보관과 정리) ----------
+
+const purgeMarkerRef = (claimId: string, closedAtMs: number) => db.doc(`jobMarkers/dup_purge:${claimId}:${closedAtMs}`);
+
+const sameCancel = (c: Claim | undefined, closedAtMs: number) =>
+  !!c && c.status === "cancelled" && c.closedAt?.toMillis?.() === closedAtMs;
+
+type Kind = "meta" | "hash" | "fp" | "ledger";
+
+/**
+ * Remove this claim's released reservation records: receiptMetaKeys members (every round's receipts),
+ * receiptFileHashes still owned by this claim, fingerprint index members, and the released ledger.
+ * Summary docs (activeCount/version) stay. Each chunk re-checks in a transaction that the claim is still the same
+ * cancelled claim, so a claim restored meanwhile is never touched.
+ */
+export async function purgeCancelledClaimReservations(claimId: string, closedAtMs: number): Promise<Record<Kind, number>> {
+  const deleted: Record<Kind, number> = { meta: 0, hash: 0, fp: 0, ledger: 0 };
+  const claimRef = db.doc(`claims/${claimId}`);
+  const claim = (await claimRef.get()).data() as Claim | undefined;
+  if (!sameCancel(claim, closedAtMs)) return deleted;
+
+  // Fingerprint members of a cancelled claim should already be released; make sure (idempotent) before deleting.
+  await syncFingerprintMembers(claimId);
+
+  const [roundSnaps, fileSnaps] = await Promise.all([claimRef.collection("rounds").get(), claimRef.collection("files").get()]);
+  const entries: ReceiptEntry[] = [...(claim!.entries ?? []), ...roundSnaps.docs.flatMap((r) => (r.get("entries") as ReceiptEntry[]) ?? [])];
+  const targets = new Map<string, { ref: DocumentReference; kind: Kind }>();
+  const add = (ref: DocumentReference, kind: Kind) => targets.set(ref.path, { ref, kind });
+  for (const e of entries) add(dupRefs.member(metaKeyOf(e.receiptDate, e.receiptAmountCents), memberIdOf(claimId, e.receiptId)), "meta");
+  for (const s of fileSnaps.docs) {
+    const f = s.data() as ClaimFile;
+    if (f.originalSha256) add(dupRefs.fileHash(f.originalSha256), "hash");
+    (f.fingerprints ?? []).forEach((fp, idx) => {
+      if (!fp) return;
+      const id = fpMemberIdOf(claimId, s.id, idx + 1, String(f.generation));
+      fpChunks(fp).forEach((chunk, n) => add(dupRefs.fpMember(n, chunk, id), "fp"));
+    });
+  }
+
+  const list = [...targets.values()];
+  for (let i = 0; i < list.length; i += 100) {
+    const chunk = list.slice(i, i + 100);
+    await db.runTransaction(async (tx) => {
+      const c = (await tx.get(claimRef)).data() as Claim | undefined;
+      if (!sameCancel(c, closedAtMs)) throw new Error("claim_changed");
+      const snaps: DocumentSnapshot[] = await tx.getAll(...chunk.map((t) => t.ref));
+      snaps.forEach((s, j) => {
+        if (!s.exists || s.get("status") !== "released") return;
+        const owner = s.get("claimId") as string | undefined;
+        const kind = chunk[j].kind;
+        // File hashes can be re-reserved by another claim after release: only delete our own record.
+        if (kind === "hash" ? owner !== claimId : owner !== undefined && owner !== claimId) return;
+        tx.delete(s.ref);
+        deleted[kind]++;
+      });
+    });
+  }
+  await db.runTransaction(async (tx) => {
+    const c = (await tx.get(claimRef)).data() as Claim | undefined;
+    const l = await tx.get(dupRefs.ledger(claimId));
+    if (!sameCancel(c, closedAtMs) || !l.exists || l.get("status") !== "released") return;
+    tx.delete(l.ref);
+    deleted.ledger++;
+  });
+  return deleted;
+}
+
+export async function cleanupCancelledDuplicates(ctx: JobCtx) {
+  const upper = ctx.nowMs - DUP_PURGE_AFTER_DAYS * DAY_MS;
+  const lower = upper - DUP_PURGE_WINDOW_DAYS * DAY_MS;
+  const snap = await db
+    .collection("claims")
+    .where("status", "==", "cancelled")
+    .where("closedAt", "<=", Timestamp.fromMillis(upper))
+    .where("closedAt", ">", Timestamp.fromMillis(lower))
+    .get();
+  const out = { candidates: snap.size, purged: 0, alreadyDone: 0, meta: 0, hash: 0, fp: 0, ledger: 0, failed: 0 };
+  out.failed = await eachIsolated(snap.docs, async (d) => {
+    const closedAtMs = (d.get("closedAt") as Timestamp).toMillis();
+    const marker = purgeMarkerRef(d.id, closedAtMs);
+    if ((await marker.get()).exists) {
+      out.alreadyDone++;
+      return;
+    }
+    const r = await purgeCancelledClaimReservations(d.id, closedAtMs);
+    out.meta += r.meta;
+    out.hash += r.hash;
+    out.fp += r.fp;
+    out.ledger += r.ledger;
+    await marker.set({ kind: "dup_purge", claimId: d.id, counts: r, at: Timestamp.now() });
+    out.purged++;
+  });
+  if (out.failed) throw new PartialFailure(`${out.failed} cancelled claim(s) could not be purged`, out);
+  return out;
+}
+
+// ---------- 7-year retention (10.4): report only, nothing is deleted ----------
+
+/**
+ * Claims that ended (deposited or cancelled) more than 7 years ago. Deleting them (and their files, events,
+ * payments, reservations and backups) needs an operator-confirmed policy first, so this only counts and logs.
+ */
+export async function retentionCandidates(ctx: JobCtx) {
+  const cutoff = new Date(ctx.nowMs);
+  cutoff.setUTCFullYear(cutoff.getUTCFullYear() - RETENTION_YEARS);
+  const out: Record<string, number | string[]> = {};
+  const sample: string[] = [];
+  for (const status of ["deposited", "cancelled"]) {
+    const q = db.collection("claims").where("status", "==", status).where("closedAt", "<=", Timestamp.fromDate(cutoff));
+    out[status] = (await q.count().get()).data().count;
+    if ((out[status] as number) > 0 && sample.length < 20) {
+      (await q.limit(20 - sample.length).get()).docs.forEach((d) => sample.push(d.id));
+    }
+  }
+  out.sample = sample;
+  if (sample.length) logger.info("retention: claims past 7 years (not deleted; policy needs operator confirmation)", out);
+  return out;
+}
+
+export const CLEANUP_TASKS: Task[] = [
+  { name: "expiredDrafts", run: cleanupExpiredDrafts },
+  { name: "expiredRecords", run: cleanupExpiredRecords },
+  { name: "oldMail", run: cleanupOldMail },
+  { name: "cancelledDuplicates", run: cleanupCancelledDuplicates },
+  { name: "retentionCandidates", run: retentionCandidates },
+];

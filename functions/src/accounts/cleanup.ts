@@ -7,10 +7,11 @@ import { auth, db, FieldValue, Timestamp } from "../lib/firebase";
 import { enqueueMail } from "../lib/mailEvents";
 import { loginEmailFor } from "../lib/session";
 import { LINK_SIGNING_KEY } from "../lib/links";
-import { attemptUidRef, authAccountRef, getUserTx, opRef, userRef, type CredentialAttempt, type CredentialOpDoc } from "./model";
+import { adminsRef, attemptUidRef, authAccountRef, getUserTx, opRef, userRef, type CredentialAttempt, type CredentialOpDoc } from "./model";
 import { authOps } from "./authOps";
 import { disableRetiredLogin } from "./revoke";
 import { quarantineTx } from "./lifecycle";
+import type { DraftDoc } from "../claimant/types";
 
 export const MISSING_RECHECK_DAYS = 7;
 export const ANON_IDLE_DAYS = 30;
@@ -105,7 +106,7 @@ async function checkLoginEmails(report: CleanupReport) {
       if (u.email === loginEmailFor(u.uid)) continue;
       const a = snap.docs.find((d) => d.id === u.uid)!.data();
       report.emailMismatches.push(String(a.accountId));
-      const admins = ((await db.doc("settings/admins").get()).get("active") as string[] | undefined) ?? [];
+      const admins = (await adminsRef().get()).data()?.active ?? [];
       const lastAdmin = a.accountType === "admin" && admins.filter((x) => x !== a.accountId).length === 0;
       if (lastAdmin) {
         await alarm(`auth_email_mismatch_last_admin:${a.accountId}`, "운영자 복구(recover-admin)를 즉시 실행해 주세요.");
@@ -206,13 +207,18 @@ export async function runCleanupAnonymousUsers(opts: { nowMs?: number } = {}): P
     const page = await auth.listUsers(1000, pageToken);
     for (const u of page.users) {
       if (!isAnonymousUser(u)) continue;
-      const last = Math.max(Date.parse(u.metadata.lastSignInTime ?? "") || 0, Date.parse(u.metadata.lastRefreshTime ?? "") || 0, Date.parse(u.metadata.creationTime ?? "") || 0);
-      if (nowMs - last < ANON_IDLE_DAYS * 86400_000) continue;
+      if (nowMs - lastActivityMs(u) < ANON_IDLE_DAYS * 86400_000) continue;
       if (await hasOpenDraft(u.uid, nowMs)) {
         kept++;
         continue;
       }
-      if (await hasOpenDraft(u.uid, nowMs)) continue; // re-check right before deleting
+      // Re-check right before deleting (9.11): the user may have come back and opened a draft meanwhile.
+      const fresh = await auth.getUser(u.uid).catch(() => null);
+      if (!fresh || !isAnonymousUser(fresh) || nowMs - lastActivityMs(fresh) < ANON_IDLE_DAYS * 86400_000) continue;
+      if (await hasOpenDraft(u.uid, nowMs)) {
+        kept++;
+        continue;
+      }
       await authOps.deleteLoginUser(u.uid);
       deleted++;
     }
@@ -221,20 +227,24 @@ export async function runCleanupAnonymousUsers(opts: { nowMs?: number } = {}): P
   return { deleted, kept };
 }
 
-/** Drafts are owned by the claimant module; a draft counts as open while it exists and is not expired or submitted. */
-async function hasOpenDraft(uid: string, nowMs: number): Promise<boolean> {
-  const fields = ["anonUid", "uid", "ownerUid"];
-  for (const f of fields) {
-    const snap = await db.collection("drafts").where(f, "==", uid).limit(20).get();
-    for (const d of snap.docs) {
-      const exp = d.get("expiresAt") as Timestamp | undefined;
-      const claimId = d.get("claimId") ?? d.get("createdClaimId");
-      const status = d.get("status");
-      if (status === "submitted" || claimId) continue;
-      if (!exp || exp.toMillis() > nowMs) return true;
-    }
-  }
-  return false;
+const lastActivityMs = (u: UserRecord) =>
+  Math.max(
+    Date.parse(u.metadata.lastSignInTime ?? "") || 0,
+    Date.parse(u.metadata.lastRefreshTime ?? "") || 0,
+    Date.parse(u.metadata.creationTime ?? "") || 0,
+  );
+
+/**
+ * Drafts belong to the claimant module (functions/src/claimant/drafts.ts, DraftDoc): every kind ("new", "revision",
+ * "cancel") lives in drafts/{draftId} with the anonymous owner in `uid`. A draft is open while status == "open" and
+ * expiresAt is in the future ("submitted" and "void" drafts are finished). Upload slots live under the draft.
+ */
+export async function hasOpenDraft(uid: string, nowMs: number = Date.now()): Promise<boolean> {
+  const snap = await db.collection("drafts").where("uid", "==", uid).where("status", "==", "open").get();
+  return snap.docs.some((d) => {
+    const exp = (d.data() as Partial<DraftDoc>).expiresAt;
+    return !exp || exp.toMillis() > nowMs;
+  });
 }
 
 const scheduleOpts = { region: REGION, timeZone: TIME_ZONE, secrets: [LINK_SIGNING_KEY], timeoutSeconds: 540 };

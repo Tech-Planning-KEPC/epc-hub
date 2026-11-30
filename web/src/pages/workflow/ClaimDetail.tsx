@@ -1,6 +1,6 @@
 // Claim detail (design 8.2 청구서 상세 화면): header, receipts with images, payee, approvals, round diff,
 // events, actions. Finance/admin also see contact; finance gets the duplicate-compare link.
-import { Suspense, lazy, useEffect, useState, type ComponentType } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import type { ReceiptEntry } from "@shared/types";
@@ -9,6 +9,7 @@ import type { MyAccount } from "../../lib/session";
 import { ClaimActions, isMyTurn } from "./ClaimActions";
 import { AdminClaimTools } from "./AdminClaimTools";
 import { ReceiptCards } from "./receipts";
+import { DuplicateStatusBadge } from "../duplicates/DuplicateStatusBadge";
 import {
   STAGE_LABEL,
   STATUS_BADGE,
@@ -19,16 +20,6 @@ import {
   redirectBadge,
   type WorkflowClaim,
 } from "./format";
-
-// The duplicates module provides this badge; loaded lazily and skipped if the file is absent.
-const badgeModules = import.meta.glob("../duplicates/DuplicateStatusBadge.tsx");
-const badgeLoader = Object.values(badgeModules)[0];
-const DuplicateStatusBadge = badgeLoader
-  ? lazy(async () => {
-      const m = (await badgeLoader()) as { default?: ComponentType<any>; DuplicateStatusBadge?: ComponentType<any> };
-      return { default: (m.DuplicateStatusBadge ?? m.default ?? (() => null)) as ComponentType<any> };
-    })
-  : null;
 
 export interface ClaimEventView {
   id: string;
@@ -149,11 +140,8 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
           <span className={`badge ${STATUS_BADGE[claim.status]}`}>{STATUS_LABEL[claim.status]}</span>
           {claim.round > 1 && <span className="badge warn">재제출 ({claim.round}회차)</span>}
           {redirect && <span className="badge">{redirect}</span>}
-          {DuplicateStatusBadge && me.accountType === "finance" && (
-            <Suspense fallback={null}>
-              <DuplicateStatusBadge claimId={claim.id} claim={claim} />
-            </Suspense>
-          )}
+          {/* Scan state + exception count for everyone; confirmation counts and the compare link for finance (6.8, 10.2). */}
+          <DuplicateStatusBadge claimId={claim.id} claim={claim} />
           <span className="spacer" />
           <Link className="btn ghost no-print" to={PATHS.approverPrint(claim.id)}>인쇄</Link>
         </div>

@@ -1,6 +1,7 @@
 // /app/claims/:claimId/print — paper-form layout (ERR-V2, design 12.1) with receipts on following pages.
 // Approvals print as "전자 승인: 이름, 일시"; addresses only for finance/admin (10.2), else "재정부 확인".
 // Receipt URLs are issued fresh when printing so an expired screen URL never breaks the printout.
+// PDF receipts are rendered page by page to images with pdfjs-dist (PdfPages), with a link as fallback.
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { doc, getDoc } from "firebase/firestore";
@@ -10,6 +11,7 @@ import { useSession } from "../../lib/session";
 import { call } from "../../lib/api";
 import { firestore } from "../../lib/firebase";
 import { fetchReceiptUrl, type ReceiptUrl } from "./receipts";
+import { PdfPages } from "./PdfPages";
 import { useClaim } from "./useClaims";
 import { fmtAddress } from "./ClaimDetail";
 import { approvalLine, fmtDate, formatCents, type WorkflowClaim } from "./format";
@@ -79,10 +81,11 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [claim.id, claim.round]);
 
-  // Ready when every file has a fresh URL and every image finished loading (PDFs/errors need no load).
+  // Ready when every file has a fresh URL and every image finished loading / every PDF finished rendering
+  // (or fell back to its link). Errors need no load.
   const ready = files.every((f) => {
     const u = urls[f.fileId];
-    return !!u && (u === "error" || u.contentType === "application/pdf" || loaded[f.fileId] === u.url);
+    return !!u && (u === "error" || loaded[f.fileId] === u.url);
   });
   useEffect(() => {
     if (printWhenReady && ready) {
@@ -246,10 +249,11 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
               {!u && <p>불러오는 중…</p>}
               {u === "error" && <p>영수증을 불러오지 못했습니다.</p>}
               {u && u !== "error" && u.contentType === "application/pdf" && (
-                <p>
-                  PDF 영수증({u.pages}쪽)은 따로 열어 인쇄해 주세요.{" "}
-                  <a className="no-print" href={u.url} target="_blank" rel="noreferrer noopener">PDF 열기</a>
-                </p>
+                <PdfPages
+                  url={u.url}
+                  alt={`영수증 ${f.receiptNo}`}
+                  onSettled={() => setLoaded((m) => ({ ...m, [f.fileId]: u.url }))}
+                />
               )}
               {u && u !== "error" && u.contentType !== "application/pdf" && <img
                   src={u.url}

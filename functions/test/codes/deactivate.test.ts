@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { db } from "../../src/lib/firebase";
+import { auth, db } from "../../src/lib/firebase";
 import { adminDeactivateDef } from "../../src/codes/deactivate";
 import { requireStaff } from "../../src/lib/session";
 import { resetEmulators, fakeRequest, seedActiveAccount, staffToken } from "../helpers";
@@ -41,6 +41,26 @@ describe("adminDeactivate (design 6.7, 9.9, 9.12)", () => {
 
     // Idempotent once closed.
     expect(await deact(await adminReq({ kind: "department", code: "10.1" }))).toMatchObject({ status: "closed" });
+  });
+
+  it("closes through the accounts revoke helper and disables the retired Auth user after commit", async () => {
+    const uid = await seedActiveAccount("training-support", "dept", "10.2", { createAuthUser: true, uid: "uid-ts-auth" });
+    const r = await deact(await adminReq({ kind: "department", code: "10.2", reason: "통합" }));
+    expect(r).toMatchObject({ status: "closed", accountId: "training-support" });
+    expect((await db.doc("users/training-support").get()).data()).toMatchObject({ status: "closed", authUid: null });
+    expect((await db.doc(`authAccounts/${uid}`).get()).data()).toMatchObject({ status: "retired", needsAuthDisable: false });
+    expect((await auth.getUser(uid)).disabled).toBe(true);
+    const audit = (await db.collection("auditLogs").where("action", "==", "account.close").get()).docs.map((d) => d.data());
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ target: "users/training-support", reason: "department_closed:10.2" });
+  });
+
+  it("refuses to close an org whose linked account is not a chair/dept account", async () => {
+    await seedDepartment("10.3", "finance-like", { leaderId: "finance" });
+    await seedActiveAccount("finance", "finance", null);
+    expect(await reason(deact(await adminReq({ kind: "department", code: "10.3" })))).toBe("wrong_account_type");
+    expect((await db.doc("users/finance").get()).data()!.status).toBe("active");
+    expect((await db.doc("departments/10.3").get()).data()!.status).toBe("closing");
   });
 
   it("does not close while the account holds assignments or another department redirects to it", async () => {

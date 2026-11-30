@@ -20,6 +20,7 @@ import {
   millis,
   newAssignee,
   orgIsActive,
+  orgUsable,
   union,
   userRef,
   writeEvent,
@@ -355,7 +356,8 @@ export const adminRestoreCancelledClaimDef = defineCallable(
         tx.get(db.doc(`departments/${claim.departmentCode}`)),
         tx.get(db.doc(`committees/${claim.committeeCode}`)),
       ]);
-      if (!orgIsActive(dSnap.data() as Department | undefined) || !orgIsActive(cSnap.data() as Committee | undefined)) {
+      const dept = dSnap.data() as Department | undefined;
+      if (!orgUsable(dept) || !orgUsable(cSnap.data() as Committee | undefined) || dept!.committeeCode !== claim.committeeCode) {
         precondition("department_closed", "부서나 위원회가 사용 중지되어 복구할 수 없습니다.");
       }
 

@@ -1,8 +1,8 @@
 // accounts module: document shapes, refs and small helpers (design.md 5.4, 5.9, 9.x).
-import type { Timestamp, Transaction } from "firebase-admin/firestore";
+import type { DocumentReference, Timestamp, Transaction } from "firebase-admin/firestore";
 import type { AccountType } from "../shared/constants";
 import { LIMITS } from "../shared/constants";
-import type { Actor, UserAccount } from "../shared/types";
+import type { Actor, AdminsSettings, UserAccount } from "../shared/types";
 import { db } from "../lib/firebase";
 import { invalid } from "../lib/errors";
 
@@ -16,8 +16,14 @@ export const attemptUidRef = (uid: string) => db.doc(`credentialAttemptUids/${ui
 export const recoveryRef = (id: string) => db.doc(`recoveryDeliveries/${id}`);
 export const operatorRecoveryRef = (id: string) => db.doc(`operatorRecoveries/${id}`);
 export const regEmailCheckRef = (id: string) => db.doc(`registrationEmailChecks/${id}`);
-export const adminsRef = () => db.doc("settings/admins");
-export const financeRef = () => db.doc("roles/finance");
+/** settings/admins = AdminsSettings { active: accountId[] } (9.9). Written only by this module (revoke / activation). */
+export const adminsRef = () => db.doc("settings/admins") as DocumentReference<AdminsSettings>;
+/** roles/finance: { activeAccounts, openWork } (6.7). This module keeps activeAccounts; claims/payments keep openWork. */
+export interface FinanceRoleDoc {
+  activeAccounts: number;
+  openWork: number;
+}
+export const financeRef = () => db.doc("roles/finance") as DocumentReference<FinanceRoleDoc>;
 
 /** Users doc as written by this module (shared UserAccount + module fields). */
 export interface UserDoc extends UserAccount {

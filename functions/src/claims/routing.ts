@@ -6,7 +6,7 @@ import type { Assignee, Committee, Department, UserAccount } from "../shared/typ
 import { pacificDate } from "../shared/time";
 import { db } from "../lib/firebase";
 import { enqueueMail } from "../lib/mailEvents";
-import { accountRecipient, incOpen, isActiveUser, newAssignee, orgIsActive, userRef } from "./common";
+import { accountRecipient, incOpen, isActiveUser, newAssignee, orgIsActive, orgUsable, userRef } from "./common";
 
 export interface DeptAssignmentContext {
   claimId: string;
@@ -59,10 +59,8 @@ export async function prepareDeptAssignment(
     !!dept &&
     !!committee &&
     dept.committeeCode === args.committeeCode &&
-    orgIsActive(dept) &&
-    orgIsActive(committee) &&
-    dept.claimable !== false &&
-    committee.claimable !== false &&
+    orgUsable(dept) &&
+    orgUsable(committee) &&
     !!dept.leaderId;
   if (!departmentOk || !dept || !committee || !dept.leaderId) {
     return {
@@ -127,7 +125,7 @@ export async function prepareDeptAssignment(
         via: mode === "redirect" ? "redirect" : "normal",
         redirectedFrom:
           mode === "redirect" ? { deptCode: dept.code, accountId: leaderId, redirectVersion: dept.redirectVersion ?? 0 } : null,
-      }) as Assignee;
+      });
       incOpen(tx2, assignedTo.accountId, 1);
 
       if (mode === "waiting") {

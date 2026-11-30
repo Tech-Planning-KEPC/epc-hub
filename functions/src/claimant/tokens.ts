@@ -23,7 +23,7 @@ export function parseClaimToken(token: string, purpose: ClaimLinkPurpose): Claim
 }
 
 /** When the claim ended (deposited/cancelled). Uses cancelled.at, else closedAt/updatedAt for deposited claims. */
-export function endedAtMs(c: Claim & { closedAt?: { toMillis(): number } }): number | null {
+export function endedAtMs(c: Claim): number | null {
   if (c.status === "cancelled") return c.cancelled?.at?.toMillis() ?? c.updatedAt.toMillis();
   if (c.status === "deposited") return (c.closedAt ?? c.updatedAt).toMillis();
   return null;

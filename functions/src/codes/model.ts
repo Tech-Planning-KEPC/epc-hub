@@ -1,23 +1,16 @@
 // codes module: document shapes and validation rules (design.md ch.4, 5.1–5.3, 6.7).
 import type { ClaimStatus } from "../shared/constants";
-import type { Committee, Department, ItemCode } from "../shared/types";
+import type { Committee, Department, ItemCode, OrgStatus } from "../shared/types";
 
 /**
- * Lifecycle of a committee/department (6.7 "복구와 조직 종료의 직렬화", 9.9).
+ * Lifecycle of a committee/department (6.7 "복구와 조직 종료의 직렬화", 9.9) lives in shared/types.ts
+ * (Committee/Department.status, closingAt, closedAt, deactivateReason).
  * `closing`: deactivated (hidden from new claims) but unfinished claims remain; `closed`: its account is closed.
- * Docs written before this field existed are treated as "active" when `active` is true, else "closing".
+ * Docs written before the field existed are treated as "active" when `active` is true, else "closing".
  */
-export type OrgStatus = "active" | "closing" | "closed";
-
-export interface OrgLifecycle {
-  status?: OrgStatus;
-  closingAt?: unknown;
-  closedAt?: unknown;
-  deactivateReason?: string | null;
-}
-
-export type CommitteeDoc = Committee & OrgLifecycle;
-export type DepartmentDoc = Department & OrgLifecycle;
+export type { OrgStatus };
+export type CommitteeDoc = Committee;
+export type DepartmentDoc = Department;
 export type ItemCodeDoc = ItemCode;
 
 export const orgStatusOf = (d: { active: boolean; status?: OrgStatus }): OrgStatus =>

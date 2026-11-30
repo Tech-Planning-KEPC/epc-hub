@@ -207,7 +207,7 @@ async function submitTx(
     claimantName: form.claimant.nameKo,
   });
   const usedItemCodes = [...new Set(entries.flatMap((e) => e.allocations.map((x) => x.itemCode)))];
-  const claim: Omit<Claim, "submittedAt" | "updatedAt" | "duplicateScan"> & Record<string, unknown> = {
+  const claim: Omit<Claim, "submittedAt" | "updatedAt" | "duplicateScan" | "firstSubmittedAt" | "closedAt" | "lastRestore"> = {
     claimNo,
     draftId,
     status: "dept_review",

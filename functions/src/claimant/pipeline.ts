@@ -150,17 +150,20 @@ export async function readOrg(tx: Transaction, form: NormalizedForm): Promise<Or
   };
 }
 
-/** 6.6 step 6 / 6.5: department open, and each item code active + claimable + in that department. */
+/** Usable organization (codes lifecycle, 6.7): active && claimable && status active (missing status = active). */
+export const orgUsable = (o: Pick<Committee, "active" | "claimable" | "status"> | undefined): boolean =>
+  !!o && o.active === true && o.claimable === true && (o.status ?? "active") === "active";
+
+/** 6.6 step 6 / 6.5: department and committee usable, and each item code active + claimable + in that department. */
 export function checkOrg(form: NormalizedForm, org: OrgReads, departmentOk: boolean) {
   const d = org.dept;
   const c = org.committee;
-  const deptOk =
-    departmentOk && !!d && !!c && d.active && d.claimable && c.active && c.claimable && d.committeeCode === form.committeeCode;
+  const deptOk = departmentOk && orgUsable(d) && orgUsable(c) && d!.committeeCode === form.committeeCode;
   const badItems: { receiptId: string; itemCode: string }[] = [];
   for (const r of form.receipts) {
     for (const a of r.allocations) {
       const it = org.items.get(a.itemCode);
-      if (!it || !it.active || !it.claimable || it.departmentCode !== form.departmentCode) {
+      if (!it || it.active !== true || it.claimable !== true || it.departmentCode !== form.departmentCode) {
         badItems.push({ receiptId: r.receiptId, itemCode: a.itemCode });
       }
     }

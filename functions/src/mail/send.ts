@@ -8,9 +8,10 @@ import { getAppSettings, mailMode, sandboxInbox } from "../lib/settings";
 import { pacificDate } from "../shared/time";
 import { getMailSettings, isValidSenderConfig, MAIL_SETTINGS_REF, type SenderConfig } from "./config";
 import { render, type Rendered } from "./layout";
-import { mintClaimantLinks, mintOneTimeLink, type ClaimantLinks } from "./mintLinks";
+import { mintClaimantLinks, mintOneTimeLink, validClaimantPurposes, type ClaimantLinks } from "./mintLinks";
 import { cancelReason, type JobDoc, type SendContext } from "./recheck";
 import { classifySendError, nextAttemptAfter } from "./retry";
+import { planCodeScrub, TERMINAL_JOB_STATUSES } from "./scrub";
 import { hasTemplate, template, type TemplateCtx } from "./templates";
 import { getTransportFactory } from "./transport";
 
@@ -68,11 +69,12 @@ async function finish(jobId: string, leaseId: string, job: JobDoc, r: Result): P
     const warnKey = `mail_daily_volume:${today}`;
     const warnRef = db.doc(`mailEvents/${warnKey.replace(/[\/]/g, "_")}`);
     const isTest = job.type === "mail_sender_test";
-    const [counter, warn, mailSnap, eventSnap] = await Promise.all([
+    const [counter, warn, mailSnap, eventSnap, scrub] = await Promise.all([
       r.status === "sent" ? tx.get(counterRef) : Promise.resolve(null),
       r.status === "sent" ? tx.get(warnRef) : Promise.resolve(null),
       isTest ? tx.get(MAIL_SETTINGS_REF()) : Promise.resolve(null),
       isTest ? tx.get(db.doc(`mailEvents/${job.eventId}`)) : Promise.resolve(null),
+      TERMINAL_JOB_STATUSES.has(r.status) ? planCodeScrub(tx, job.type, job.eventId, jobId) : Promise.resolve(null),
     ]);
 
     const base = { leaseId: null, leaseExpiresAt: null, updatedAt: FieldValue.serverTimestamp() };
@@ -98,6 +100,8 @@ async function finish(jobId: string, leaseId: string, job: JobDoc, r: Result): P
         tx.update(MAIL_SETTINGS_REF(), { "pending.testStatus": r.status });
       }
     }
+    // Last open job of a code mail is done: remove the code from the event.
+    scrub?.();
     return true;
   });
 }
@@ -127,12 +131,21 @@ async function claimsById(ids: string[]): Promise<Map<string, Claim>> {
   return out;
 }
 
+async function paymentsById(ids: string[]): Promise<Map<string, Payment>> {
+  const out = new Map<string, Payment>();
+  const uniq = [...new Set(ids.filter((x) => typeof x === "string" && x))];
+  if (uniq.length === 0) return out;
+  const snaps = await db.getAll(...uniq.map((id) => db.doc(`payments/${id}`)));
+  snaps.forEach((s) => s.exists && out.set(s.id, s.data() as Payment));
+  return out;
+}
+
 /** Render the mail for this job. Claimant links are minted here, only for `to` mails (10.3). */
 export async function renderJob(job: JobDoc, ctx: SendContext): Promise<Rendered | null> {
   if (!hasTemplate(job.type)) return null;
   const app = await getAppSettings();
   const base = app.appBaseUrl.replace(/\/+$/, "");
-  const data = (ctx.event.data ?? {}) as Record<string, any>;
+  const data = { ...((ctx.event.data ?? {}) as Record<string, any>), ...(ctx.live ?? {}) };
   const cc = job.role === "cc";
   const tctx: TemplateCtx = { data, cc, base, claimId: job.claimId, links: {}, items: [], depositLink: null, oneTimeLink: null };
 
@@ -150,13 +163,17 @@ export async function renderJob(job: JobDoc, ctx: SendContext): Promise<Rendered
       if (depId) tctx.depositLink = mintClaimantLinks(base, depId, claims.get(depId)!, ["deposit"], job.paymentId).deposit ?? null;
     }
     if (job.type === "deposit_links_resend" && Array.isArray(data.items)) {
+      // Tokens are minted from the CURRENT claim (round, linkVersion, paymentId); requested purposes that are
+      // no longer valid (claim moved on since the request) are dropped.
       const items = data.items as { claimId: string; claimNo?: string; purposes?: ClaimLinkPurpose[] }[];
       const claims = await claimsById(items.map((i) => i.claimId));
+      const payments = await paymentsById([...claims.values()].map((c) => c.paymentId ?? ""));
       tctx.items = items
         .filter((i) => claims.has(i.claimId))
         .map((i) => {
           const cl = claims.get(i.claimId)!;
-          const allowed = (i.purposes ?? ["view"]).filter((p) => ["view", "edit", "cancel", "deposit"].includes(p));
+          const valid = validClaimantPurposes(cl, cl.paymentId ? (payments.get(cl.paymentId) ?? null) : null);
+          const allowed = (Array.isArray(i.purposes) ? i.purposes : ["view" as const]).filter((p) => valid.includes(p));
           const links: ClaimantLinks = mintClaimantLinks(base, i.claimId, cl, allowed, cl.paymentId);
           return { claimNo: cl.claimNo ?? String(i.claimNo ?? ""), links };
         });

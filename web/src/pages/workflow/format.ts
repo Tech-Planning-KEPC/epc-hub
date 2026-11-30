@@ -1,6 +1,6 @@
 // Display helpers and client-side claim types for the workflow screens.
 import type { ClaimStatus, Stage } from "@shared/constants";
-import type { Claim, StampedActor } from "@shared/types";
+import type { ApprovalRecord, Claim } from "@shared/types";
 import { formatCents } from "@shared/money";
 
 export { formatCents };
@@ -29,14 +29,10 @@ export const STATUS_BADGE: Record<ClaimStatus, string> = {
 
 export const STAGE_LABEL: Record<Stage, string> = { dept: "부장", chair: "위원장", finance: "재정부" };
 
-/** Approval record as written by approveClaim (adds label/via/onBehalfOfDeptName to the shared stamp). */
-export type ApprovalRecord = StampedActor & { label?: string; via?: string; onBehalfOfDeptName?: string | null };
+export type { ApprovalRecord };
 
-export type WorkflowClaim = Omit<Claim, "assignee" | "approvals"> & {
-  id: string;
-  assignee: (Omit<NonNullable<Claim["assignee"]>, "role"> & { role: "finance" | "admin_queue" | null }) | null;
-  approvals: { dept: ApprovalRecord | null; chair: ApprovalRecord | null; finance: ApprovalRecord | null };
-};
+/** Claim document as read by the workflow screens (shared Claim + its document id). */
+export type WorkflowClaim = Claim & { id: string };
 
 type TsLike = { toMillis(): number } | null | undefined;
 

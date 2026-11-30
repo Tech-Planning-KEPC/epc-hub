@@ -168,7 +168,15 @@ describe("adminRestoreCancelledClaim (6.6, 6.7)", () => {
     const closed = await cancelledClaim();
     await db.doc("departments/10.2").update({ status: "closing" });
     expect(await reason(restore(asAdmin(u.admin, { claimId: closed, reason: "실수로 취소함" })))).toBe("department_closed");
-    await db.doc("departments/10.2").update({ status: "active" });
+    await db.doc("departments/10.2").update({ status: "active", claimable: false });
+    expect(await reason(restore(asAdmin(u.admin, { claimId: closed, reason: "실수로 취소함" })))).toBe("department_closed");
+    await db.doc("departments/10.2").update({ claimable: true });
+    // The committee document is read too (6.7 serialization with closing).
+    await db.doc("committees/10").update({ status: "closing" });
+    expect(await reason(restore(asAdmin(u.admin, { claimId: closed, reason: "실수로 취소함" })))).toBe("department_closed");
+    await db.doc("committees/10").update({ status: "active", active: false });
+    expect(await reason(restore(asAdmin(u.admin, { claimId: closed, reason: "실수로 취소함" })))).toBe("department_closed");
+    await db.doc("committees/10").update({ active: true });
 
     vi.mocked(prepareReservations).mockResolvedValueOnce({
       ok: false,

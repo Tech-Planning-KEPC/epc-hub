@@ -102,6 +102,8 @@ export function ClaimForm(p: Props) {
       noMerchant: r.noMerchant,
       receiptAmount: r.receiptAmount,
       fileHashes: r.files.filter((f) => f.sha256).map((f) => f.sha256!),
+      // 예외 사유가 있으면 서버가 제출 때와 같은 규칙으로 판단한다 (duplicates/inClaim).
+      exceptionReason: r.exceptionReason,
     })),
   );
   useEffect(() => {

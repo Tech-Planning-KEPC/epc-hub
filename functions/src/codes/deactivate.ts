@@ -7,17 +7,19 @@
 //     step 2) or retries and sees `closing` and refuses.
 //  2) `closing` -> `closed` only when no unfinished claim (rejected included) is left for the org, its account has
 //     no personal assignment, and (department) no other department redirects to it. Closing the account follows
-//     the common login-revocation transition (9.12). Calling adminDeactivate again later retries step 2.
+//     the accounts module's common login-revocation transition (prepareClosePositionAccount, 9.12); the retired
+//     Auth user is disabled after commit (disableRetiredLogin). Calling adminDeactivate again later retries step 2.
 import { z } from "zod";
-import type { Transaction } from "firebase-admin/firestore";
 import { logger } from "firebase-functions/v2";
 import { defineCallable } from "../lib/callable";
-import { auth, db, FieldValue } from "../lib/firebase";
+import { db, FieldValue } from "../lib/firebase";
 import { requireStaff, recheckStaffInTx, type StaffSession } from "../lib/session";
 import { writeAudit } from "../lib/audit";
 import { notFound } from "../lib/errors";
 import { LIMITS } from "../shared/constants";
-import type { AuthAccount, UserAccount } from "../shared/types";
+import type { UserAccount } from "../shared/types";
+import { prepareClosePositionAccount } from "../accounts/contract";
+import { disableRetiredLogin } from "../accounts/revoke";
 import {
   COMMITTEE_CODE_RE,
   DEPARTMENT_CODE_RE,
@@ -74,6 +76,7 @@ async function toClosing(s: StaffSession, input: Input): Promise<{ org: Committe
 
 async function tryClose(s: StaffSession, input: Input): Promise<DeactivateResult & { retiredUid: string | null }> {
   return db.runTransaction(async (tx) => {
+    // READS (all before any write).
     const ref = db.doc(`${collectionOf(input.kind)}/${input.code}`);
     const field = input.kind === "committee" ? "committeeCode" : "departmentCode";
     const [snap, unfinished, redirects] = await Promise.all([
@@ -88,72 +91,32 @@ async function tryClose(s: StaffSession, input: Input): Promise<DeactivateResult
     const org = snap.data() as CommitteeDoc | DepartmentDoc | undefined;
     if (!org) notFound();
     const accountId = input.kind === "committee" ? (org as CommitteeDoc).chairId : (org as DepartmentDoc).leaderId;
-    const acct = await readAccount(tx, accountId);
+    const user = accountId ? ((await tx.get(db.doc(`users/${accountId}`))).data() as UserAccount | undefined) ?? null : null;
     await recheckStaffInTx(tx, s);
 
     const status = orgStatusOf(org);
     const blockers = {
       unfinishedClaims: unfinished.size,
-      openAssignments: acct.user?.openAssignments ?? 0,
+      openAssignments: user?.openAssignments ?? 0,
       redirectsFrom: (redirects?.docs ?? []).map((d) => d.id).filter((id) => id !== input.code),
     };
     if (status === "closed") return { status, blockers: empty(), accountId, retiredUid: null };
     if (status !== "closing" || blockers.unfinishedClaims > 0 || blockers.openAssignments > 0 || blockers.redirectsFrom.length > 0) {
       return { status, blockers, accountId, retiredUid: null };
     }
+    // Common login-revocation transition owned by accounts (9.12); reads users/{id}, roles/finance, settings/admins.
+    const closePrep = accountId ? await prepareClosePositionAccount(tx, accountId) : null;
 
-    tx.update(ref, { status: "closed", closedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), updatedBy: s.accountId });
-    const retiredUid = closeAccount(tx, acct);
+    // WRITES.
     const actor = { accountId: s.accountId, authUid: s.uid };
+    tx.update(ref, { status: "closed", closedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), updatedBy: s.accountId });
     writeAudit(tx, { action: `code.${input.kind}.close`, actor, target: `${collectionOf(input.kind)}/${input.code}` });
-    if (acct.user) {
-      writeAudit(tx, {
-        action: "account.close",
-        actor,
-        target: `users/${acct.user.accountId}`,
-        details: { reason: `${input.kind}_closed`, code: input.code, retiredAuthUid: retiredUid },
-      });
-    }
+    const retiredUid = closePrep?.commit(tx, actor, `${input.kind}_closed:${input.code}`).retiredUid ?? null;
     return { status: "closed" as const, blockers: empty(), accountId, retiredUid };
   });
 }
 
 const empty = () => ({ unfinishedClaims: 0, openAssignments: 0, redirectsFrom: [] as string[] });
-
-interface AccountRead {
-  user: UserAccount | null;
-  authAcc: AuthAccount | null;
-}
-
-async function readAccount(tx: Transaction, accountId: string | null): Promise<AccountRead> {
-  if (!accountId) return { user: null, authAcc: null };
-  const uSnap = await tx.get(db.doc(`users/${accountId}`));
-  const user = (uSnap.data() as UserAccount | undefined) ?? null;
-  if (!user?.authUid) return { user, authAcc: null };
-  const aSnap = await tx.get(db.doc(`authAccounts/${user.authUid}`));
-  return { user, authAcc: (aSnap.data() as AuthAccount | undefined) ?? null };
-}
-
-/**
- * Login-revocation transition for "위원회·부서 종료에 따른 계정 종료" (9.12): epoch +1, clear authUid and retire
- * the login, status `closed`. Chair/dept accounts never touch roles/finance or settings/admins. WRITES ONLY.
- * TODO(accounts): replace with the accounts module's shared revocation helper once it exists.
- */
-function closeAccount(tx: Transaction, acct: AccountRead): string | null {
-  const u = acct.user;
-  if (!u || u.status === "closed") return null;
-  const epoch = (u.credentialControl?.epoch ?? 0) + 1;
-  tx.update(db.doc(`users/${u.accountId}`), {
-    status: "closed",
-    authUid: null,
-    credentialControl: { epoch, opId: null },
-    closedAt: FieldValue.serverTimestamp(),
-  });
-  if (u.authUid && acct.authAcc && acct.authAcc.status !== "retired") {
-    tx.update(db.doc(`authAccounts/${u.authUid}`), { status: "retired", retiredAt: FieldValue.serverTimestamp() });
-  }
-  return u.authUid ?? null;
-}
 
 export const adminDeactivateDef = defineCallable({ schema }, async (data, req): Promise<DeactivateResult> => {
   const s = await requireStaff(req, { types: ["admin"] });
@@ -161,8 +124,8 @@ export const adminDeactivateDef = defineCallable({ schema }, async (data, req): 
   if (changed) clearPublicCodesCache();
   const r = await tryClose(s, data);
   if (r.retiredUid) {
-    // Cleanup after the transaction (9.12: Auth user disabling follows the revocation).
-    await auth.updateUser(r.retiredUid, { disabled: true }).catch((e) => logger.warn("disable auth user failed", { code: e?.code }));
+    // Cleanup after the transaction (9.12). On failure authAccounts.needsAuthDisable stays true for the cleanup job.
+    if (!(await disableRetiredLogin(r.retiredUid))) logger.warn("disable retired login failed", { accountId: r.accountId });
   }
   return { status: r.status, blockers: r.blockers, accountId: r.accountId };
 });

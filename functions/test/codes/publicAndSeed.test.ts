@@ -42,11 +42,28 @@ describe("seed scripts (design 4.1, 5.9, appendix A)", () => {
     expect(SETTINGS_APP_DEFAULTS).toEqual(APP_SETTINGS_DEFAULTS);
     await db.doc("roles/finance").set({ activeAccounts: 1, openWork: 2 });
     const r = await seedSettings(db);
-    expect(r.created.sort()).toEqual(["settings/admins", "settings/app"]);
+    expect(r.created.sort()).toEqual(["settings/admins", "settings/app", "settings/mail"]);
     expect((await db.doc("roles/finance").get()).data()).toEqual({ activeAccounts: 1, openWork: 2 });
-    expect((await db.doc("settings/admins").get()).data()).toMatchObject({ active: [] });
+    expect((await db.doc("settings/admins").get()).data()).toEqual({ active: [] });
+    expect((await db.doc("settings/mail").get()).data()).toEqual({ version: 0, active: null, pending: null, previous: null });
     expect((await db.doc("settings/app").get()).data()).toMatchObject({ churchName: "임마누엘장로교회", timeZone: "America/Los_Angeles" });
     expect((await seedSettings(db)).created).toEqual([]);
+  });
+
+  it("never overwrites a configured settings/mail or a real admin list; repairs a malformed admins doc", async () => {
+    const mail = { version: 3, active: { fromAddress: "a@kepc.org", fromName: "x", smtpUser: "a@kepc.org", secretVersion: 2 }, pending: null, previous: null };
+    await db.doc("settings/mail").set(mail);
+    await db.doc("settings/admins").set({ active: ["admin"] });
+    expect((await seedSettings(db)).repaired).toEqual([]);
+    expect((await db.doc("settings/mail").get()).data()).toEqual(mail);
+    expect((await db.doc("settings/admins").get()).data()).toEqual({ active: ["admin"] });
+
+    await db.doc("settings/admins").set({ note: "broken" });
+    const dry = await seedSettings(db, { dryRun: true });
+    expect(dry.repaired).toEqual(["settings/admins"]);
+    expect((await db.doc("settings/admins").get()).data()).toEqual({ note: "broken" });
+    expect((await seedSettings(db)).repaired).toEqual(["settings/admins"]);
+    expect((await db.doc("settings/admins").get()).data()!.active).toEqual([]);
   });
 });
 
@@ -65,6 +82,11 @@ describe("getPublicCodes / adminListCodes (design 4.1, 10.2)", () => {
     const r = await getPublicCodesDef.handler(fakeRequest({}, null));
     expect(r.committees.map((c) => c.code)).not.toContain("11");
     expect(r.committees[0]).toEqual({ code: "2", name: "예배위원회" });
+    // Flat shape linked by committeeCode/departmentCode: what web/src/pages/claimant/lib/codes.ts normalizeCodes reads.
+    expect(Object.keys(r.departments[0]).sort()).toEqual(["code", "committeeCode", "name"]);
+    expect(Object.keys(r.items[0]).sort()).toEqual(["code", "departmentCode", "name"]);
+    expect(r.departments.every((d) => r.committees.some((c) => c.code === d.committeeCode))).toBe(true);
+    expect(r.items.every((i) => r.departments.some((d) => d.code === i.departmentCode))).toBe(true);
     // 11 is closing; 10 has nothing left (10.1's two items hidden, 10.2 not claimable), so it is left out too.
     expect(r.committees).toHaveLength(15);
     expect(r.committees.map((c) => c.code)).not.toContain("10");

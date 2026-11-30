@@ -4,14 +4,10 @@ import type { Claim, ClaimContact, ClaimEvent, MailingAddress, Payment } from ".
 import { db } from "../lib/firebase";
 
 /**
- * Payment document as written by this module. Adds two module-local fields to the shared Payment type:
- *  - sentOn: Pacific date of sentAt (D in 6.4; monthly CSV is by this date, 12.2)
- *  - claimNos: claim numbers of the bundled claims (for lists and weekly mail without extra reads)
+ * Payment document as written by this module: the shared Payment type with sentOn and claimNos always set
+ * (sendPayment writes both). Fields are declared once, in shared/types.ts.
  */
-export interface PaymentDoc extends Payment {
-  sentOn: string;
-  claimNos: string[];
-}
+export type PaymentDoc = Payment & Required<Pick<Payment, "sentOn" | "claimNos">>;
 
 export const paymentRef = (id: string) => db.doc(`payments/${id}`);
 export const claimRef = (id: string) => db.doc(`claims/${id}`);
