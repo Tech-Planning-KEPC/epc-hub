@@ -12,8 +12,16 @@ const TEXT: Record<string, string> = {
   wrong_account_type: "이 계정으로는 할 수 없는 일입니다.",
 };
 
+const GENERIC = "오류가 발생했습니다. 잠시 뒤 다시 시도해 주세요.";
+/** Callable error codes (not reason codes) that have no useful text for users. */
+const RAW_CODES = new Set(["internal", "unknown", "unavailable", "deadline-exceeded", "aborted", "cancelled", "data-loss"]);
+
 export function errorText(reason: string, fallback?: string): string {
-  return TEXT[reason] ?? fallback ?? "오류가 발생했습니다. 잠시 뒤 다시 시도해 주세요.";
+  if (TEXT[reason]) return TEXT[reason];
+  if (RAW_CODES.has(reason)) return GENERIC;
+  // A server message that is just a snake_case reason code or an English SDK message is not shown to users.
+  if (!fallback || /^[\x00-\x7F]*$/.test(fallback)) return GENERIC;
+  return fallback;
 }
 
 export function registerErrorTexts(more: Record<string, string>) {

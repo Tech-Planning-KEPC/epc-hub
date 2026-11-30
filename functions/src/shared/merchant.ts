@@ -2,8 +2,9 @@
 // case-fold, trim, collapse spaces, strip trailing corporate forms and explicit store-number patterns only.
 // Words like WHOLESALE are kept. Returns null if nothing remains (input is then rejected; use [상호 없음]).
 
-const CORP = /(?:[\s,.]+(?:INC|LLC|CORP|CO|LTD)\.?)+$/i;
-const STORE_NO = /(?:\s*(?:#\s*\d+|STORE\s+\d+|NO\.?\s*\d+))+$/i;
+const CORP = /(?:[\s,.]+(?:INC|LLC|CORP|CO|LTD)\.?)+$/i; // needs a separator before, so "TACO" keeps "CO"
+// Store numbers must stand alone: "#123", " STORE 45", " NO. 7" — not "CASINO 7" or "RESTORE 5".
+const STORE_NO = /(?:(?:^|\s)(?:#\s*\d+|STORE\s+\d+|NO\.?\s*\d+))+$/i;
 
 export function normalizeMerchant(input: string): string | null {
   let s = (input ?? "").normalize("NFKC").trim().replace(/\s+/g, " ").toUpperCase();

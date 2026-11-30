@@ -84,10 +84,14 @@ export function requireAnonymous(req: CallableRequest): { uid: string } {
   return { uid: req.auth.uid };
 }
 
-/** Best-effort client IP for rate limiting. */
+/**
+ * Client IP for rate limiting. Google's front end APPENDS the address it received the request from to any
+ * X-Forwarded-For the client sent, so only the LAST entry is trustworthy; earlier entries are client-controlled.
+ */
 export function clientIp(req: CallableRequest): string {
   const raw = req.rawRequest;
   const fwd = raw?.headers?.["x-forwarded-for"];
-  const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(",")[0]?.trim();
-  return first || raw?.ip || "unknown";
+  const joined = Array.isArray(fwd) ? fwd.join(",") : fwd;
+  const parts = (joined ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return parts[parts.length - 1] || raw?.ip || "unknown";
 }

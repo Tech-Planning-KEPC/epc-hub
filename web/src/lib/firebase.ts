@@ -1,5 +1,6 @@
 // Firebase web SDK init. Config values are public identifiers (design.md 17.6), not secrets.
 import { initializeApp } from "firebase/app";
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-check";
 import { connectAuthEmulator, getAuth } from "firebase/auth";
 import { connectFirestoreEmulator, getFirestore } from "firebase/firestore";
 import { connectFunctionsEmulator, getFunctions } from "firebase/functions";
@@ -34,4 +35,17 @@ if (import.meta.env.VITE_USE_EMULATORS === "true") {
   connectFirestoreEmulator(firestore, host, port(env.VITE_EMU_FIRESTORE_PORT, 8080));
   connectFunctionsEmulator(functions, host, port(env.VITE_EMU_FUNCTIONS_PORT, 5001));
   connectStorageEmulator(storage, host, port(env.VITE_EMU_STORAGE_PORT, 9199));
+}
+
+/**
+ * App Check (design 10.3): reCAPTCHA Enterprise. Monitor mode first, then enforcement on the server
+ * (APP_CHECK_ENFORCE). Without a site key (emulators, local dev) App Check is not initialized.
+ * In the emulators a debug token can be used by setting VITE_APPCHECK_DEBUG=true.
+ */
+const siteKey = import.meta.env.VITE_RECAPTCHA_SITE_KEY;
+if (siteKey) {
+  if (import.meta.env.VITE_APPCHECK_DEBUG === "true") {
+    (self as unknown as { FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean }).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+  }
+  initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(siteKey), isTokenAutoRefreshEnabled: true });
 }
