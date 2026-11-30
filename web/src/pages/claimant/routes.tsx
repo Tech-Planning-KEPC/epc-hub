@@ -1,4 +1,23 @@
-// Routes owned by the claimant module. Add RouteObjects here; App.tsx composes all modules.
-import type { RouteObject } from "react-router-dom";
+// Routes owned by the claimant module (design.md 8.1). App.tsx composes all modules.
+// /claim/deposit is owned by the payments module.
+import { lazy, Suspense, type ReactNode } from "react";
+import { Navigate, type RouteObject } from "react-router-dom";
+import { PATHS } from "@shared/urls";
+import "./errorTexts";
+import "./claimant.css";
 
-export const routes: RouteObject[] = [];
+const ClaimNewPage = lazy(() => import("./ClaimNewPage"));
+const ClaimViewPage = lazy(() => import("./ClaimViewPage"));
+const ClaimEditPage = lazy(() => import("./ClaimEditPage"));
+const ClaimCancelPage = lazy(() => import("./ClaimCancelPage"));
+
+const wrap = (el: ReactNode) => <Suspense fallback={<main className="page narrow"><p className="muted">불러오는 중…</p></main>}>{el}</Suspense>;
+
+export const routes: RouteObject[] = [
+  // design 8.1 entry link/QR is /claim
+  { path: "/claim", element: <Navigate to={PATHS.claimNew} replace /> },
+  { path: PATHS.claimNew, element: wrap(<ClaimNewPage />) },
+  { path: PATHS.claimView, element: wrap(<ClaimViewPage />) },
+  { path: PATHS.claimEdit, element: wrap(<ClaimEditPage />) },
+  { path: PATHS.claimCancel, element: wrap(<ClaimCancelPage />) },
+];

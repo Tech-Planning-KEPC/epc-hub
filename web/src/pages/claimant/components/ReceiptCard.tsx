@@ -1,0 +1,223 @@
+// One receipt card (design.md 8.1 step 3): files (camera / album / picker / drag & drop), date, merchant or
+// [상호 없음], receipt amount, item allocations, [항목 나누기], [일부만 청구], and duplicate notices.
+import { useRef, useState, type DragEvent } from "react";
+import { LIMITS } from "@shared/constants";
+import { formatCents, parseDollarsToCents } from "@shared/money";
+import { addDays, pacificDate } from "@shared/time";
+import type { PubItem } from "../lib/codes";
+import { autoAllocation, claimedCents, newKey, receiptProblems, type UiFile, type UiReceipt } from "../lib/formModel";
+
+export type ConflictKind = "same_file" | "same_file_in_claim" | "same_info" | "same_info_in_claim";
+
+const CONFLICT_TEXT: Record<ConflictKind, string> = {
+  same_file: "이미 청구된 영수증 파일입니다. 이 파일을 빼야 제출할 수 있습니다.",
+  same_file_in_claim: "이 청구서의 다른 영수증 카드와 같은 파일입니다. 한 카드에서 빼 주세요.",
+  same_info: "이미 청구된 영수증과 날짜·금액·상호가 같습니다. 실제로 다른 거래라면 [다른 영수증입니다]를 눌러 이유를 적어 주세요.",
+  same_info_in_claim:
+    "이 청구서의 다른 카드와 날짜·금액·상호가 같습니다. 서로 다른 거래라면 같은 정보의 카드마다 [다른 영수증입니다]에 이유를 적어 주세요.",
+};
+
+interface Props {
+  index: number;
+  count: number;
+  receipt: UiReceipt;
+  items: PubItem[];
+  conflicts: ConflictKind[];
+  unavailableItems: Set<string>;
+  showErrors: boolean;
+  onChange: (r: UiReceipt) => void;
+  onRemove: () => void;
+  onMove: (dir: -1 | 1) => void;
+  onAddFiles: (files: File[]) => void;
+  onRemoveFile: (f: UiFile) => void;
+  onOpenFile: (f: UiFile) => void;
+}
+
+export function ReceiptCard(p: Props) {
+  const r = p.receipt;
+  const set = (patch: Partial<UiReceipt>) => p.onChange({ ...r, ...patch });
+  const camRef = useRef<HTMLInputElement>(null);
+  const albumRef = useRef<HTMLInputElement>(null);
+  const [over, setOver] = useState(false);
+  const today = pacificDate(new Date());
+  const problems = p.showErrors ? receiptProblems(r, today) : [];
+  const has = (field: string) => problems.some((x) => x.field === field || x.field.startsWith(field + "."));
+  const receiptCents = parseDollarsToCents(r.receiptAmount);
+  const claimed = claimedCents(r);
+  const isPartial = receiptCents !== null && claimed > 0 && claimed < receiptCents;
+  const old = r.receiptDate && r.receiptDate < addDays(today, -365);
+  const canAddFile = r.files.length < LIMITS.filesPerReceipt;
+  const infoConflict = p.conflicts.includes("same_info") || p.conflicts.includes("same_info_in_claim");
+
+  const pick = (list: FileList | null) => {
+    if (!list?.length) return;
+    p.onAddFiles([...list].slice(0, LIMITS.filesPerReceipt - r.files.length));
+  };
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setOver(false);
+    pick(e.dataTransfer.files);
+  };
+
+  const setAlloc = (i: number, patch: Partial<UiReceipt["allocations"][number]>) =>
+    set({ allocations: r.allocations.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
+
+  return (
+    <section className={`card receipt-card${p.conflicts.length ? " has-conflict" : ""}`} aria-label={`영수증 ${p.index + 1}`}>
+      <div className="row">
+        <h3 style={{ margin: 0 }}>영수증 {p.index + 1}</h3>
+        <span className="spacer" />
+        <button className="btn ghost" aria-label="위로" disabled={p.index === 0} onClick={() => p.onMove(-1)}>▲</button>
+        <button className="btn ghost" aria-label="아래로" disabled={p.index === p.count - 1} onClick={() => p.onMove(1)}>▼</button>
+        <button className="btn ghost" onClick={p.onRemove} disabled={p.count === 1}>삭제</button>
+      </div>
+
+      {p.conflicts.map((k) => (
+        <p key={k} className="error conflict-text">{CONFLICT_TEXT[k]}</p>
+      ))}
+      {infoConflict && r.exceptionReason === null && (
+        <button className="btn" onClick={() => set({ exceptionReason: "" })}>다른 영수증입니다</button>
+      )}
+      {r.exceptionReason !== null && (
+        <div className="field">
+          <label>다른 영수증인 이유 (10자 이상, 재정부가 확인합니다)</label>
+          <textarea rows={2} maxLength={LIMITS.reasonMaxLen} value={r.exceptionReason} onChange={(e) => set({ exceptionReason: e.target.value })} placeholder="예: 같은 날 같은 가게에서 두 번 따로 결제했습니다" />
+          {has("exceptionReason") && <span className="err">다른 영수증인 이유를 10자 이상 적어 주세요.</span>}
+          <button className="btn ghost" onClick={() => set({ exceptionReason: null })}>예외 요청 취소</button>
+        </div>
+      )}
+
+      <div className="receipt-grid">
+        <div className="receipt-files">
+          <div className="file-thumbs">
+            {r.files.map((f) => (
+              <div key={f.key} className="file-thumb">
+                <button className="thumb-open" onClick={() => p.onOpenFile(f)} disabled={f.status !== "done"} aria-label="영수증 보기">
+                  {f.previewUrl && f.contentType.startsWith("image/") ? <img src={f.previewUrl} alt="영수증" /> : <span>{f.contentType === "application/pdf" ? "PDF" : "사진"}</span>}
+                </button>
+                {f.status === "uploading" && <span className="muted">올리는 중…</span>}
+                {f.status === "error" && <span className="error">{f.error}</span>}
+                <button className="btn ghost" onClick={() => p.onRemoveFile(f)}>빼기</button>
+              </div>
+            ))}
+          </div>
+          {canAddFile && (
+            <>
+              <input ref={camRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => (pick(e.target.files), (e.target.value = ""))} />
+              <input ref={albumRef} type="file" accept="image/*,application/pdf" multiple hidden onChange={(e) => (pick(e.target.files), (e.target.value = ""))} />
+              <div className="row only-phone">
+                <button className="btn" onClick={() => camRef.current?.click()}>사진 찍기</button>
+                <button className="btn" onClick={() => albumRef.current?.click()}>사진첩/파일에서 고르기</button>
+              </div>
+              <div
+                className={`dropzone hide-phone${over ? " over" : ""}`}
+                onDragOver={(e) => (e.preventDefault(), setOver(true))}
+                onDragLeave={() => setOver(false)}
+                onDrop={onDrop}
+              >
+                <p style={{ margin: "0 0 0.5rem" }}>영수증 사진이나 PDF를 여기에 끌어다 놓거나</p>
+                <button className="btn" onClick={() => albumRef.current?.click()}>파일 고르기</button>
+              </div>
+            </>
+          )}
+          <p className="muted" style={{ margin: 0 }}>긴 영수증은 사진을 3장까지 붙일 수 있습니다. PDF는 20쪽까지.</p>
+          {has("files") && <span className="err">{problems.find((x) => x.field === "files")?.text}</span>}
+        </div>
+
+        <div className="receipt-fields">
+          <div className="field">
+            <label>영수증 날짜</label>
+            <input type="date" max={today} value={r.receiptDate} onChange={(e) => set({ receiptDate: e.target.value })} />
+            {old && <span className="hint warn">1년 넘은 영수증입니다.</span>}
+            {has("receiptDate") && <span className="err">{problems.find((x) => x.field === "receiptDate")?.text}</span>}
+          </div>
+          <div className="field">
+            <label>상호 (가게 이름)</label>
+            <input value={r.noMerchant ? "" : r.merchant} disabled={r.noMerchant} maxLength={LIMITS.merchantMaxLen} placeholder="예: Costco" onChange={(e) => set({ merchant: e.target.value })} />
+            <label className="row" style={{ fontWeight: 400 }}>
+              <input type="checkbox" checked={r.noMerchant} onChange={(e) => set({ noMerchant: e.target.checked })} />
+              상호 없음 (상호가 없거나 읽을 수 없는 증빙, 재정부가 확인합니다)
+            </label>
+            {has("merchant") && <span className="err">{problems.find((x) => x.field === "merchant")?.text}</span>}
+          </div>
+          <div className="field">
+            <label>영수증 금액 (영수증에 찍힌 총액, $)</label>
+            <input inputMode="decimal" placeholder="0.00" value={r.receiptAmount} onChange={(e) => set({ receiptAmount: e.target.value })} />
+            {has("receiptAmount") && <span className="err">{problems.find((x) => x.field === "receiptAmount")?.text}</span>}
+          </div>
+
+          {r.allocations.map((a, i) => (
+            <div key={a.key} className={`alloc${p.unavailableItems.has(a.itemCode) ? " alloc-bad" : ""}`}>
+              <div className="field">
+                <label>{r.allocations.length > 1 ? `항목 ${i + 1}` : "항목"}</label>
+                <select value={a.itemCode} onChange={(e) => setAlloc(i, { itemCode: e.target.value })}>
+                  <option value="">항목을 고르세요</option>
+                  {p.unavailableItems.has(a.itemCode) && <option value={a.itemCode}>{a.itemCode} (지금은 청구할 수 없음)</option>}
+                  {p.items.map((it) => (
+                    <option key={it.code} value={it.code}>{it.code} {it.name}</option>
+                  ))}
+                </select>
+                {p.unavailableItems.has(a.itemCode) && <span className="err">사용이 중지된 항목입니다. 다시 골라 주세요.</span>}
+              </div>
+              <div className="field">
+                <label>사용 내역</label>
+                <input maxLength={LIMITS.descriptionMaxLen} value={a.description} placeholder="예: VIP 집회 다과" onChange={(e) => setAlloc(i, { description: e.target.value })} />
+              </div>
+              {!autoAllocation(r) && (
+                <div className="row">
+                  <div className="field" style={{ flex: 1 }}>
+                    <label>청구 금액 ($)</label>
+                    <input inputMode="decimal" placeholder="0.00" value={a.amount} onChange={(e) => setAlloc(i, { amount: e.target.value })} />
+                  </div>
+                  {r.allocations.length > 1 && (
+                    <button className="btn ghost" onClick={() => set({ allocations: r.allocations.filter((_, j) => j !== i) })}>줄 빼기</button>
+                  )}
+                </div>
+              )}
+              {has(`alloc.${i}`) && <span className="err">{problems.find((x) => x.field === `alloc.${i}`)?.text}</span>}
+            </div>
+          ))}
+          <div className="row">
+            {r.allocations.length < LIMITS.allocationsPerReceipt && (
+              <button
+                className="btn"
+                onClick={() =>
+                  set({
+                    split: true,
+                    allocations: [
+                      ...r.allocations.map((x) => (autoAllocation(r) ? { ...x, amount: r.receiptAmount } : x)),
+                      { key: newKey("a"), itemCode: "", description: "", amount: "" },
+                    ],
+                  })
+                }
+              >
+                항목 나누기
+              </button>
+            )}
+            {!r.partial ? (
+              <button className="btn" onClick={() => set({ partial: true, allocations: r.allocations.map((x) => ({ ...x, amount: x.amount || r.receiptAmount })) })}>
+                일부만 청구
+              </button>
+            ) : (
+              r.allocations.length === 1 && !r.split && (
+                <button className="btn ghost" onClick={() => set({ partial: false, partialReason: "" })}>전액 청구로 되돌리기</button>
+              )
+            )}
+          </div>
+          {has("allocations") && <span className="err">{problems.find((x) => x.field === "allocations")?.text}</span>}
+          {isPartial && (
+            <div className="field">
+              <label>영수증 금액보다 적게 청구하는 이유 (5자 이상)</label>
+              <input maxLength={LIMITS.reasonMaxLen} value={r.partialReason} placeholder="예: 개인 구매분 제외" onChange={(e) => set({ partialReason: e.target.value })} />
+              {has("partialReason") && <span className="err">{problems.find((x) => x.field === "partialReason")?.text}</span>}
+            </div>
+          )}
+          <p className="receipt-claimed">
+            이 영수증 청구 금액: <strong>{formatCents(claimed)}</strong>
+            {isPartial && <span className="badge warn" style={{ marginLeft: 6 }}>일부만 청구</span>}
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}

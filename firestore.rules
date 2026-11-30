@@ -1,9 +1,118 @@
 rules_version = '2';
-// Placeholder: deny all. Real rules are written by the rules module (design.md 10.2).
+
+// Firestore security rules (design.md 10.1, 10.2).
+//
+// 1. No client writes anywhere. Every write goes through Cloud Functions (Admin SDK bypasses rules).
+// 2. Reads follow the 10.2 table exactly. Anything not listed is denied (functions only).
+// 3. Staff identity is decided from ONE document: authAccounts/{request.auth.uid} (10.1.3).
+//    Subcollection rules never read the parent claim: each protected doc carries what it needs
+//    (rounds/{n} has its own viewerIds), so every request does at most one get().
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if false;
+
+    // ---------- session helpers (10.1.3) ----------
+
+    function acct() {
+      return get(/databases/$(database)/documents/authAccounts/$(request.auth.uid)).data;
     }
+
+    // Token-only checks: password provider, exact internal login email, signed in < 30 days ago.
+    function staffToken() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && request.auth.token.get('email', '') == request.auth.uid + '@accounts.invalid'
+        && request.time.toMillis() < (request.auth.token.auth_time + 30 * 86400) * 1000;
+    }
+
+    // Active login link (authAccounts.status == "active"; enrolling/retired/abandoned have no rights).
+    // Admins must hold a TOTP second-factor token (Q7).
+    function staff() {
+      return staffToken()
+        && acct().status == 'active'
+        && (acct().accountType != 'admin'
+            || request.auth.token.firebase.get('sign_in_second_factor', '') == 'totp');
+    }
+
+    function isType(t) { return staff() && acct().accountType == t; }
+    function isAdmin() { return isType('admin'); }
+    function isFinance() { return isType('finance'); }
+    function finOrAdmin() { return staff() && acct().accountType in ['finance', 'admin']; }
+    function isChairOf(committeeCode) {
+      return isType('chair') && acct().scopeCode == committeeCode;
+    }
+    function myId() { return acct().accountId; }
+
+    // ---------- codes (chair: own committee only; provable with where committeeCode == / code ==) ----------
+
+    match /committees/{code} {
+      allow read: if finOrAdmin() || isChairOf(resource.data.code);
+    }
+    match /departments/{code} {
+      allow read: if finOrAdmin() || isChairOf(resource.data.committeeCode);
+    }
+    match /itemCodes/{code} {
+      allow read: if finOrAdmin() || isChairOf(resource.data.committeeCode);
+    }
+
+    // ---------- claims ----------
+    // List queries are provable only as: currentAssigneeIds array-contains me, viewerIds array-contains me,
+    // or any query by finance/admin (e.g. status in [...]).
+    match /claims/{claimId} {
+      allow read: if finOrAdmin()
+        || (staff() && (myId() in resource.data.viewerIds
+                        || myId() in resource.data.currentAssigneeIds));
+
+      // Receipt files: others open them only through getReceiptUrl (10.1.6).
+      match /files/{fileId} {
+        allow read: if finOrAdmin();
+      }
+      // Events: dept/chair use listClaimEvents (per-round filtering cannot be proven by rules).
+      match /events/{eventId} {
+        allow read: if finOrAdmin();
+      }
+      match /private/{docId} {
+        allow read: if docId == 'contact' && finOrAdmin();
+      }
+      // Duplicate candidates contain other claims' IDs: never dept/chair (6.8).
+      match /finance/{docId} {
+        allow read: if docId == 'duplicateReview' && finOrAdmin();
+      }
+      // Each round carries its own viewerIds, so a former department's approver sees only rounds they took part in.
+      match /rounds/{round} {
+        allow read: if finOrAdmin() || (staff() && myId() in resource.data.viewerIds);
+
+        match /private/{docId} {
+          allow read: if docId == 'contact' && finOrAdmin();
+        }
+      }
+    }
+
+    // ---------- accounts ----------
+    // Self = the position account currently linked to this login (authAccounts.accountId). Subcollections
+    // (notifyEmails, holders) are functions only.
+    match /users/{accountId} {
+      allow read: if (staff() && myId() == accountId) || isAdmin();
+    }
+
+    // ---------- finance ----------
+    match /payments/{paymentId} {
+      allow read: if finOrAdmin();
+    }
+    match /checkNumbers/{number} {
+      allow read: if finOrAdmin();
+    }
+    match /roles/{role} {
+      allow read: if finOrAdmin();
+    }
+    match /auditLogs/{logId} {
+      allow read: if finOrAdmin();
+    }
+    match /merchantAliases/{aliasId} {
+      allow read: if isFinance();
+    }
+
+    // Everything else (drafts, slots, mailEvents, mailJobs, registrationRequests, verifiedDevices, counters,
+    // jobRuns, authAccounts, credentialOps, receipt* indexes, submitDecisions, settings, ...): functions only.
+    // No `allow write` exists anywhere in this file.
   }
 }

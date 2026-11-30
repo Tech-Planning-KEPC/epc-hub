@@ -1,0 +1,230 @@
+// Step 3 of the pipeline: lease one mailJob, recheck, render, send, record (design.md 7.2 step 3-4).
+import type { Claim, MailEvent, Payment } from "../shared/types";
+import type { ClaimLinkPurpose } from "../lib/links";
+import { randomId } from "../lib/links";
+import { db, FieldValue, Timestamp } from "../lib/firebase";
+import { enqueueMail } from "../lib/mailEvents";
+import { getAppSettings, mailMode, sandboxInbox } from "../lib/settings";
+import { pacificDate } from "../shared/time";
+import { getMailSettings, isValidSenderConfig, MAIL_SETTINGS_REF, type SenderConfig } from "./config";
+import { render, type Rendered } from "./layout";
+import { mintClaimantLinks, mintOneTimeLink, type ClaimantLinks } from "./mintLinks";
+import { cancelReason, type JobDoc, type SendContext } from "./recheck";
+import { classifySendError, nextAttemptAfter } from "./retry";
+import { hasTemplate, template, type TemplateCtx } from "./templates";
+import { getTransportFactory } from "./transport";
+
+export const LEASE_MS = 5 * 60_000;
+export const DAILY_WARNING_THRESHOLD = 1000;
+
+const CLAIMANT_PURPOSES: Record<string, ClaimLinkPurpose[]> = {
+  claim_received: ["view"],
+  claim_cancelled: ["view"],
+  claim_rejected: ["view", "edit", "cancel"],
+  claim_reject_reminder_30: ["view", "edit", "cancel"],
+  claim_autocancel_warning_83: ["view", "edit", "cancel"],
+  claim_restored: ["view", "edit", "cancel"],
+};
+
+const jobRef = (id: string) => db.doc(`mailJobs/${id}`);
+
+export type ProcessOutcome = "sent" | "retry" | "failed" | "cancelled" | "not_leased" | "lease_lost";
+
+/** Take the lease if the job is due (or `force`). Returns the lease id or null. */
+async function lease(jobId: string, force: boolean): Promise<{ leaseId: string; job: JobDoc } | null> {
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(jobRef(jobId));
+    const job = snap.data() as (JobDoc & { nextAttemptAt?: Timestamp | null }) | undefined;
+    if (!job) return null;
+    if (!["queued", "retry", "unknown"].includes(job.status)) return null;
+    const due = !job.nextAttemptAt || job.nextAttemptAt.toMillis() <= Date.now();
+    if (!due && !force) return null;
+    const leaseId = randomId(12);
+    tx.update(jobRef(jobId), {
+      status: "sending",
+      leaseId,
+      leaseExpiresAt: Timestamp.fromMillis(Date.now() + LEASE_MS),
+      attempts: FieldValue.increment(1),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return { leaseId, job: { ...job, attempts: (job.attempts ?? 0) + 1 } };
+  });
+}
+
+type Result =
+  | { status: "sent"; messageId: string | null }
+  | { status: "cancelled"; reason: string }
+  | { status: "failed"; code: string }
+  | { status: "retry"; code: string; at: Date };
+
+/** Write the result only if our lease is still in place (another worker may have reclaimed an expired lease). */
+async function finish(jobId: string, leaseId: string, job: JobDoc, r: Result): Promise<boolean> {
+  return db.runTransaction(async (tx) => {
+    const cur = (await tx.get(jobRef(jobId))).data() as JobDoc | undefined;
+    if (!cur || cur.status !== "sending" || cur.leaseId !== leaseId) return false;
+
+    const today = pacificDate(new Date());
+    const counterRef = db.doc(`counters/mail-sent-${today}`);
+    const warnKey = `mail_daily_volume:${today}`;
+    const warnRef = db.doc(`mailEvents/${warnKey.replace(/[\/]/g, "_")}`);
+    const isTest = job.type === "mail_sender_test";
+    const [counter, warn, mailSnap, eventSnap] = await Promise.all([
+      r.status === "sent" ? tx.get(counterRef) : Promise.resolve(null),
+      r.status === "sent" ? tx.get(warnRef) : Promise.resolve(null),
+      isTest ? tx.get(MAIL_SETTINGS_REF()) : Promise.resolve(null),
+      isTest ? tx.get(db.doc(`mailEvents/${job.eventId}`)) : Promise.resolve(null),
+    ]);
+
+    const base = { leaseId: null, leaseExpiresAt: null, updatedAt: FieldValue.serverTimestamp() };
+    if (r.status === "sent") {
+      tx.update(jobRef(jobId), { ...base, status: "sent", sentAt: FieldValue.serverTimestamp(), nextAttemptAt: null, lastError: null });
+      const prev = Number(counter?.get("count") ?? 0);
+      tx.set(counterRef, { date: today, count: prev + 1, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      if (prev + 1 > DAILY_WARNING_THRESHOLD && !warn?.exists) {
+        enqueueMail(tx, { type: "mail_daily_volume_warning", to: [{ kind: "admins" }], data: { count: DAILY_WARNING_THRESHOLD }, dedupeKey: warnKey });
+      }
+    } else if (r.status === "cancelled") {
+      tx.update(jobRef(jobId), { ...base, status: "cancelled", nextAttemptAt: null, lastError: r.reason });
+    } else if (r.status === "failed") {
+      tx.update(jobRef(jobId), { ...base, status: "failed", nextAttemptAt: null, lastError: r.code });
+    } else {
+      tx.update(jobRef(jobId), { ...base, status: "retry", nextAttemptAt: Timestamp.fromDate(r.at), lastError: r.code });
+    }
+
+    // Test mail of a pending sender change: record its outcome on the pending change (same change id only).
+    if (isTest && mailSnap && (r.status === "sent" || r.status === "failed")) {
+      const changeId = (eventSnap?.get("data.link.payload") ?? {}).changeId;
+      if (mailSnap.get("pending.changeId") === changeId) {
+        tx.update(MAIL_SETTINGS_REF(), { "pending.testStatus": r.status });
+      }
+    }
+    return true;
+  });
+}
+
+async function loadContext(job: JobDoc): Promise<SendContext | null> {
+  const ev = (await db.doc(`mailEvents/${job.eventId}`).get()).data() as MailEvent | undefined;
+  if (!ev) return null;
+  const [claimSnap, paySnap, mail] = await Promise.all([
+    job.claimId ? db.doc(`claims/${job.claimId}`).get() : Promise.resolve(null),
+    job.paymentId ? db.doc(`payments/${job.paymentId}`).get() : Promise.resolve(null),
+    getMailSettings(),
+  ]);
+  return {
+    event: ev,
+    claim: (claimSnap?.data() as Claim | undefined) ?? null,
+    payment: (paySnap?.data() as Payment | undefined) ?? null,
+    mail,
+  };
+}
+
+async function claimsById(ids: string[]): Promise<Map<string, Claim>> {
+  const out = new Map<string, Claim>();
+  const uniq = [...new Set(ids.filter((x) => typeof x === "string" && x))];
+  if (uniq.length === 0) return out;
+  const snaps = await db.getAll(...uniq.map((id) => db.doc(`claims/${id}`)));
+  snaps.forEach((s) => s.exists && out.set(s.id, s.data() as Claim));
+  return out;
+}
+
+/** Render the mail for this job. Claimant links are minted here, only for `to` mails (10.3). */
+export async function renderJob(job: JobDoc, ctx: SendContext): Promise<Rendered | null> {
+  if (!hasTemplate(job.type)) return null;
+  const app = await getAppSettings();
+  const base = app.appBaseUrl.replace(/\/+$/, "");
+  const data = (ctx.event.data ?? {}) as Record<string, any>;
+  const cc = job.role === "cc";
+  const tctx: TemplateCtx = { data, cc, base, claimId: job.claimId, links: {}, items: [], depositLink: null, oneTimeLink: null };
+
+  if (!cc) {
+    if (ctx.claim && job.claimId && CLAIMANT_PURPOSES[job.type]) {
+      tctx.links = mintClaimantLinks(base, job.claimId, ctx.claim, CLAIMANT_PURPOSES[job.type]);
+    }
+    if ((job.type === "check_sent" || job.type === "deposit_reminder") && ctx.payment && job.paymentId) {
+      const ids = ctx.payment.claimIds ?? [];
+      const claims = await claimsById(ids);
+      tctx.items = ids
+        .filter((id) => claims.has(id))
+        .map((id) => ({ claimNo: claims.get(id)!.claimNo, links: mintClaimantLinks(base, id, claims.get(id)!, ["view"]) }));
+      const depId = job.claimId && claims.has(job.claimId) ? job.claimId : ids.find((id) => claims.has(id));
+      if (depId) tctx.depositLink = mintClaimantLinks(base, depId, claims.get(depId)!, ["deposit"], job.paymentId).deposit ?? null;
+    }
+    if (job.type === "deposit_links_resend" && Array.isArray(data.items)) {
+      const items = data.items as { claimId: string; claimNo?: string; purposes?: ClaimLinkPurpose[] }[];
+      const claims = await claimsById(items.map((i) => i.claimId));
+      tctx.items = items
+        .filter((i) => claims.has(i.claimId))
+        .map((i) => {
+          const cl = claims.get(i.claimId)!;
+          const allowed = (i.purposes ?? ["view"]).filter((p) => ["view", "edit", "cancel", "deposit"].includes(p));
+          const links: ClaimantLinks = mintClaimantLinks(base, i.claimId, cl, allowed, cl.paymentId);
+          return { claimNo: cl.claimNo ?? String(i.claimNo ?? ""), links };
+        });
+    }
+    tctx.oneTimeLink = mintOneTimeLink(base, data.link);
+  }
+  const out = template(job.type)(tctx);
+  return render(out.subject, out.blocks, { cc, churchName: app.churchName });
+}
+
+function senderFor(job: JobDoc, ctx: SendContext): SenderConfig | null {
+  // The test mail of a pending change is sent with the PENDING config only (7.2 시험 메일).
+  const cfg = job.type === "mail_sender_test" ? (ctx.mail.pending?.config ?? null) : ctx.mail.active;
+  return isValidSenderConfig(cfg) ? cfg : null;
+}
+
+/**
+ * Process one job: lease → recheck → send → record. Safe to call concurrently (trigger, worker, admin retry):
+ * only the lease holder sends, and only a matching lease id may write the result.
+ */
+export async function processJob(jobId: string, opts: { force?: boolean } = {}): Promise<ProcessOutcome> {
+  const l = await lease(jobId, !!opts.force);
+  if (!l) return "not_leased";
+  const { leaseId, job } = l;
+  const done = async (r: Result): Promise<ProcessOutcome> => ((await finish(jobId, leaseId, job, r)) ? r.status : "lease_lost");
+  const failOrRetry = (code: string, permanent = false): Promise<ProcessOutcome> => {
+    const at = permanent ? null : nextAttemptAfter(job.attempts, new Date());
+    return done(at ? { status: "retry", code, at } : { status: "failed", code: permanent ? code : `${code}_retries_exhausted` });
+  };
+
+  let ctx: SendContext | null;
+  try {
+    ctx = await loadContext(job);
+  } catch {
+    return failOrRetry("context_unavailable");
+  }
+  if (!ctx) return done({ status: "cancelled", reason: "event_missing" });
+
+  const reason = await cancelReason(job, ctx);
+  if (reason) return done({ status: "cancelled", reason });
+
+  const sender = senderFor(job, ctx);
+  if (!sender) return failOrRetry("sender_not_configured");
+
+  let mail: Rendered | null;
+  try {
+    mail = await renderJob(job, ctx);
+  } catch {
+    return failOrRetry("render_error");
+  }
+  if (!mail) return done({ status: "failed", code: "unknown_template" });
+
+  // Sandbox: everything goes to the fixed sandbox inbox, original recipient shown in the subject (7.2 환경 보호).
+  const sandbox = mailMode() !== "live";
+  const to = sandbox ? sandboxInbox() : job.address;
+  const subject = sandbox ? `[시험 발송 · 원래 받는 사람: ${job.address}] ${mail.subject}` : mail.subject;
+
+  let transport;
+  try {
+    transport = await getTransportFactory()(sender);
+  } catch {
+    return failOrRetry("secret_unavailable");
+  }
+  try {
+    const res = await transport.send({ from: { name: sender.fromName, address: sender.fromAddress }, to, subject, text: mail.text, html: mail.html });
+    return done({ status: "sent", messageId: res.messageId });
+  } catch (e) {
+    const c = classifySendError(e);
+    return failOrRetry(c.code, c.kind === "permanent");
+  }
+}

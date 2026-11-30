@@ -1,0 +1,176 @@
+// 9.7 password reset (approver + verified email / recovery address), 9.8 notify emails, getLoginEmail, cleanup jobs.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../src/mail/contract", () => ({ reexpandNoRecipientEvents: vi.fn(async () => undefined) }));
+
+import { auth, db, Timestamp } from "../../src/lib/firebase";
+import { adminSendPasswordResetLinkDef, decidePasswordResetDef, requestPasswordResetDef, verifyRecoveryCodeDef } from "../../src/accounts/passwordReset";
+import { completePasswordResetDef, changePasswordDef } from "../../src/accounts/credentialFns";
+import { addNotifyEmailDef, removeNotifyEmailDef, verifyNotifyEmailDef, listMyNotifyEmailsDef, adminRemoveNotifyEmailDef, updateMyProfileDef } from "../../src/accounts/profile";
+import { listRegistrationRequestsDef } from "../../src/accounts/registration";
+import { getLoginEmailDef, LOGIN_EMAIL_MIN_MS } from "../../src/accounts/login";
+import { runCleanupAnonymousUsers, runCleanupAuthAccounts } from "../../src/accounts/cleanup";
+import { authOps } from "../../src/accounts/authOps";
+import { reexpandNoRecipientEvents } from "../../src/mail/contract";
+import { resetEmulators, seedActiveAccount, addVerifiedNotifyEmail } from "../helpers";
+import { authAccount, expectReason, lastMail, mailsOfType, noAuthReq, rid, seedOrg, signLink, staffReq, user } from "./util";
+
+let adminUid: string;
+let chairUid: string;
+
+describe("password reset, notify emails, login email, cleanup", () => {
+  beforeEach(async () => {
+    await resetEmulators();
+    adminUid = await seedActiveAccount("admin", "admin", null);
+    await db.doc("settings/admins").set({ active: ["admin"] });
+    await seedOrg({ code: "10", chairId: "ev-chair" }, [{ code: "10.1", leaderId: "lead-a" }]);
+    chairUid = await seedActiveAccount("ev-chair", "chair", "10");
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("reset: same answer for unknown ids; chair approves to a verified email; deleting that email kills the link", async () => {
+    const oldUid = await seedActiveAccount("lead-a", "dept", "10.1");
+    await addVerifiedNotifyEmail("lead-a", "kim@example.com");
+    expect(await requestPasswordResetDef.handler(noAuthReq({ accountId: "no-such-id" }))).toEqual({ received: true });
+    expect(await requestPasswordResetDef.handler(noAuthReq({ accountId: "LEAD-A" }))).toEqual({ received: true });
+    expect((await lastMail("password_reset_request")).to).toEqual([{ kind: "account", accountId: "ev-chair", holderRound: 1 }]);
+    const list = await listRegistrationRequestsDef.handler(staffReq({}, chairUid));
+    const req = list.requests[0];
+    expect(req.kind).toBe("password_reset");
+    const emailId = req.accountEmails[0].emailId;
+    await decidePasswordResetDef.handler(staffReq({ requestId: req.requestId, decision: "approve", method: "교회 연락처로 전화", emailId }, chairUid));
+    const mail = await lastMail("password_reset_link");
+    expect(mail.to).toEqual([{ kind: "address", email: "kim@example.com" }]);
+    const token = signLink(mail.data.link);
+
+    // Removing the address the link went to invalidates the link (9.8).
+    const leadUid = (await user("lead-a")).authUid;
+    await removeNotifyEmailDef.handler(staffReq({ emailId }, leadUid));
+    await expectReason(completePasswordResetDef.handler(noAuthReq({ requestId: rid(), token, newPassword: "fresh new phrase" })), "link_invalid");
+    expect((await user("lead-a")).authUid).toBe(oldUid);
+  });
+
+  it("reset completes as a new login; the link is single use", async () => {
+    const oldUid = await seedActiveAccount("lead-a", "dept", "10.1");
+    await addVerifiedNotifyEmail("lead-a", "kim@example.com");
+    const emails = await db.collection("users/lead-a/notifyEmails").get();
+    await adminSendPasswordResetLinkDef.handler(staffReq({ accountId: "lead-a", method: "대면", emailId: emails.docs[0].id }, adminUid, { totp: true }));
+    const token = signLink((await lastMail("password_reset_link")).data.link);
+    const r = await completePasswordResetDef.handler(noAuthReq({ requestId: rid(), token, newPassword: "fresh new phrase" }));
+    expect(r.stage).toBe("done");
+    expect((await user("lead-a")).authUid).not.toBe(oldUid);
+    expect((await authAccount(oldUid)).status).toBe("retired");
+    await expectReason(completePasswordResetDef.handler(noAuthReq({ requestId: rid(), token, newPassword: "fresh new phrase 2" })), "link_invalid");
+  });
+
+  it("no verified email: admin enters a recovery address, code first, then the link", async () => {
+    await seedActiveAccount("lead-a", "dept", "10.1");
+    await expectReason(
+      adminSendPasswordResetLinkDef.handler(staffReq({ accountId: "lead-a", method: "대면", recoveryEmail: "kim@example.com" }, chairUid)),
+      "wrong_account_type",
+    );
+    await adminSendPasswordResetLinkDef.handler(staffReq({ accountId: "lead-a", method: "대면", recoveryEmail: "kim@example.com" }, adminUid, { totp: true }));
+    expect(await mailsOfType("password_reset_link")).toHaveLength(0);
+    const code = (await lastMail("notify_email_code")).data.code;
+    await expectReason(verifyRecoveryCodeDef.handler(noAuthReq({ accountId: "lead-a", code: "000000" === code ? "111111" : "000000" })), "code_invalid");
+    await verifyRecoveryCodeDef.handler(noAuthReq({ accountId: "lead-a", code }));
+    const token = signLink((await lastMail("password_reset_link")).data.link);
+    // The recovery address is not stored as a notify email.
+    expect((await db.collection("users/lead-a/notifyEmails").get()).size).toBe(0);
+    expect((await completePasswordResetDef.handler(noAuthReq({ requestId: rid(), token, newPassword: "fresh new phrase" }))).stage).toBe("done");
+  });
+
+  it("notify emails: code verify, 5 limit, re-expansion, admin removal with reason; profile change is recorded", async () => {
+    const uid = await seedActiveAccount("lead-a", "dept", "10.1");
+    const added = await addNotifyEmailDef.handler(staffReq({ email: " Kim@Example.com " }, uid));
+    const code = (await lastMail("notify_email_code")).data.code;
+    await expectReason(verifyNotifyEmailDef.handler(staffReq({ emailId: added.emailId, code: code === "123456" ? "654321" : "123456" }, uid)), "code_invalid");
+    await verifyNotifyEmailDef.handler(staffReq({ emailId: added.emailId, code }, uid));
+    expect(reexpandNoRecipientEvents).toHaveBeenCalledWith("lead-a");
+    const list = await listMyNotifyEmailsDef.handler(staffReq({}, uid));
+    expect(list.emails).toMatchObject([{ email: "kim@example.com", status: "verified" }]);
+    await expectReason(addNotifyEmailDef.handler(staffReq({ email: "kim@example.com" }, uid)), "email_exists");
+    for (let i = 2; i <= 5; i++) await addNotifyEmailDef.handler(staffReq({ email: `k${i}@example.com` }, uid));
+    await expectReason(addNotifyEmailDef.handler(staffReq({ email: "k6@example.com" }, uid)), "email_limit");
+    // Needs a recent re-auth.
+    await expectReason(addNotifyEmailDef.handler(staffReq({ email: "z@example.com" }, uid, { authTimeSec: Math.floor(Date.now() / 1000) - 900 })), "reauth_required");
+
+    await expectReason(adminRemoveNotifyEmailDef.handler(staffReq({ accountId: "lead-a", emailId: added.emailId, reason: "반송" }, adminUid, { totp: true })), "reason_required");
+    await adminRemoveNotifyEmailDef.handler(staffReq({ accountId: "lead-a", emailId: added.emailId, reason: "메일 반송됨" }, adminUid, { totp: true }));
+    expect((await lastMail("notify_email_removed")).data).toMatchObject({ by: "admin" });
+
+    await updateMyProfileDef.handler(staffReq({ holderName: "김새이름", holderPhone: "4085550001" }, uid));
+    expect((await user("lead-a")).holderName).toBe("김새이름");
+    const h = (await db.doc("users/lead-a/holders/1").get()).data()!;
+    expect(h.nameHistory[0]).toMatchObject({ to: "김새이름" });
+  });
+
+  it("getLoginEmail: stable fake for unknown/unlinked ids, real address for active ones, minimum response time", async () => {
+    const uid = await seedActiveAccount("lead-a", "dept", "10.1");
+    const t0 = Date.now();
+    const a = await getLoginEmailDef.handler(noAuthReq({ accountId: "ghost-account" }));
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(LOGIN_EMAIL_MIN_MS - 5);
+    const b = await getLoginEmailDef.handler(noAuthReq({ accountId: "ghost-account" }));
+    expect(a.email).toBe(b.email);
+    expect(a.email).toMatch(/^[0-9a-f]{28}@accounts\.invalid$/);
+    expect((await getLoginEmailDef.handler(noAuthReq({ accountId: "Lead-A" }))).email).toBe(`${uid}@accounts.invalid`);
+    await db.doc("users/lead-a").update({ status: "resetting", authUid: null });
+    expect((await getLoginEmailDef.handler(noAuthReq({ accountId: "lead-a" }))).email).toMatch(/^[0-9a-f]{28}@accounts\.invalid$/);
+  });
+
+  it("cleanupAuthAccounts: expired op -> reclaiming -> delete stray Auth users; retired logins disabled; email mismatch quarantined", async () => {
+    const uid = await seedActiveAccount("lead-a", "dept", "10.1", { createAuthUser: true });
+    // A change-password op whose switch never happened (response lost), then expired.
+    const spy = vi.spyOn(authOps, "createLoginUser");
+    spy.mockImplementationOnce(async (u, p, v) => {
+      await auth.createUser({ uid: u, email: `${u}@accounts.invalid`, password: p, emailVerified: v });
+      throw Object.assign(new Error("lost response"), { code: "auth/internal-error" });
+    });
+    await expect(changePasswordDef.handler(staffReq({ requestId: rid(), newPassword: "a much better pass" }, uid))).rejects.toThrow();
+    const op = (await db.collection("credentialOps").get()).docs[0];
+    const strayUid = op.get("attempts")[0].uid;
+    expect(await authOps.exists(strayUid)).toBe(true);
+    await op.ref.update({ expiresAt: Timestamp.fromMillis(Date.now() - 1000) });
+
+    const r = await runCleanupAuthAccounts();
+    expect(r.opsExpired).toBe(1);
+    expect(r.usersDeleted).toBe(1);
+    expect(await authOps.exists(strayUid)).toBe(false);
+    expect((await user("lead-a")).credentialControl.opId).toBeNull();
+    expect((await user("lead-a")).authUid).toBe(uid); // the current login is untouched
+
+    // Auth email changed through the SDK -> daily check quarantines the account.
+    await auth.updateUser(uid, { email: "me@gmail.com" });
+    const r2 = await runCleanupAuthAccounts();
+    expect(r2.emailMismatches).toEqual(["lead-a"]);
+    expect((await user("lead-a")).status).toBe("resetting");
+    expect((await authAccount(uid)).status).toBe("retired");
+    expect((await auth.getUser(uid)).disabled).toBe(true);
+  });
+
+  it("monthly reconciliation leaves anonymous and active users, flags unknown ones", async () => {
+    const uid = await seedActiveAccount("lead-a", "dept", "10.1", { createAuthUser: true });
+    await auth.createUser({ uid: "stranger", email: "stranger@example.com", password: "whatever123" });
+    await auth.createUser({ uid: "anon-1" });
+    const r = await runCleanupAuthAccounts({ full: true });
+    expect(r.investigate).toEqual(["stranger"]);
+    expect(await authOps.exists("stranger")).toBe(true);
+    expect(await authOps.exists("anon-1")).toBe(true);
+    expect(await authOps.exists(uid)).toBe(true);
+  });
+
+  it("cleanupAnonymousUsers keeps recent or draft-holding anonymous users", async () => {
+    await auth.createUser({ uid: "anon-old" });
+    await auth.createUser({ uid: "anon-draft" });
+    await auth.createUser({ uid: "anon-new" });
+    await db.doc("drafts/d1").set({ anonUid: "anon-draft", expiresAt: Timestamp.fromMillis(Date.now() + 40 * 86400_000) });
+    // Pretend we run 31 days later; anon-new is "recent" only relative to now, so give it a fresh draft-less window.
+    const future = Date.now() + 31 * 86400_000;
+    const r = await runCleanupAnonymousUsers({ nowMs: future });
+    expect(r.deleted).toBe(2); // anon-old, anon-new (both idle 31 days, no draft)
+    expect(await authOps.exists("anon-draft")).toBe(true);
+    expect(await authOps.exists("anon-old")).toBe(false);
+    const r0 = await runCleanupAnonymousUsers();
+    expect(r0.deleted).toBe(0);
+  });
+});

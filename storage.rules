@@ -1,7 +1,51 @@
 rules_version = '2';
-// Placeholder: deny all. Real rules are written by the rules module (design.md 10.3).
+
+// Cloud Storage security rules (design.md 10.3).
+//
+// ONLY client access: an anonymous claimant creating one object in an upload slot the server issued.
+//   Path:  uploads/{anonUid}/{draftId}/{slotId}
+//   Slot doc (written by the claimant module's functions, read here via cross-service rules):
+//     drafts/{draftId}/slots/{slotId} = {
+//       uid:          string     // anonymous UID the slot was issued to (must equal {anonUid} and request.auth.uid)
+//       draftId:      string     // must equal {draftId}
+//       maxBytes:     number     // max object size in bytes (inclusive), e.g. 10 MiB
+//       allowedTypes: string[]   // allowed contentType values, e.g. ["image/jpeg", "application/pdf"]
+//       expiresAt:    Timestamp  // slot expiry (issue time + 2h); upload must start before it
+//       status:       "open" | … // only "open" accepts an upload; the server may set "used"/"expired"
+//     }
+//   Rules: create only (no overwrite/update, no read, no delete); sign_in_provider == "anonymous";
+//   0 < size <= maxBytes; contentType in allowedTypes; request.time < expiresAt.
+//   The 30-files / 60 MB per-draft budget is enforced by the server when issuing slots.
+//
+// Archived receipts (claims/**), thumbnails and everything else: no client access. Staff and claimants
+// open files only through short-lived signed URLs issued by functions (10.1.6).
 service firebase.storage {
   match /b/{bucket}/o {
+
+    function slotDoc(draftId, slotId) {
+      return firestore.get(/databases/(default)/documents/drafts/$(draftId)/slots/$(slotId));
+    }
+
+    function slotUploadOk(slot, anonUid, draftId) {
+      return slot != null
+        && slot.data.uid == anonUid
+        && slot.data.draftId == draftId
+        && slot.data.status == 'open'
+        && request.time < slot.data.expiresAt
+        && request.resource.size > 0
+        && request.resource.size <= slot.data.maxBytes
+        && request.resource.contentType in slot.data.allowedTypes;
+    }
+
+    match /uploads/{anonUid}/{draftId}/{slotId} {
+      // `resource == null` makes "no overwrite" explicit (do not rely on create-vs-update classification).
+      allow create: if resource == null
+        && request.auth != null
+        && request.auth.uid == anonUid
+        && request.auth.token.firebase.sign_in_provider == 'anonymous'
+        && slotUploadOk(slotDoc(draftId, slotId), anonUid, draftId);
+    }
+
     match /{allPaths=**} {
       allow read, write: if false;
     }

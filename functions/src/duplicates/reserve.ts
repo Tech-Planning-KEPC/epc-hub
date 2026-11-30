@@ -3,6 +3,12 @@
 // reservation documents (receiptFileHashes, receiptMetaKeys + members). Pattern: prepare* = reads, commit() = writes.
 import type { Transaction } from "firebase-admin/firestore";
 import type { Claim } from "../shared/types";
+import { db, Timestamp } from "../lib/firebase";
+import { MERCHANT_KEY_LIMIT, memberIdOf, merchantCountKey, metaKeyOf, refs } from "./keys";
+import type { FileHashDoc, LedgerDoc, LedgerMember, MemberDoc, SummaryDoc } from "./model";
+import { findInClaimConflicts, hasException } from "./inClaim";
+
+export { checkFinanceApprovable } from "./approvable";
 
 export interface ReceiptForReservation {
   receiptId: string;
@@ -35,6 +41,13 @@ export interface ReservationPrep {
   commit(tx: Transaction): void;
 }
 
+const EMPTY_SUMMARY: SummaryDoc = { activeCount: 0, merchantCounts: {}, version: 0, overflow: false };
+const NO_MERCHANT_WARNING = "상호 없음: 날짜·금액만 일치하는 약한 근거";
+
+interface NewMember extends LedgerMember {
+  receipt: ReceiptForReservation;
+}
+
 /**
  * mode "submit": new claim. "resubmit": diff against this claim's current reservations (own members excluded
  * from conflict counting). "restore": re-register everything after cancel; any conflict => restore impossible.
@@ -43,17 +56,198 @@ export async function prepareReservations(
   tx: Transaction,
   args: { claimId: string; round: number; receipts: ReceiptForReservation[]; mode: "submit" | "resubmit" | "restore" },
 ): Promise<ReservationPrep> {
-  void tx;
-  void args;
-  throw new Error("prepareReservations: not implemented yet (duplicates module)");
+  const { claimId, round, receipts, mode } = args;
+
+  // ---- reads (all before any write) ----
+  const ledgerSnap = await tx.get(refs.ledger(claimId));
+  const ledger = ledgerSnap.data() as LedgerDoc | undefined;
+  // Own records still held (resubmit). They never count as conflicts and are replaced by the new set.
+  const own = ledger && ledger.status === "active" ? ledger : null;
+  const ownMembers = own?.members ?? [];
+  const ownFiles = own?.files ?? [];
+
+  const newMembers: NewMember[] = receipts.map((r) => ({
+    metaKey: metaKeyOf(r.receiptDate, r.receiptAmountCents),
+    receiptId: r.receiptId,
+    merchantKey: merchantCountKey(r.merchantKey),
+    receipt: r,
+  }));
+
+  const shas = unique([...receipts.flatMap((r) => r.files.map((f) => f.originalSha256)), ...ownFiles.map((f) => f.sha)]);
+  const metaKeys = unique([...newMembers.map((m) => m.metaKey), ...ownMembers.map((m) => m.metaKey)]);
+  const [hashSnaps, summarySnaps] = await Promise.all([
+    Promise.all(shas.map((s) => tx.get(refs.fileHash(s)))),
+    Promise.all(metaKeys.map((k) => tx.get(refs.summary(k)))),
+  ]);
+  const hashDocs = new Map(shas.map((s, i) => [s, hashSnaps[i].data() as FileHashDoc | undefined]));
+  const summaries = new Map(metaKeys.map((k, i) => [k, (summarySnaps[i].data() as SummaryDoc | undefined) ?? null]));
+
+  const ownInKey = (key: string, countKey?: string) =>
+    ownMembers.filter((m) => m.metaKey === key && (countKey === undefined || m.merchantKey === countKey)).length;
+
+  // Overflow summaries: query members for merchant receipts (index: status + merchantKey), own claim excluded.
+  const overflowHits = new Map<string, boolean>();
+  for (const m of newMembers) {
+    const s = summaries.get(m.metaKey);
+    if (!s?.overflow || m.merchantKey === "none" || hasException(m.receipt)) continue;
+    const cacheKey = `${m.metaKey}|${m.merchantKey}`;
+    if (overflowHits.has(cacheKey)) continue;
+    const q = refs
+      .members(m.metaKey)
+      .where("status", "==", "active")
+      .where("merchantKey", "in", [m.merchantKey, "none"])
+      .limit(ownInKey(m.metaKey) + 1);
+    const snap = await tx.get(q);
+    overflowHits.set(cacheKey, snap.docs.some((d) => (d.data() as MemberDoc).claimId !== claimId));
+  }
+
+  // ---- judgement ----
+  const conflicts: ReservationConflict[] = [...findInClaimConflicts(receipts)];
+  for (const r of receipts) {
+    if (r.files.some((f) => {
+      const h = hashDocs.get(f.originalSha256);
+      return !!h && h.status === "active" && h.claimId !== claimId;
+    })) conflicts.push({ receiptId: r.receiptId, kind: "same_file" });
+  }
+  for (const m of newMembers) {
+    if (hasException(m.receipt)) continue; // passes; registered as an exception member
+    const s = summaries.get(m.metaKey);
+    if (!s) continue;
+    let hit: boolean;
+    if (m.merchantKey === "none") {
+      hit = s.activeCount - ownInKey(m.metaKey) > 0;
+    } else if (s.overflow) {
+      hit = overflowHits.get(`${m.metaKey}|${m.merchantKey}`) ?? false;
+    } else {
+      const same = (s.merchantCounts[m.merchantKey] ?? 0) - ownInKey(m.metaKey, m.merchantKey);
+      const none = (s.merchantCounts.none ?? 0) - ownInKey(m.metaKey, "none");
+      hit = same + none > 0;
+    }
+    if (hit) conflicts.push({ receiptId: m.receiptId, kind: "same_info" });
+  }
+  const dedup = uniqueBy(conflicts, (c) => `${c.receiptId}|${c.kind}`);
+
+  const warnings: Claim["duplicateWarnings"] = [];
+  for (const r of receipts) {
+    if (hasException(r)) warnings.push({ receiptId: r.receiptId, kind: "override", reason: r.exceptionReason!.trim() });
+    if (r.merchantKey === null) warnings.push({ receiptId: r.receiptId, kind: "no_merchant", reason: NO_MERCHANT_WARNING });
+  }
+
+  const commit = (wtx: Transaction) => {
+    if (dedup.length) throw new Error("prepareReservations.commit called with conflicts");
+    const now = Timestamp.now();
+
+    // ① file hashes: new set active, own files no longer used released.
+    const newFiles = receipts.flatMap((r) => r.files.map((f) => ({ sha: f.originalSha256, receiptId: r.receiptId, fileId: f.fileId })));
+    const newShas = new Set(newFiles.map((f) => f.sha));
+    for (const f of newFiles) {
+      const doc: FileHashDoc = { claimId, receiptId: f.receiptId, fileId: f.fileId, status: "active", round, updatedAt: now };
+      wtx.set(refs.fileHash(f.sha), doc);
+    }
+    for (const f of ownFiles) {
+      if (newShas.has(f.sha)) continue;
+      const h = hashDocs.get(f.sha);
+      if (h && h.claimId === claimId && h.status === "active") wtx.set(refs.fileHash(f.sha), { status: "released", updatedAt: now }, { merge: true });
+    }
+
+    // ② members + summaries (net change per key, one write per summary).
+    const newIds = new Set(newMembers.map((m) => `${m.metaKey}/${m.receiptId}`));
+    for (const m of ownMembers) {
+      if (newIds.has(`${m.metaKey}/${m.receiptId}`)) continue;
+      wtx.set(refs.member(m.metaKey, memberIdOf(claimId, m.receiptId)), { status: "released", releasedAt: now }, { merge: true });
+    }
+    for (const m of newMembers) {
+      const r = m.receipt;
+      const doc: MemberDoc = {
+        kind: "meta",
+        claimId,
+        receiptId: r.receiptId,
+        receiptDate: r.receiptDate,
+        amountCents: r.receiptAmountCents,
+        merchantNorm: r.merchantKey ?? "NONE",
+        merchantKey: m.merchantKey,
+        status: "active",
+        exception: hasException(r),
+        round,
+        fileIds: r.files.map((f) => f.fileId),
+        registeredAt: now,
+        releasedAt: null,
+      };
+      wtx.set(refs.member(m.metaKey, memberIdOf(claimId, r.receiptId)), doc);
+    }
+    // Every touched key bumps version: membership changed, or (resubmit/restore) the member's evidence/round changed.
+    for (const key of metaKeys) {
+      writeSummary(wtx, key, summaries.get(key) ?? null, ownMembers.filter((m) => m.metaKey === key), newMembers.filter((m) => m.metaKey === key), now);
+    }
+
+    const ledgerDoc: LedgerDoc = {
+      claimId,
+      status: "active",
+      round,
+      files: newFiles,
+      members: newMembers.map(({ metaKey, receiptId, merchantKey }) => ({ metaKey, receiptId, merchantKey })),
+      updatedAt: now,
+    };
+    wtx.set(refs.ledger(claimId), ledgerDoc);
+    // Fingerprint members: resubmit is handled by the new round's scan job; restore needs reactivation.
+    if (mode === "restore") wtx.create(db.collection("scanJobs").doc(), syncJob(claimId, now));
+  };
+
+  return { ok: dedup.length === 0, conflicts: dedup, warnings, commit };
 }
 
 /** Release every reservation owned by this claim (cancel). Also marks fingerprint members released. */
 export async function prepareRelease(tx: Transaction, args: { claimId: string }): Promise<{ commit(tx: Transaction): void }> {
-  void tx;
-  void args;
-  throw new Error("prepareRelease: not implemented yet (duplicates module)");
+  const { claimId } = args;
+  const ledger = (await tx.get(refs.ledger(claimId))).data() as LedgerDoc | undefined;
+  if (!ledger || ledger.status !== "active") return { commit: () => {} };
+  const shas = unique(ledger.files.map((f) => f.sha));
+  const keys = unique(ledger.members.map((m) => m.metaKey));
+  const [hashSnaps, sumSnaps] = await Promise.all([
+    Promise.all(shas.map((s) => tx.get(refs.fileHash(s)))),
+    Promise.all(keys.map((k) => tx.get(refs.summary(k)))),
+  ]);
+  return {
+    commit(wtx: Transaction) {
+      const now = Timestamp.now();
+      shas.forEach((sha, i) => {
+        const h = hashSnaps[i].data() as FileHashDoc | undefined;
+        // Only release what this claim owns (6.8 해제할 때는 ... 해제하려는 청구의 것인지 확인).
+        if (h && h.claimId === claimId && h.status === "active") wtx.set(refs.fileHash(sha), { status: "released", updatedAt: now }, { merge: true });
+      });
+      for (const m of ledger.members) {
+        wtx.set(refs.member(m.metaKey, memberIdOf(claimId, m.receiptId)), { status: "released", releasedAt: now }, { merge: true });
+      }
+      keys.forEach((key, i) => {
+        writeSummary(wtx, key, (sumSnaps[i].data() as SummaryDoc | undefined) ?? null, ledger.members.filter((m) => m.metaKey === key), [], now);
+      });
+      wtx.set(refs.ledger(claimId), { status: "released", updatedAt: now }, { merge: true });
+      wtx.create(db.collection("scanJobs").doc(), syncJob(claimId, now));
+    },
+  };
 }
+
+/** Apply the net change of one claim's members to a summary doc (6.8 순변화 계산) and bump its version. */
+function writeSummary(tx: Transaction, key: string, current: SummaryDoc | null, removed: LedgerMember[], added: LedgerMember[], now: Timestamp) {
+  const s = current ?? EMPTY_SUMMARY;
+  const activeCount = Math.max(0, s.activeCount - removed.length + added.length);
+  let overflow = s.overflow;
+  let counts: Record<string, number> = {};
+  if (!overflow) {
+    counts = { ...s.merchantCounts };
+    for (const m of removed) counts[m.merchantKey] = (counts[m.merchantKey] ?? 0) - 1;
+    for (const m of added) counts[m.merchantKey] = (counts[m.merchantKey] ?? 0) + 1;
+    for (const k of Object.keys(counts)) if (counts[k] <= 0) delete counts[k];
+    if (Object.keys(counts).length > MERCHANT_KEY_LIMIT) {
+      overflow = true;
+      counts = {};
+    }
+  }
+  const doc: SummaryDoc = { activeCount, merchantCounts: counts, version: s.version + 1, overflow, updatedAt: now };
+  tx.set(refs.summary(key), doc);
+}
+
+const syncJob = (claimId: string, now: Timestamp) => ({ kind: "sync", claimId, attempts: 0, status: "queued", createdAt: now });
 
 /**
  * Called by submit/resubmit after commit (outside or inside the tx): schedule fingerprint/candidate computation
@@ -61,21 +255,18 @@ export async function prepareRelease(tx: Transaction, args: { claimId: string })
  * caller's job inside its transaction; this only enqueues the work (idempotent by claimId+round).
  */
 export async function enqueueDuplicateScan(claimId: string, round: number): Promise<void> {
-  void claimId;
-  void round;
-  throw new Error("enqueueDuplicateScan: not implemented yet (duplicates module)");
+  try {
+    await refs.scanJob(`${claimId}_${round}`).create({ kind: "scan", claimId, round, attempts: 0, status: "queued", createdAt: Timestamp.now() });
+  } catch (e: any) {
+    if (e?.code === 6 || /already exists/i.test(String(e?.message))) return; // ALREADY_EXISTS: idempotent
+    throw e;
+  }
 }
 
-/**
- * Used by workflow approveClaim at the finance stage (design 6 table, 6.8 재정부 승인 트랜잭션): duplicateScan
- * is done for the current round (or partial/failed acknowledged), and every exception-request receipt has a
- * matching [중복 아님 확인] whose summary `version` is unchanged. Reads only.
- */
-export async function checkFinanceApprovable(
-  tx: Transaction,
-  args: { claimId: string; claim: Claim },
-): Promise<{ ok: true } | { ok: false; reason: "scan_pending" | "scan_unacknowledged" | "duplicate_unconfirmed" | "duplicate_changed" }> {
-  void tx;
-  void args;
-  throw new Error("checkFinanceApprovable: not implemented yet (duplicates module)");
+function unique<T>(xs: T[]): T[] {
+  return [...new Set(xs)];
+}
+function uniqueBy<T>(xs: T[], key: (x: T) => string): T[] {
+  const seen = new Set<string>();
+  return xs.filter((x) => (seen.has(key(x)) ? false : (seen.add(key(x)), true)));
 }

@@ -1,0 +1,19 @@
+/* accounts module styles (reuse shared classes first). */
+.modal-back { position: fixed; inset: 0; background: rgba(20, 24, 33, 0.45); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 1rem; }
+.modal-back .card { width: 100%; max-width: 440px; max-height: 90vh; overflow: auto; }
+.secret-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.05rem; letter-spacing: 0.08em; word-break: break-all; background: #f1f3f6; padding: 0.6rem; border-radius: 8px; }
+.code-input { font-size: 1.4rem !important; letter-spacing: 0.3em; text-align: center; font-variant-numeric: tabular-nums; }
+.acct-list .list-item { cursor: pointer; }
+.acct-list .list-item .row { justify-content: space-between; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; }
+.email-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.email-row .addr { flex: 1; word-break: break-all; }
+.audit-details { font-family: ui-monospace, monospace; font-size: 0.8rem; white-space: pre-wrap; word-break: break-all; color: var(--muted); }
+@media (max-width: 639px) {
+  .acct-detail-back { display: inline-flex; }
+}
+@media (min-width: 1024px) {
+  .acct-detail-back { display: none; }
+}

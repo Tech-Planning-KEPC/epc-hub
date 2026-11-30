@@ -1,0 +1,141 @@
+// getMyClaim / getMyReceiptUrl (design.md 8.1 개인 조회 화면, 10.2 청구자 열).
+// Opening the view link changes nothing; actions happen only from explicit button presses (POST callables).
+import { z } from "zod";
+import { LIMITS } from "../shared/constants";
+import type { Claim, ClaimContact, ClaimEvent, ClaimFile, Payment } from "../shared/types";
+import { canRevise, nextSubmissionIsLast } from "../shared/claimRules";
+import { bucket, db } from "../lib/firebase";
+import { defineCallable } from "../lib/callable";
+import { invalid, notFound, precondition } from "../lib/errors";
+import { requireAnonymous } from "../lib/session";
+import { loadClaimByToken, mintClaimToken } from "./tokens";
+import { draftIdSchema, loadDraft, requireVerified } from "./drafts";
+
+const tokenSchema = z.string().min(10).max(4096);
+
+async function filesOf(claimId: string, c: Claim) {
+  const ids = [...new Set(c.entries.flatMap((e) => e.fileIds))];
+  if (!ids.length) return new Map<string, ClaimFile>();
+  const snaps = await db.getAll(...ids.map((id) => db.doc(`claims/${claimId}/files/${id}`)));
+  return new Map(snaps.filter((s) => s.exists).map((s) => [s.id, s.data() as ClaimFile]));
+}
+
+export function publicEntries(c: Claim, files: Map<string, ClaimFile>) {
+  return c.entries.map((e) => ({
+    receiptId: e.receiptId,
+    receiptDate: e.receiptDate,
+    merchant: e.merchant,
+    noMerchant: !!e.noMerchant,
+    receiptAmountCents: e.receiptAmountCents,
+    claimedCents: e.claimedCents,
+    partialReason: e.partialReason,
+    duplicateException: e.duplicateException,
+    allocations: e.allocations,
+    files: e.fileIds.map((id) => {
+      const f = files.get(id);
+      return { fileId: id, contentType: f?.contentType ?? null, pages: f?.pages ?? null, sizeBytes: f?.sizeBytes ?? null };
+    }),
+  }));
+}
+
+function actorName(a: ClaimEvent["actor"]) {
+  return typeof a === "object" && a ? a.holderName ?? null : null;
+}
+
+export const getMyClaimDef = defineCallable({ schema: z.object({ token: tokenSchema }) }, async ({ token }) => {
+  const { claimId, claim: c } = await loadClaimByToken(token, "view");
+  const [files, contactSnap, eventsSnap, paySnap] = await Promise.all([
+    filesOf(claimId, c),
+    db.doc(`claims/${claimId}/private/contact`).get(),
+    db.collection(`claims/${claimId}/events`).orderBy("at", "asc").limit(200).get(),
+    c.paymentId ? db.doc(`payments/${c.paymentId}`).get() : Promise.resolve(null),
+  ]);
+  const contact = contactSnap.data() as ClaimContact | undefined;
+  const pay = paySnap?.data() as Payment | undefined;
+  const rejected = c.status === "rejected";
+  const revisable = rejected && canRevise(c.round);
+  return {
+    claimId,
+    claimNo: c.claimNo,
+    status: c.status,
+    round: c.round,
+    committeeName: c.committeeName,
+    departmentName: c.departmentName,
+    totalCents: c.totalCents,
+    entries: publicEntries(c, files),
+    claimant: c.claimant,
+    payee: c.payee,
+    effectivePayee: c.effectivePayee,
+    effectiveAddress: contact?.effectiveAddress ?? null,
+    rejection: c.rejection ? { stage: c.rejection.stage, reason: c.rejection.reason, at: c.rejection.at.toMillis() } : null,
+    cancelled: c.cancelled
+      ? { byClaimant: c.cancelled.by === "claimant", reason: c.cancelled.reason ?? null, at: c.cancelled.at?.toMillis() ?? null }
+      : null,
+    timeline: eventsSnap.docs.map((s) => {
+      const e = s.data() as ClaimEvent;
+      return {
+        type: e.type,
+        round: e.round,
+        stage: e.stage ?? null,
+        at: e.at?.toMillis() ?? null,
+        name: actorName(e.actor),
+        reason: e.type === "rejected" || e.type === "cancelled" || e.type === "payment_void" ? e.reason ?? null : null,
+      };
+    }),
+    payment: pay
+      ? { checkNumber: pay.checkNumber, issuedDate: pay.issuedDate, status: pay.status, delivery: pay.payee?.delivery ?? null }
+      : null,
+    submittedAt: c.submittedAt.toMillis(),
+    actions: {
+      // One rule for screens, mail, link reissue, and revision start (6.6 회차 한도 안내).
+      canRevise: revisable,
+      lastChance: revisable && nextSubmissionIsLast(c.round),
+      roundsLeft: Math.max(0, LIMITS.maxRounds - c.round),
+      editToken: revisable ? mintClaimToken(claimId, c, "edit") : null,
+      cancelToken: rejected ? mintClaimToken(claimId, c, "cancel") : null,
+      depositToken: c.status === "check_sent" && c.paymentId && pay?.status === "sent" ? mintClaimToken(claimId, c, "deposit") : null,
+    },
+  };
+});
+
+/**
+ * Short-lived URL for one of the claimant's own current-round receipts. Authorised by the view token, or by a
+ * verified revision draft of the same claim (edit screen).
+ */
+export const getMyReceiptUrlDef = defineCallable(
+  { schema: z.object({ token: tokenSchema.optional(), draftId: draftIdSchema.optional(), fileId: z.string().max(60) }) },
+  async ({ token, draftId, fileId }, req) => {
+    let claimId: string;
+    let claim: Claim;
+    if (token) {
+      ({ claimId, claim } = await loadClaimByToken(token, "view"));
+    } else if (draftId) {
+      requireAnonymous(req);
+      const { draft } = await loadDraft(req, draftId, ["revision"]);
+      requireVerified(draft);
+      claimId = draft.claimId;
+      const snap = await db.doc(`claims/${claimId}`).get();
+      if (!snap.exists) notFound("claim_not_found");
+      claim = snap.data() as Claim;
+    } else {
+      return invalid("token_required");
+    }
+    if (!claim.entries.some((e) => e.fileIds.includes(fileId))) notFound("file_not_found");
+    const f = (await db.doc(`claims/${claimId}/files/${fileId}`).get()).data() as ClaimFile | undefined;
+    if (!f) notFound("file_not_found");
+    // Stored objects keep Content-Disposition: attachment (10.3); <img> rendering still works with it.
+    const file = bucket().file(f.path, { generation: f.generation as any });
+    const sign = file.getSignedUrl({
+      version: "v4",
+      action: "read",
+      expires: Date.now() + LIMITS.receiptUrlSeconds * 1000,
+    });
+    const timeout = new Promise<never>((_, rej) => setTimeout(() => rej(new Error("sign timeout")), 10_000));
+    try {
+      const [url] = await Promise.race([sign, timeout]);
+      return { url, contentType: f.contentType, expiresInSeconds: LIMITS.receiptUrlSeconds };
+    } catch {
+      return precondition("receipt_url_unavailable");
+    }
+  },
+);
