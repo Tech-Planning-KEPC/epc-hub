@@ -1637,11 +1637,11 @@ Firebase 설정은 아직 하지 않았고, 설정할 사람이 Firebase에 익�
 | **A6** | **Firestore**: 위치 **`us-west1`** (나중에 바꿀 수 없음), 프로덕션 모드 | Firebase 콘솔 → Firestore Database | M1 |
 | **A7** | **Storage**: 위치 `us-west1`, 프로덕션 모드 | Firebase 콘솔 → Storage | M1 |
 | **A8** | **개발자를 프로젝트 멤버로 추가** (편집자) | Firebase 콘솔 → 프로젝트 설정 → 사용자 및 권한 | M1 |
-| **A9** | 코드 폴더를 프로젝트에 연결(`firebase use --add`, 별칭 `dev`). 필요한 Google Cloud API 사용 설정과, 함수 실행 계정에 **서명 권한**(영수증 서명 URL 발급용)을 준다. 등록 전용 토큰과 청구자 링크는 Firebase가 아니라 `LINK_SIGNING_KEY`로 서명하므로 이 권한과 무관하다. Claude가 명령을 알려 준다 | 터미널 / Google Cloud 콘솔 → IAM | M1 |
+| **A9** | 코드 폴더를 프로젝트에 연결(`firebase use --add`, 별칭 `dev`). 필요한 Google Cloud API 사용 설정, 함수 실행 계정 3개(`epc-fn-runtime`, `epc-fn-mail-send`, `epc-fn-mail-admin`)와 권한(7.2절 권한 분리, `epc-fn-runtime`의 **서명 권한**은 영수증 서명 URL 발급용), 빈 `GMAIL_APP_PASSWORD` 비밀값, Storage CORS, App Check용 reCAPTCHA Enterprise 키를 `node scripts/infra/setup-project.cjs <프로젝트 ID> <웹 앱 ID>`로 한 번에 만든다(여러 번 실행해도 안전). 등록 전용 토큰과 청구자 링크는 Firebase가 아니라 `LINK_SIGNING_KEY`로 서명하므로 서명 권한과 무관하다 | 터미널 | M1 |
 | **A10** | 비밀값 등록: `LINK_SIGNING_KEY` (사람이 실행). 메일 모드는 배포 설정에서 `sandbox` | 터미널 | M1 |
-| **A11** | 보안 규칙, 인덱스, 함수(메일 발송 함수 제외), 화면을 처음 배포. 시드 데이터 넣기(비공개 시드 `seed/private/`가 있으면 실제 이름 사용, 4.1절), **첫 관리자 만들기**(`bootstrap-admin`, 운영자가 실행, 링크는 터미널로 받아 직접 전달), 계정 일괄 생성 | 터미널 | M1 끝 |
+| **A11** | 보안 규칙, 인덱스, 함수, 화면을 처음 배포(`scripts/deploy.sh dev`; 함수 배포 설정은 `functions/.env.<프로젝트 ID>`, 화면 빌드 설정은 `web/.env.<별칭>`. 메일은 `settings/mail.active`가 비어 있는 동안 보내지 않고 재시도로 남는다). 시드 데이터 넣기(비공개 시드 `seed/private/`가 있으면 실제 이름 사용, 4.1절), **첫 관리자 만들기**(`bootstrap-admin`, 운영자가 실행, 링크는 터미널로 받아 직접 전달), 계정 일괄 생성 | 터미널 | M1 끝 |
 | **A12** | **실제 환경 확인**: 로그인 계정 생성·연결 전환·`getLoginEmail` 로그인, 등록 전용 토큰, 영수증 서명 URL, 규칙·인덱스가 배포된 상태에서 Claude가 시험 | 터미널 | M1 끝 |
-| **A13** | **App Check 등록**: reCAPTCHA Enterprise 사이트 키, 개발 도메인 등록, **감시 모드**. 이어서 청구 화면 배포 | Firebase 콘솔 → App Check | M2 |
+| **A13** | **App Check**: A9 스크립트가 만든 사이트 키를 `web/.env.<별칭>`의 `VITE_RECAPTCHA_SITE_KEY`에 넣고 화면을 배포한다. 서버는 **감시 모드**(`APP_CHECK_ENFORCE=false`)로 시작하고, 2주 뒤 지표를 보고 `true`로 바꿔 함수를 다시 배포한다 | 터미널 / Firebase 콘솔 → App Check | M2 |
 | **A14** | 메일 발송 설정 (17.4절 G1~G4) → `GMAIL_APP_PASSWORD` 등록 → 메일 발송 함수 배포 → 시험 메일(G5, 시험용 받은편지함) | 17.4절 | M3 |
 
 **운영 프로젝트 (`epc-claims-prod`)**
@@ -1663,7 +1663,7 @@ Firebase 설정은 아직 하지 않았고, 설정할 사람이 Firebase에 익�
 |---|---|---|---|
 | **G1** | **발송 계정 확인**. 기본은 `tech-planning@kepc.org`이다(Q20). 운영 중 다른 주소로 바꾸려면 관리자 화면 [메일 발송 설정]을 쓴다(7.2절) | Google Workspace 관리 콘솔 | M3 |
 | **G2** | 발송 계정에 **2단계 인증**을 켠다. 이미 켜져 있으면 넘어간다. Workspace 관리자가 앱 비밀번호 사용을 막아 두었으면 허용해 달라고 요청한다 | Google 계정 → 보안 / Workspace 관리 콘솔 → 보안 | M3 |
-| **G3** | 발송 계정에서 **앱 비밀번호**를 만든다(16자리). 발송 계정의 Google 비밀번호를 바꾸면 앱 비밀번호가 없어지므로, 그때는 G3을 다시 하고 시험 메일(G5)로 확인한다. 비밀번호를 대화창에 붙여 넣지 않고, 사람이 터미널에서 Secret Manager에 `GMAIL_APP_PASSWORD`의 첫 버전을 직접 넣는다(Claude가 명령을 알려 준다). Claude가 `settings/mail.active`의 **세 값**을 초기화한다: 보내는 주소(`tech-planning@kepc.org`), SMTP 로그인 계정(`tech-planning@kepc.org`), 비밀값 **버전 번호**. 첫 배포 점검표에서 세 값이 모두 들어갔는지 확인한다. 운영 중 변경은 관리자 화면에서 한다(7.2절) | Google 계정 → 보안 → 앱 비밀번호 / 터미널 | M3 |
+| **G3** | 발송 계정에서 **앱 비밀번호**를 만든다(16자리). 발송 계정의 Google 비밀번호를 바꾸면 앱 비밀번호가 없어지므로, 그때는 G3을 다시 하고 시험 메일(G5)로 확인한다. 비밀번호를 대화창에 붙여 넣지 않고, 사람이 터미널에서 Secret Manager에 `GMAIL_APP_PASSWORD`의 첫 버전을 직접 넣는다(Claude가 명령을 알려 준다). 운영자가 `node scripts/init-mail-sender.ts --project <프로젝트 ID> --from tech-planning@kepc.org --name "임마누엘장로교회 지출청구" --smtp-user tech-planning@kepc.org --secret-version <번호>`로 `settings/mail.active`의 **세 값**을 초기화한다: 보내는 주소, SMTP 로그인 계정, 비밀값 **버전 번호**(먼저 `npm run build -w functions`). 첫 배포 점검표에서 세 값이 모두 들어갔는지 확인한다. 운영 중 변경은 관리자 화면에서 한다(7.2절) | Google 계정 → 보안 → 앱 비밀번호 / 터미널 | M3 |
 | **G4** | `kepc.org`의 **SPF·DKIM·DMARC**가 맞게 되어 있는지 확인한다. 특히 DKIM이 켜져 있는지 본다. 꺼져 있으면 Workspace 관리 콘솔에서 DKIM 키를 만들고 DNS에 넣는다(SPF는 Google Workspace를 쓰고 있으면 대개 이미 있다). Claude가 확인 방법을 알려 준다 | Workspace 관리 콘솔 → Gmail → 이메일 인증 / DNS 관리 화면 | M3 |
 | **G5** | 배포된 함수에서 실제로 **시험 메일**을 보내 Gmail, 네이버, 다음, Outlook 등 여러 메일함의 받은편지함(스팸함 아님)에 오는지 확인한다 | 앱의 시험 메일 기능 | M3 |
 
