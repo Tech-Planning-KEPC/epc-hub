@@ -10,6 +10,7 @@ import { invalid, notFound, precondition } from "../lib/errors";
 import { requireAnonymous } from "../lib/session";
 import { loadClaimByToken, mintClaimToken } from "./tokens";
 import { draftIdSchema, loadDraft, requireVerified } from "./drafts";
+import { signedReadUrl } from "../claims/read";
 
 const tokenSchema = z.string().min(10).max(4096);
 
@@ -123,6 +124,10 @@ export const getMyReceiptUrlDef = defineCallable(
     if (!claim.entries.some((e) => e.fileIds.includes(fileId))) notFound("file_not_found");
     const f = (await db.doc(`claims/${claimId}/files/${fileId}`).get()).data() as ClaimFile | undefined;
     if (!f) notFound("file_not_found");
+    // The Storage emulator cannot sign URLs (no credentials): use the workflow module's emulator URL there.
+    if (process.env.FIREBASE_STORAGE_EMULATOR_HOST || process.env.STORAGE_EMULATOR_HOST) {
+      return { url: await signedReadUrl(f.path, LIMITS.receiptUrlSeconds), contentType: f.contentType, expiresInSeconds: LIMITS.receiptUrlSeconds };
+    }
     // Stored objects keep Content-Disposition: attachment (10.3); <img> rendering still works with it.
     const file = bucket().file(f.path, { generation: f.generation as any });
     const sign = file.getSignedUrl({

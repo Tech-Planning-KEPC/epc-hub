@@ -9,9 +9,21 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The callable SDK encodes `undefined` as `null`, which `.optional()` server schemas reject (e.g. sendPayment
+ * `memo: undefined` failed with invalid-argument). Drop undefined object fields so "not given" stays absent.
+ */
+function dropUndefined(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(dropUndefined);
+  if (v && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype) {
+    return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [k, dropUndefined(x)]));
+  }
+  return v;
+}
+
 export async function call<Res = unknown, Req = unknown>(name: string, data?: Req): Promise<Res> {
   try {
-    const res = await httpsCallable<Req, Res>(functions, name)(data as Req);
+    const res = await httpsCallable<Req, Res>(functions, name)(dropUndefined(data) as Req);
     return res.data;
   } catch (e) {
     if (e instanceof FunctionsError) {

@@ -18,15 +18,20 @@ const configs: Record<string, object> = {
 };
 
 const projectId = import.meta.env.VITE_FIREBASE_PROJECT ?? "epc-claims-dev";
-export const app = initializeApp(configs[projectId] ?? configs["epc-claims-dev"]);
+// demo-* projects exist only in the emulators (no real config needed).
+const demoConfig = (id: string) => ({ apiKey: "demo-api-key", authDomain: `${id}.firebaseapp.com`, projectId: id, storageBucket: `${id}.appspot.com`, appId: "demo-app" });
+export const app = initializeApp(configs[projectId] ?? (projectId.startsWith("demo-") ? demoConfig(projectId) : configs["epc-claims-dev"]));
 export const auth = getAuth(app);
 export const firestore = getFirestore(app);
 export const functions = getFunctions(app, REGION);
 export const storage = getStorage(app);
 
 if (import.meta.env.VITE_USE_EMULATORS === "true") {
-  connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
-  connectFirestoreEmulator(firestore, "127.0.0.1", 8080);
-  connectFunctionsEmulator(functions, "127.0.0.1", 5001);
-  connectStorageEmulator(storage, "127.0.0.1", 9199);
+  const env = import.meta.env;
+  const host = env.VITE_EMU_HOST || "127.0.0.1";
+  const port = (v: string | undefined, d: number) => Number(v) || d;
+  connectAuthEmulator(auth, `http://${host}:${port(env.VITE_EMU_AUTH_PORT, 9099)}`, { disableWarnings: true });
+  connectFirestoreEmulator(firestore, host, port(env.VITE_EMU_FIRESTORE_PORT, 8080));
+  connectFunctionsEmulator(functions, host, port(env.VITE_EMU_FUNCTIONS_PORT, 5001));
+  connectStorageEmulator(storage, host, port(env.VITE_EMU_STORAGE_PORT, 9199));
 }
