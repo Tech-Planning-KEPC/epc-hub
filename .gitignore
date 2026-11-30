@@ -1,0 +1,21 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+.firebase/
+*.log
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.key
+service-account*.json
+
+# Seed with real names (missionaries). Kept local only; see doc/design.md 4.1.
+seed/private/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
