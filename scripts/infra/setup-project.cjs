@@ -66,6 +66,10 @@ async function addBindings(getUrl, setUrl, add, getIsPost) {
   for (const n of Object.keys(SAS)) for (const r of BASE) (project[r] ??= []).push(sa(n));
   (project["roles/firebaseauth.admin"] ??= []).push(sa("epc-fn-runtime"));
   (project["roles/iam.serviceAccountTokenCreator"] ??= []).push(sa("epc-fn-runtime")); // V4 signed URLs (signBlob)
+  // storage.rules reads drafts/{id}/slots/{id} with firestore.get(): the Storage service agent needs this role
+  // (Firebase "cross-service rules"; design 10.3 upload slots).
+  const proj = await api(`https://cloudresourcemanager.googleapis.com/v1/projects/${P}`);
+  (project["roles/firebaserules.firestoreServiceAgent"] ??= []).push(`serviceAccount:service-${proj.projectNumber}@gcp-sa-firebasestorage.iam.gserviceaccount.com`);
   await addBindings(`https://cloudresourcemanager.googleapis.com/v1/projects/${P}:getIamPolicy`, `https://cloudresourcemanager.googleapis.com/v1/projects/${P}:setIamPolicy`, project, true);
   console.log("project roles ok");
 
