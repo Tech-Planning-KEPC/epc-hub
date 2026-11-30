@@ -13,7 +13,8 @@
 
 export const MAIL_TYPES = {
   // claimant
-  claimant_email_code: "data: { code, minutes } — to: address. Code mail for email verification (claimant).",
+  claimant_email_code:
+    "data: { code, minutes } — to: address. Code mail for email verification (claimant). The mail module removes data.code from the event after the job is sent.",
   claim_received: "to: claimant. data: { claimNo, totalCents, departmentName }. Links: view.",
   claim_rejected:
     "to: claimant; cc: accounts that processed earlier stages (cc template has NO claimant links). data: { claimNo, round, stage, reason, departmentName, totalCents }. Links: view+edit+cancel if canRevise(round), else view+cancel.",
@@ -46,12 +47,15 @@ export const MAIL_TYPES = {
   registration_approved: "to: address (applicant's verified email). data.link: { purpose: 'register_complete', path: PATHS.registerComplete, ttlDays, payload: { a: accountId, n: registrationRequestNo, ... } }.",
   registration_rejected: "to: address. data: { accountId, reason }.",
   registration_completed: "to: admins (+ chair for dept). data: { accountId, label, holderName }.",
-  registration_escalated: "to: admins; cc: original approver. data: { accountId }.",
+  registration_escalated: "to: admins; cc: original approver. data: { accountId, kind: 'registration'|'password_reset' }.",
   password_reset_request: "to: approver. data: { accountId }.",
   password_reset_link: "to: address. data.link: { purpose: 'password_reset', path: PATHS.passwordComplete, ttlDays, payload }.",
   reset_blocked_pending: "to: account holder; cc: admins. data: { accountId, openCount }. dedupeKey: reset_blocked:{accountId}:{pacificDate}.",
-  notify_email_code: "to: address. data: { code, minutes, accountId }.",
-  notify_email_removed: "to: address. data: { accountId, by: 'self'|'admin' }.",
+  notify_email_code:
+    "to: address. data: { code, minutes, accountId?, purpose?: 'notify'|'registration'|'recovery' } (recovery = password-reset recovery code, 9.7). The mail module removes data.code from the event after the job is sent.",
+  leader_account_reset:
+    "to: committee chair account (fallback admins). data: { accountId, label, departmentCode }. 9.4 step 3: the dept leader account was reset and is unregistered.",
+  notify_email_removed: "to: address. data: { accountId, by: 'self'|'admin', cause?: 'reset' } (reset: '알림 수신이 종료되었습니다').",
   notify_test: "to: account. data: { accountId }.",
   initial_login_expired: "to: admins. data: { accountIds[] }.",
   credential_op_stuck: "to: admins (fallback ops). data: { count }.",
@@ -61,7 +65,8 @@ export const MAIL_TYPES = {
   mail_sender_test: "to: address (requesting admin's notify email). Uses PENDING sender. data.link: { purpose: 'mail_sender_confirm', path: PATHS.adminMailConfirm, ttlDays: 1/48, payload: { changeId, accountId, baseVersion } }.",
   mail_failures_summary: "to: admins + ops. data: { count }.",
   mail_daily_volume_warning: "to: admins. data: { count }.",
-  job_failed: "to: admins + ops. data: { job, error }.",
+  job_failed:
+    "to: admins + ops. data: { job, error }. Also used for auth alerts: job = 'auth_email_mismatch:<id>' | 'auth_email_mismatch_last_admin:<id>' (ask operator to run recover-admin now) | 'auth_unknown_users' | 'cleanupAuthAccounts'.",
 } as const;
 
 export type MailType = keyof typeof MAIL_TYPES;

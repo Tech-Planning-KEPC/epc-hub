@@ -30,6 +30,9 @@ export MAIL_MODE=sandbox
 export GCLOUD_PROJECT="demo-epc-$SLOT"
 export FIREBASE_STORAGE_BUCKET="demo-epc-$SLOT.appspot.com"
 export EMU_SLOT="$SLOT"
+# Storage emulator keeps blobs under os.tmpdir(); separate it per slot so parallel runs do not delete each other's files.
+export TMPDIR="$ROOT/.emu-tmp-$SLOT"
+mkdir -p "$TMPDIR"
 cd "$ROOT"
 CMD="$(printf '%q ' "$@")"
 exec firebase emulators:exec --only auth,firestore,storage --project "demo-epc-$SLOT" --config "$CFG" "cd $ROOT && $CMD"

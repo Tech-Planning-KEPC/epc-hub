@@ -9,6 +9,7 @@ const TEXT: Record<string, string> = {
   invalid_input: "입력값이 올바르지 않습니다.",
   rate_limited: "요청이 너무 많습니다. 잠시 뒤 다시 시도해 주세요.",
   not_found: "찾을 수 없습니다.",
+  wrong_account_type: "이 계정으로는 할 수 없는 일입니다.",
 };
 
 export function errorText(reason: string, fallback?: string): string {

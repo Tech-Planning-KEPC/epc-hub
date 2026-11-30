@@ -14,9 +14,16 @@ export interface Committee {
   claimable: boolean;
   active: boolean;
   chairId: string | null;
+  /** Lifecycle (6.7 위원회·부서 종료). Missing means "active". Usable only when active && claimable && status active. */
+  status?: OrgStatus;
+  closingAt?: Ts | null;
+  closedAt?: Ts | null;
+  deactivateReason?: string | null;
   updatedAt?: Ts;
   updatedBy?: string;
 }
+
+export type OrgStatus = "active" | "closing" | "closed";
 
 export interface LeaderRedirect {
   toDeptCode: string;
@@ -37,6 +44,10 @@ export interface Department {
   leaderId: string | null;
   redirectVersion: number;
   redirect: LeaderRedirect | null;
+  status?: OrgStatus;
+  closingAt?: Ts | null;
+  closedAt?: Ts | null;
+  deactivateReason?: string | null;
   updatedAt?: Ts;
   updatedBy?: string;
 }
@@ -110,6 +121,13 @@ export interface StampedActor extends Actor {
   at: Ts;
 }
 
+/** Approval record: who approved, plus how they held the assignment (for "OO부 대신 승인" text, 12.1). */
+export interface ApprovalRecord extends StampedActor {
+  label?: string;
+  via?: "normal" | "redirect" | "reassign";
+  onBehalfOfDeptName?: string | null;
+}
+
 export interface Allocation {
   itemCode: string;
   itemName: string;
@@ -134,7 +152,7 @@ export interface ReceiptEntry {
 export interface Assignee {
   stage: Stage;
   accountId: string | null;
-  role: "finance" | null;
+  role: "finance" | "admin_queue" | null;
   via: "normal" | "redirect" | "reassign";
   redirectedFrom: { deptCode: string; accountId: string; redirectVersion: number } | null;
   since: Ts;
@@ -164,14 +182,21 @@ export interface Claim {
   assignee: Assignee | null;
   currentAssigneeIds: string[];
   viewerIds: string[];
-  approvals: { dept: StampedActor | null; chair: StampedActor | null; finance: StampedActor | null };
-  rejection: (StampedActor & { stage: Stage; reason: string }) | null;
+  approvals: { dept: ApprovalRecord | null; chair: ApprovalRecord | null; finance: ApprovalRecord | null };
+  /** `at` is the rejection time used for 30/83/90-day timers; after a restore it is the restore time and the original is in rejectedAt. */
+  rejection: (StampedActor & { stage: Stage; reason: string; rejectedAt?: Ts | null }) | null;
   cancelled: { by: "claimant" | { accountId: string; authUid: string }; reason: string; at: Ts } | null;
   paymentId: string | null;
   linkVersion: number;
   submitterUid: string;
   submittedAt: Ts;
   updatedAt: Ts;
+  firstSubmittedAt?: Ts;
+  /** The one open revision draft (6.6). */
+  revisionDraftId?: string | null;
+  /** When the claim ended (deposited or cancelled); start of the 180-day link expiry (10.3). */
+  closedAt?: Ts | null;
+  lastRestore?: { by: Actor; reason: string; at: Ts; previousCancel: Claim["cancelled"] } | null;
 }
 
 export interface ClaimContact {
@@ -201,6 +226,9 @@ export interface ClaimFile {
   storedSha256: string;
   fingerprints: string[];
   thumbnailPath: string | null;
+  fingerprintAlgo?: string;
+  fingerprintGeneration?: string;
+  thumbnailPages?: number[];
   addedInRound: number;
   uploadedAt: Ts;
 }
@@ -225,6 +253,10 @@ export interface Payment {
   checkNumber: string;
   idempotencyKey: string;
   status: PaymentStatus;
+  /** Pacific send date D (reminders, blocking, CSV month). */
+  sentOn?: string;
+  claimNos?: string[];
+  lastReminderOn?: string;
   claimIds: string[];
   payee: { nameEn: string; delivery: Delivery; mailingAddress: MailingAddress | null };
   claimantEmailKey: string;
@@ -243,6 +275,9 @@ export interface Payment {
     physicalStatus: "recovered" | "stop_payment_confirmed" | "pending";
     by: Actor;
     at: Ts;
+    physicalRecordedBy?: Actor;
+    physicalRecordedAt?: Ts;
+    physicalMemo?: string | null;
   } | null;
 }
 
@@ -267,6 +302,7 @@ export interface ClaimEvent {
   stage: Stage | null;
   actor: Actor | "claimant" | "system";
   reason?: string | null;
+  details?: Record<string, unknown>;
   fromStatus: ClaimStatus | null;
   toStatus: ClaimStatus | null;
   at: Ts;
@@ -291,4 +327,16 @@ export interface MailEvent {
   dedupeKey: string | null;
   status: "pending" | "expanded" | "no_recipient" | "done";
   createdAt: Ts;
+  noRecipientAccountIds?: string[];
+  missingToAccountIds?: string[];
+  missingCcAccountIds?: string[];
+  usedFallback?: boolean;
+  jobCount?: number;
+  expandedAt?: Ts;
+  reexpandedAt?: Ts;
+}
+
+/** settings/admins: active admin position accounts (written by the accounts module). */
+export interface AdminsSettings {
+  active: string[];
 }

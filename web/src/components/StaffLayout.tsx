@@ -15,7 +15,7 @@ interface MenuItem {
 const MENU: MenuItem[] = [
   { to: PATHS.approverQueue, label: "결재 대기", types: ["dept", "chair", "finance", "admin"] },
   { to: PATHS.approverHistory, label: "청구 이력", types: ["dept", "chair", "finance", "admin"] },
-  { to: PATHS.committeeDepartments, label: "우리 위원회 부서", types: ["chair"] },
+  { to: PATHS.committeeDepartments, label: "우리 위원회 부서", types: ["chair", "admin"] },
   { to: PATHS.registrations, label: "등록 승인", types: ["chair", "admin"] },
   { to: PATHS.financePayments, label: "수표 발송", types: ["finance"] },
   { to: PATHS.financeCodes, label: "항목 코드", types: ["finance"] },
@@ -26,7 +26,7 @@ const MENU: MenuItem[] = [
   { to: PATHS.adminQueue, label: "관리자 대기열", types: ["admin"] },
   { to: PATHS.adminMail, label: "메일 설정", types: ["admin"] },
   { to: PATHS.adminMailJobs, label: "발송 실패", types: ["admin"] },
-  { to: PATHS.adminAudit, label: "감사 기록", types: ["admin"] },
+  { to: PATHS.adminAudit, label: "감사 기록", types: ["admin", "finance"] },
   { to: PATHS.me, label: "내 정보", types: ["dept", "chair", "finance", "admin"] },
 ];
 
