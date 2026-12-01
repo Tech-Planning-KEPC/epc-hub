@@ -85,7 +85,15 @@ export function ClaimForm(p: Props) {
     if (file.kind === "new" && file.slotId) void releaseSlot(p.draftId, file.slotId);
     if (file.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(file.previewUrl);
     setForm((f) => {
-      const next = { ...f, receipts: f.receipts.map((r) => (r.receiptId === rid ? { ...r, files: r.files.filter((x) => x.key !== file.key) } : r)) };
+      const next = {
+        ...f,
+        receipts: f.receipts.map((r) => {
+          if (r.receiptId !== rid) return r;
+          const files = r.files.filter((x) => x.key !== file.key);
+          // Deleting the card's last photo clears the whole receipt block (date, merchant, amount, items, ...).
+          return files.length ? { ...r, files } : { ...newReceipt(), receiptId: r.receiptId };
+        }),
+      };
       if (file.kind === "existing") p.onKeptFilesChanged?.(keptIds(next));
       return next;
     });
@@ -93,12 +101,12 @@ export function ClaimForm(p: Props) {
 
   function removeReceipt(r: UiReceipt) {
     r.files.forEach((f) => f.kind === "new" && f.slotId && void releaseSlot(p.draftId, f.slotId));
-    // Free the removed photos' previews (card delete and [이 영수증 빼기]), like removeFile does.
+    // Free the removed photos' previews (card delete and [이 영수증 삭제]), like removeFile does.
     const latest = form.receipts.find((x) => x.receiptId === r.receiptId) ?? r;
     new Set([...r.files, ...latest.files].map((f) => f.previewUrl)).forEach((u) => u?.startsWith("blob:") && URL.revokeObjectURL(u));
     setForm((f) => {
       const rest = f.receipts.filter((x) => x.receiptId !== r.receiptId);
-      // [이 영수증 빼기] on the only card leaves an empty card to fill in (a claim needs at least one).
+      // [삭제] on the only card clears it: an empty card to fill in (a claim needs at least one).
       const next = { ...f, receipts: rest.length ? rest : [newReceipt()] };
       if (r.files.some((x) => x.kind === "existing")) p.onKeptFilesChanged?.(keptIds(next));
       return next;

@@ -61,7 +61,8 @@ test("rejection, edit and resubmit as round 2", async ({ page, browser }, info) 
   const card1 = receiptCard(page, 1);
   await expect(card1.getByPlaceholder("예: Costco")).toHaveValue(r1.merchant);
   await card1.getByPlaceholder("0.00").first().fill(newAmount1);
-  await receiptCard(page, 2).getByRole("button", { name: "삭제" }).click();
+  page.once("dialog", (d) => void d.accept());
+  await receiptCard(page, 2).getByRole("button", { name: "영수증 삭제" }).click();
   await expect(page.locator("section.receipt-card")).toHaveCount(1);
   await page.getByRole("button", { name: "+ 영수증 추가" }).click();
   const card2 = receiptCard(page, 2);

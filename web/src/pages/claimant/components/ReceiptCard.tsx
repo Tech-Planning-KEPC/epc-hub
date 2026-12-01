@@ -1,6 +1,6 @@
 // One receipt card (design.md 8.1 step 3): photos ([영수증 스캔] / [사진첩/파일에서 고르기] / drag & drop), date,
 // merchant or [상호 없음], receipt amount, item allocations, [항목 나누기], [일부만 청구], and duplicate notices
-// (including the 6.10 own-claim notice with [이 영수증 빼기] / [계속 청구]).
+// (including the 6.10 own-claim notice with [이 영수증 삭제] / [계속 청구]).
 // Every picked or scanned photo goes through the scanner (crop to the receipt) one by one; PDFs are uploaded as is.
 // Photo thumbnails show the greyscale-processing preview (display only, 6.11).
 // Cards are reordered by dragging the header handle (desktop) or with the ▲/▼ buttons (phones, keyboard, screen readers).
@@ -72,7 +72,7 @@ interface Props {
   onOpenFile: (f: UiFile) => void;
   /** 6.10 own-claim check result for the card's CURRENT date/amount/merchant (null: none or stale). */
   ownDup?: OwnCheckResult | null;
-  /** [이 영수증 빼기]: drop this card (the only card is replaced by an empty one). */
+  /** [이 영수증 삭제]: drop this card (the only card is replaced by an empty one). */
   onDropReceipt?: () => void;
   /** 6.9.1: show the one-line auto-read notice under the photo buttons (ocrAvailable). */
   ocrHint?: boolean;
@@ -96,6 +96,19 @@ const isAfter = (e: DragEvent<HTMLElement>) => {
   const box = e.currentTarget.getBoundingClientRect();
   return e.clientY > box.top + box.height / 2;
 };
+
+/** Anything typed or attached in this receipt block (delete asks first only then). */
+function hasContent(r: UiReceipt): boolean {
+  return (
+    r.files.length > 0 ||
+    !!r.receiptDate ||
+    !!r.merchant ||
+    r.noMerchant ||
+    !!r.receiptAmount ||
+    r.partial ||
+    r.allocations.some((a) => !!a.itemCode || !!a.description || !!a.amount)
+  );
+}
 
 export function ReceiptCard(p: Props) {
   const r = p.receipt;
@@ -186,7 +199,17 @@ export function ReceiptCard(p: Props) {
         <span className="spacer" />
         <button className="btn ghost" aria-label="위로" disabled={p.index === 0} onClick={() => p.onMove(-1)}>▲</button>
         <button className="btn ghost" aria-label="아래로" disabled={p.index === p.count - 1} onClick={() => p.onMove(1)}>▼</button>
-        <button className="btn ghost" onClick={p.onRemove} disabled={p.count === 1}>삭제</button>
+        <button
+          className="btn ghost"
+          aria-label="영수증 삭제"
+          onClick={() => {
+            // Deleting clears everything in this receipt block; ask only when there is something to lose.
+            if (hasContent(r) && !window.confirm("이 영수증의 내용을 모두 지울까요?")) return;
+            p.onRemove();
+          }}
+        >
+          삭제
+        </button>
       </div>
 
       {p.conflicts.map((k) => (
@@ -199,7 +222,7 @@ export function ReceiptCard(p: Props) {
           ))}
           {own.ask && !r.duplicateAck && (
             <span className="row">
-              <button className="btn" onClick={() => p.onDropReceipt?.()}>이 영수증 빼기</button>
+              <button className="btn" onClick={() => p.onDropReceipt?.()}>이 영수증 삭제</button>
               <button className="btn" onClick={() => set({ duplicateAck: { kind: ownKind, reason: "" } })}>계속 청구</button>
             </span>
           )}
@@ -257,7 +280,7 @@ export function ReceiptCard(p: Props) {
                     </button>
                     {f.status === "uploading" && <span className="muted">올리는 중…</span>}
                     {f.status === "error" && <span className="error">{f.error}</span>}
-                    <button className="btn ghost" onClick={() => p.onRemoveFile(f)}>빼기</button>
+                    <button className="btn ghost" aria-label="사진 삭제" onClick={() => p.onRemoveFile(f)}>삭제</button>
                   </div>
                 );
               })}
@@ -370,7 +393,7 @@ export function ReceiptCard(p: Props) {
                     <input inputMode="decimal" placeholder="0.00" value={a.amount} onChange={(e) => setAlloc(i, { amount: e.target.value })} />
                   </div>
                   {r.allocations.length > 1 && (
-                    <button className="btn ghost" onClick={() => set({ allocations: r.allocations.filter((_, j) => j !== i) })}>줄 빼기</button>
+                    <button className="btn ghost" onClick={() => set({ allocations: r.allocations.filter((_, j) => j !== i) })}>줄 삭제</button>
                   )}
                 </div>
               )}
@@ -399,9 +422,7 @@ export function ReceiptCard(p: Props) {
                 일부만 청구
               </button>
             ) : (
-              r.allocations.length === 1 && !r.split && (
-                <button className="btn ghost" onClick={() => set({ partial: false, partialReason: "" })}>전액 청구로 되돌리기</button>
-              )
+              <button className="btn ghost" onClick={() => set({ partial: false, partialReason: "" })}>전액 청구로 되돌리기</button>
             )}
           </div>
           {has("allocations") && <span className="err">{problems.find((x) => x.field === "allocations")?.text}</span>}
