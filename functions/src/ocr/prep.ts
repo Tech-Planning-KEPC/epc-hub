@@ -5,7 +5,7 @@
 import sharp from "sharp";
 import { bucket } from "../lib/firebase";
 import { LIMITS } from "../shared/constants";
-import { SHARP_OPTS, processPhoto } from "../duplicates/imgproc";
+import { SHARP_OPTS } from "../duplicates/imgproc";
 import { sniffType } from "../claimant/files";
 import { OCR_LIMITS } from "./constants";
 import type { PinnedSlot } from "./model";
@@ -32,6 +32,15 @@ export class Semaphore {
 
 /** Per-instance decode gate (6.9.4: 2 decoding requests per instance, the rest wait). */
 export const decodeGate = new Semaphore(OCR_LIMITS.decodeConcurrency);
+
+/** Model input cap for the light preparation (MEDIUM media resolution does not need more). */
+export const OCR_PREP = { maxShort: 1536, maxLong: 3072, quality: 85 } as const;
+
+/** Load libvips on a warm-up so the first real photo does not pay for it. */
+export async function preloadImageLib(): Promise<void> {
+  configureSharp();
+  await sharp({ create: { width: 8, height: 8, channels: 3, background: "#ffffff" } }).jpeg().toBuffer();
+}
 
 export class PrepError extends Error {
   constructor(public readonly code: "upload_missing" | "not_image" | "image_unreadable" | "too_large" | "timeout") {
@@ -66,7 +75,7 @@ async function shrink(jpeg: Buffer, factor: number): Promise<Buffer> {
   const m = await sharp(jpeg, SHARP_OPTS).metadata();
   const w = Math.max(1, Math.round((m.width ?? 1) * factor));
   const h = Math.max(1, Math.round((m.height ?? 1) * factor));
-  return sharp(jpeg, SHARP_OPTS).resize(w, h, { fit: "fill" }).toColourspace("b-w").jpeg({ quality: 70, mozjpeg: true }).toBuffer();
+  return sharp(jpeg, SHARP_OPTS).resize(w, h, { fit: "fill" }).jpeg({ quality: 70, mozjpeg: true }).toBuffer();
 }
 
 /** JPEG segments that can carry metadata (EXIF/GPS in APP1, other APPn, comments). The screen's canvas output has none. */
@@ -102,7 +111,7 @@ export async function passThrough(original: Buffer): Promise<boolean> {
   }
 }
 
-/** One photo: sniff, decode limits, 6.11 greyscale processing (steps 1-6), then fit <= 1.5MB. */
+/** One photo: sniff, decode limits, light preparation (orientation, size cap, JPEG without metadata), then fit <= 1.5MB. */
 export async function prepareOne(original: Buffer): Promise<Buffer> {
   if (await passThrough(original)) return original;
   if (original.length === 0 || original.length > LIMITS.bytesPerFile) throw new PrepError("too_large");
@@ -115,7 +124,15 @@ export async function prepareOne(original: Buffer): Promise<Buffer> {
     const h = meta.height ?? 0;
     if (!w || !h) throw new PrepError("image_unreadable");
     if (w > LIMITS.imageMaxSide || h > LIMITS.imageMaxSide || w * h > LIMITS.imageMaxPixels) throw new PrepError("too_large");
-    out = (await processPhoto(original, false)).bytes;
+    // Light preparation for the model (1.14): orientation, size cap, plain JPEG without metadata. The greyscale
+    // archive processing (6.11) is for the stored copy only and was far too slow here.
+    out = await sharp(original, SHARP_OPTS)
+      .timeout({ seconds: 10 })
+      .rotate()
+      .flatten({ background: "#ffffff" })
+      .resize({ width: OCR_PREP.maxShort, height: OCR_PREP.maxLong, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: OCR_PREP.quality })
+      .toBuffer();
   } catch (e) {
     if (e instanceof PrepError) throw e;
     throw new PrepError("image_unreadable");

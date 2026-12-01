@@ -2,6 +2,7 @@
 // ocrInfer is replaced by fakeInfer (never Vertex AI).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
+import { jpegHasMetadata, OCR_PREP } from "../../src/ocr/prep";
 import { bucket, db, Timestamp } from "../../src/lib/firebase";
 import { OCR_LIMITS } from "../../src/ocr/constants";
 import { usageRefs } from "../../src/ocr/quota";
@@ -186,7 +187,7 @@ describe("start", () => {
     expect(await start([s4])).toMatchObject({ status: "partial", totalCents: null });
   });
 
-  it("images that need processing (metadata) go out as greyscale JPEGs within 1.5MB each (6.11), 3 photos together", async () => {
+  it("images that need processing (metadata) go out as plain JPEGs within 1.5MB each (light prep), 3 photos together", async () => {
     // Uploads carrying metadata are not passed through (1.14 pass-through applies only to plain screen JPEGs).
     const exif = (b: Buffer) => sharp(b).withMetadata({ exif: { IFD0: { Copyright: "x" } } }).jpeg().toBuffer();
     await releaseSlot("anon-1", d, s1);
@@ -199,9 +200,11 @@ describe("start", () => {
     for (const b of imgs) {
       expect(b.subarray(0, 3)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
       expect(b.length).toBeLessThanOrEqual(OCR_LIMITS.maxImageBytes);
-      expect((await sharp(b).metadata()).channels).toBe(1);
+      expect(jpegHasMetadata(b)).toBe(false);
+      const m = await sharp(b).metadata();
+      expect(Math.min(m.width!, m.height!)).toBeLessThanOrEqual(OCR_PREP.maxShort);
+      expect(Math.max(m.width!, m.height!)).toBeLessThanOrEqual(OCR_PREP.maxLong);
     }
-    expect(Math.min(...(await Promise.all(imgs.map(async (b) => (await sharp(b).metadata()).width!))))).toBeLessThanOrEqual(1100);
   });
 
   it("a slot typed as photo whose bytes are a PDF ends failed without a model call", async () => {
@@ -356,8 +359,10 @@ describe("status (read only)", () => {
   it("lost-response lookup: newest startedAt, ties by runId", async () => {
     const a = await start();
     const doc = (await db.doc(`drafts/${d}/ocr/${a.runRef}`).get()).data()!;
-    await db.doc(`drafts/${d}/ocr/r_${"0".repeat(48)}`).set({ ...doc, runId: "u_0000000000", result: { totalCents: 1, receiptDate: null, merchant: null }, outcome: "partial" });
-    expect(await status([s1])).toMatchObject({ runId: "u_0000000000", totalCents: 1 });
+    // "-" is the smallest character of the base64url run ids, so this tie always sorts first (random ids may start
+    // with "-" too, so "u_0..." was flaky).
+    await db.doc(`drafts/${d}/ocr/r_${"0".repeat(48)}`).set({ ...doc, runId: "u_----------", result: { totalCents: 1, receiptDate: null, merchant: null }, outcome: "partial" });
+    expect(await status([s1])).toMatchObject({ runId: "u_----------", totalCents: 1 });
     await db.doc(`drafts/${d}/ocr/r_${"1".repeat(48)}`).set({ ...doc, runId: "u_zzzzzzzzzz", startedAt: Timestamp.fromMillis(doc.startedAt.toMillis() + 1) });
     expect(await status([s1])).toMatchObject({ runId: "u_zzzzzzzzzz" });
   });

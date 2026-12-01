@@ -36,7 +36,7 @@ import {
 import { consentGenOf, consentOk, draftOk, gateCheck, readGate, slotsOk, type GateSnapshot } from "./gate";
 import { hitEntryLimit, prepareUsage } from "./quota";
 import { getOcrSettings, implicitConsent } from "./settings";
-import { PrepError, prepareImages } from "./prep";
+import { PrepError, preloadImageLib, prepareImages } from "./prep";
 import { inferClient, inferConfigured } from "./inferClient";
 import { validateResult } from "./validate";
 import { ocrRequestIdSchema } from "./consent";
@@ -409,7 +409,7 @@ export async function warmMode(uid: string, ip: string, nowMs = Date.now()): Pro
   if (!(await hitEntryLimit("warm", uid, ip, nowMs))) return { warm: false };
   const settings = await getOcrSettings();
   if (!settings.enabled || !inferConfigured()) return { warm: false };
-  await inferClient().warm?.(5000);
+  await Promise.all([inferClient().warm?.(5000), preloadImageLib().catch(() => undefined)]);
   return { warm: true };
 }
 

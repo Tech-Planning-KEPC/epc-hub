@@ -130,7 +130,9 @@ export interface ProcessedPhoto {
  */
 export async function processPhoto(upload: Buffer, colorKeep: boolean): Promise<ProcessedPhoto> {
   const rotated = await decodeRotated(upload);
-  const grayResized = await capRaw(await grayContrast(rotated));
+  // Resize first, then greyscale + contrast on the capped image: CLAHE on the full upload dominated the time
+  // (seconds per photo on one vCPU). Same output caps and steps; only the order of 3 and 4 changes.
+  const grayResized = await grayContrast(await capRaw(rotated));
   if (!colorKeep) {
     const bytes = await encode(await sharpenRaw(grayResized), "gray");
     return { bytes, mode: "gray", width: grayResized.width, height: grayResized.height, dh2Input: grayResized };
@@ -142,7 +144,7 @@ export async function processPhoto(upload: Buffer, colorKeep: boolean): Promise<
 
 /** dh2 input of a NEW upload: steps 2-4 (source "upload"). */
 export async function dh2InputFromUpload(upload: Buffer): Promise<Raw> {
-  return capRaw(await grayContrast(await decodeRotated(upload)));
+  return grayContrast(await capRaw(await decodeRotated(upload)));
 }
 
 /**
@@ -150,7 +152,7 @@ export async function dh2InputFromUpload(upload: Buffer): Promise<Raw> {
  * 2-5 are applied to the re-saved archive copy.
  */
 export async function dh2InputFromResaved(stored: Buffer): Promise<Raw> {
-  return sharpenRaw(await capRaw(await grayContrast(await decodeRotated(stored))));
+  return sharpenRaw(await grayContrast(await capRaw(await decodeRotated(stored))));
 }
 
 /**
