@@ -186,9 +186,13 @@ describe("start", () => {
     expect(await start([s4])).toMatchObject({ status: "partial", totalCents: null });
   });
 
-  it("images go out as greyscale JPEGs within 1.5MB each (6.11 processing), 3 photos together", async () => {
-    const s2 = await uploadPhoto("anon-1", d, await receiptJpeg(14, 1200, 3000));
-    const s3 = await uploadPhoto("anon-1", d, await receiptJpeg(15));
+  it("images that need processing (metadata) go out as greyscale JPEGs within 1.5MB each (6.11), 3 photos together", async () => {
+    // Uploads carrying metadata are not passed through (1.14 pass-through applies only to plain screen JPEGs).
+    const exif = (b: Buffer) => sharp(b).withMetadata({ exif: { IFD0: { Copyright: "x" } } }).jpeg().toBuffer();
+    await releaseSlot("anon-1", d, s1);
+    s1 = await uploadPhoto("anon-1", d, await exif(await receiptJpeg(13)));
+    const s2 = await uploadPhoto("anon-1", d, await exif(await receiptJpeg(14, 1200, 3000)));
+    const s3 = await uploadPhoto("anon-1", d, await exif(await receiptJpeg(15)));
     await start([s1, s2, s3]);
     const imgs = fakeInfer.calls[0].images.map((b) => Buffer.from(b, "base64"));
     expect(imgs).toHaveLength(3);

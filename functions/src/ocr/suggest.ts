@@ -51,6 +51,8 @@ export const suggestSchema = z.discriminatedUnion("mode", [
   // implicit mode (1.14 default), where the screen may leave it out.
   z.object({ mode: z.literal("start"), draftId: draftIdSchema, slotIds, requestId: ocrRequestIdSchema, consentGen: z.number().int().min(0).optional() }),
   z.object({ mode: z.literal("status"), draftId: draftIdSchema, slotIds, runRef: runRefSchema.nullable().optional(), requestId: ocrRequestIdSchema.optional() }),
+  // Warm-up (6.9.3 깨우기): wakes this function and ocrInfer before the first photo. No Storage, model or usage counters.
+  z.object({ mode: z.literal("warm"), draftId: draftIdSchema }),
   z.object({
     mode: z.literal("retry"),
     draftId: draftIdSchema,
@@ -312,8 +314,9 @@ async function finish(uid: string, draftId: string, key: string, mine: OcrRunDoc
   });
 }
 
-async function execute(uid: string, draftId: string, key: string, mine: OcrRunDoc, reqId: string, deadlineMs: number): Promise<SuggestResponse> {
+async function execute(uid: string, draftId: string, key: string, mine: OcrRunDoc, reqId: string, deadlineMs: number, tm: { t0: number; checksMs: number; pinMs: number; reserveMs: number } = { t0: Date.now(), checksMs: 0, pinMs: 0, reserveMs: 0 }): Promise<SuggestResponse> {
   let images: Buffer[];
+  const tPrep = Date.now();
   try {
     images = await prepareImages(mine.slots, deadlineMs - OCR_LIMITS.commitReserveMs - OCR_LIMITS.inferMinLeftMs);
   } catch (e) {
@@ -321,8 +324,10 @@ async function execute(uid: string, draftId: string, key: string, mine: OcrRunDo
     ocrLog("ocr_error", { code, images: mine.slots.length });
     return finish(uid, draftId, key, mine, { kind: "failed", code }, reqId);
   }
+  const prepMs = Date.now() - tPrep;
   const approvedAt = Date.now();
   const verdict = await approve(uid, draftId, key, mine, approvedAt);
+  const approveMs = Date.now() - approvedAt;
   if (verdict === "gate") return finish(uid, draftId, key, mine, { kind: "failed", code: "not_approved" }, reqId);
   if (verdict === "lease") return finish(uid, draftId, key, mine, { kind: "failed", code: "lease_short" }, reqId);
   const timeoutMs = Math.min(OCR_LIMITS.inferMaxMs, deadlineMs - Date.now() - OCR_LIMITS.commitReserveMs);
@@ -347,8 +352,22 @@ async function execute(uid: string, draftId: string, key: string, mine: OcrRunDo
   } else {
     end = { kind: "failed", code: `infer_${res.code}` };
   }
+  const tFinish = Date.now();
   const out = await finish(uid, draftId, key, mine, end, reqId);
   ocrLog("ocr_run", { status: out.status, latencyMs, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens, images: images.length });
+  // Stage timings (numbers only) to find where the wait goes.
+  ocrLog("ocr_timing", {
+    totalMs: Date.now() - tm.t0,
+    checksMs: tm.checksMs,
+    pinMs: tm.pinMs,
+    reserveMs: tm.reserveMs,
+    prepMs,
+    approveMs,
+    inferMs: latencyMs,
+    finishMs: Date.now() - tFinish,
+    images: images.length,
+    bytes: images.reduce((n, b) => n + b.length, 0),
+  });
   return out;
 }
 
@@ -379,15 +398,26 @@ export async function startOrRetry(uid: string, ip: string, data: Extract<Sugges
   // 3. object metadata: pin the generations.
   const pins = await pinObjects(slots.map((s, i) => ({ ...s!, slotId: data.slotIds[i] })));
   // 4. reservation (one transaction, no Storage). Image prep and the model call happen once, after the commit.
+  const tPinned = Date.now();
   const r = await reserve(uid, ip, data, pins, Date.now());
   if (r.kind === "respond") return r.resp;
-  return execute(uid, data.draftId, r.key, r.run, reqId, deadlineMs);
+  return execute(uid, data.draftId, r.key, r.run, reqId, deadlineMs, { t0, checksMs: nowMs - t0, pinMs: tPinned - nowMs, reserveMs: Date.now() - tPinned });
 }
 
-export async function suggest(req: CallableRequest, data: SuggestInput): Promise<SuggestResponse> {
+/** Warm-up: entry limit, then a no-op ping to ocrInfer (keeps the ID token client and both instances warm). */
+export async function warmMode(uid: string, ip: string, nowMs = Date.now()): Promise<{ warm: boolean }> {
+  if (!(await hitEntryLimit("warm", uid, ip, nowMs))) return { warm: false };
+  const settings = await getOcrSettings();
+  if (!settings.enabled || !inferConfigured()) return { warm: false };
+  await inferClient().warm?.(5000);
+  return { warm: true };
+}
+
+export async function suggest(req: CallableRequest, data: SuggestInput): Promise<SuggestResponse | { warm: boolean }> {
   const t0 = Date.now();
   const { uid } = requireAnonymous(req);
   const ip = clientIp(req);
+  if (data.mode === "warm") return guarded(() => warmMode(uid, ip, t0));
   if (data.mode === "status") return guarded(() => statusMode(uid, ip, data, t0));
   return guarded(() => startOrRetry(uid, ip, data, t0));
 }

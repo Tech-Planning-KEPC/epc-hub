@@ -13,12 +13,22 @@ export interface OcrLogFields {
   outputTokens?: number;
   images?: number;
   httpStatus?: number;
+  // Stage timings (ocr_timing)
+  totalMs?: number;
+  checksMs?: number;
+  pinMs?: number;
+  reserveMs?: number;
+  prepMs?: number;
+  approveMs?: number;
+  inferMs?: number;
+  finishMs?: number;
+  bytes?: number;
 }
 
-const NUMERIC = ["latencyMs", "inputTokens", "outputTokens", "images", "httpStatus"] as const;
+const NUMERIC = ["latencyMs", "inputTokens", "outputTokens", "images", "httpStatus", "totalMs", "checksMs", "pinMs", "reserveMs", "prepMs", "approveMs", "inferMs", "finishMs", "bytes"] as const;
 const CODE = /^[a-z_]{1,40}$/;
 
-export function ocrLog(event: "ocr_infer" | "ocr_run" | "ocr_error", f: OcrLogFields): void {
+export function ocrLog(event: "ocr_infer" | "ocr_run" | "ocr_error" | "ocr_timing", f: OcrLogFields): void {
   const out: Record<string, string | number> = {};
   for (const k of NUMERIC) {
     const v = f[k];

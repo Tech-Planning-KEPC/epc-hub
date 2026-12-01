@@ -276,6 +276,11 @@ export const ocrInfer = onRequest(OCR_INFER_OPTIONS, async (req, res) => {
     res.status(413).json({ code: "bad_request", usage: ZERO });
     return;
   }
+  // Warm-up ping from suggestReceiptFields (only callers with invoker rights reach this code): no model call.
+  if (req.body && (req.body as { warm?: unknown }).warm === true) {
+    res.status(200).json({ code: "ok", usage: ZERO });
+    return;
+  }
   try {
     const out = await inferCore(req.body);
     res.status(out.code === "bad_request" ? 400 : 200).json(out);

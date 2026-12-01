@@ -23,6 +23,7 @@ import {
 } from "../lib/formModel";
 import { grayPreviewPixels, releaseCanvas } from "../lib/images";
 import { isOcrBusy, markManual } from "../lib/ocrState";
+import { warmOcr } from "../lib/ocrWarm";
 import type { ScannerProps } from "./Scanner";
 
 /**
@@ -75,6 +76,8 @@ interface Props {
   onDropReceipt?: () => void;
   /** 6.9.1: show the one-line auto-read notice under the photo buttons (ocrAvailable). */
   ocrHint?: boolean;
+  /** Draft id, for the auto-read warm-up ping when a scan or pick starts (6.9.3 깨우기). */
+  draftId?: string;
 }
 
 interface ScanJob {
@@ -123,6 +126,7 @@ export function ReceiptCard(p: Props) {
   /** Picked or dropped files: PDFs (and other non-images) upload as they are; photos go to the scanner one by one. */
   const pick = (list: FileList | null) => {
     if (!list?.length) return;
+    warmOcr(p.draftId, !!p.ocrHint);
     const files = [...list].slice(0, Math.max(0, room - queue.length));
     const direct = files.filter((f) => !f.type.startsWith("image/"));
     const photos = files.filter((f) => f.type.startsWith("image/"));
@@ -276,8 +280,24 @@ export function ReceiptCard(p: Props) {
                 }}
               />
               <div className="row photo-buttons">
-                <button className="btn primary" onClick={() => scanRef.current?.click()}>영수증 스캔</button>
-                <button className="btn" onClick={() => albumRef.current?.click()}>사진첩/파일에서 고르기</button>
+                <button
+                  className="btn primary"
+                  onClick={() => {
+                    warmOcr(p.draftId, !!p.ocrHint);
+                    scanRef.current?.click();
+                  }}
+                >
+                  영수증 스캔
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => {
+                    warmOcr(p.draftId, !!p.ocrHint);
+                    albumRef.current?.click();
+                  }}
+                >
+                  사진첩/파일에서 고르기
+                </button>
               </div>
             </>
           )}

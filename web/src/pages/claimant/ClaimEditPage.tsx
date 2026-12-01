@@ -1,6 +1,7 @@
 // /claim/edit#t=<edit token> — 반려된 청구의 수정과 다시 제출 (design.md 6.6).
 // Email is re-checked first (remembered device allowed, except payee/address changes need a fresh code).
 import { useEffect, useState } from "react";
+import { warmOcr } from "./lib/ocrWarm";
 import { Link } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import { call, ApiError } from "../../lib/api";
@@ -98,6 +99,10 @@ export default function ClaimEditPage() {
   const [ownDup, setOwnDup] = useState<Record<string, OwnCheckResult | null>>({});
   // The latest answer wins: getClaimForEdit after startClaimRevision (both carry the same ocrAvailable meaning).
   const ocrAvailable = (info ? info.ocrAvailable : start?.ocrAvailable) === true;
+  const editDraftId = (start as { draftId?: string } | null | undefined)?.draftId;
+  useEffect(() => {
+    warmOcr(editDraftId, ocrAvailable);
+  }, [editDraftId, ocrAvailable]);
 
   useEffect(() => {
     if (!token) return setStartErr("수정 링크가 없습니다. 반려 메일의 [수정해서 다시 제출] 링크로 들어와 주세요.");

@@ -255,6 +255,7 @@ export function ClaimForm(p: Props) {
       {form.receipts.map((r, i) => (
         <ReceiptCard
           key={r.receiptId}
+          draftId={p.draftId}
           index={i}
           count={form.receipts.length}
           receipt={r}

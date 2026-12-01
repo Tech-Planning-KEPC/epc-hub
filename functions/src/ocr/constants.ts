@@ -9,7 +9,7 @@ export const OCR_LOCATION = "us";
 export const OCR_ENDPOINT_HOST = "aiplatform.us.rep.googleapis.com";
 
 /** Version of the image preparation for the model (6.11 greyscale steps + model input fit). */
-export const OCR_PREPROC_VERSION = "ocr-prep-v1";
+export const OCR_PREPROC_VERSION = "ocr-prep-v2"; // v2: a small, metadata-free JPEG from the screen goes to the model as is
 /** Version of the fixed response schema (6.9.4). */
 export const OCR_RESPONSE_SCHEMA_VERSION = "ocr-schema-v1";
 /** Prompt versions the code knows (the prompt text itself is fixed inside ocrInfer). */
@@ -65,6 +65,9 @@ export const OCR_LIMITS = {
   entryStatusIp: 600,
   entryConsentUid: 20,
   entryConsentIp: 100,
+  /** Warm-up pings (design 6.9.3 깨우기): no Storage, no model, no usage counters. */
+  entryWarmUid: 6,
+  entryWarmIp: 60,
   /** ocrQuota docs are deleted this long after creation (6.9.8). */
   quotaRetentionDays: 40,
   /** Images decoded at the same time per instance (6.9.4 용량). */

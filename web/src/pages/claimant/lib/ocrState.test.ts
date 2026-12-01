@@ -235,3 +235,15 @@ describe("reading indicator and field lock (6.9.1)", () => {
     expect(isOcrBusy({ ...sent, files: [photo("s2", "2")] }, true)).toBe(false);
   });
 });
+
+describe("warm-up throttle (6.9.3 깨우기)", async () => {
+  const { warmOcr, resetWarmThrottle } = await import("./ocrWarm");
+  it("pings at most once per 4 minutes, only when available and a draft exists", () => {
+    resetWarmThrottle();
+    expect(warmOcr("d1", false, 1_000)).toBe(false);
+    expect(warmOcr(null, true, 1_000)).toBe(false);
+    expect(warmOcr("d1", true, 1_000)).toBe(true);
+    expect(warmOcr("d1", true, 1_000 + 60_000)).toBe(false);
+    expect(warmOcr("d1", true, 1_000 + 4 * 60_000)).toBe(true);
+  });
+});

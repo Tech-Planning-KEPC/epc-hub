@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { call, ApiError } from "../../lib/api";
+import { warmOcr } from "./lib/ocrWarm";
 import { createDraftPreparer, ensureAnonymous, newPrepareRequestId, type DraftPreparer, type PrepPhase } from "./lib/anon";
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
 import { emptyForm, textOnly, toServerForm, type OwnCheckResult, type UiFile, type UiForm } from "./lib/formModel";
@@ -51,6 +52,8 @@ export default function ClaimNewPage() {
         await ensureAnonymous();
         const d = await call<{ draftId: string; ocrAvailable?: boolean }>("createDraft", { prepareRequestId });
         setOcrAvailable(d.ocrAvailable === true);
+        // Wake the auto-read functions while the user types the email (cold start ~5 s, 6.9.3 깨우기).
+        warmOcr(d.draftId, d.ocrAvailable === true);
         return d.draftId;
       },
       onState: (st) => {

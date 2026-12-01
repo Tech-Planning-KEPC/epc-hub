@@ -69,8 +69,42 @@ async function shrink(jpeg: Buffer, factor: number): Promise<Buffer> {
   return sharp(jpeg, SHARP_OPTS).resize(w, h, { fit: "fill" }).toColourspace("b-w").jpeg({ quality: 70, mozjpeg: true }).toBuffer();
 }
 
+/** JPEG segments that can carry metadata (EXIF/GPS in APP1, other APPn, comments). The screen's canvas output has none. */
+export function jpegHasMetadata(b: Buffer): boolean {
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return true;
+  let i = 2;
+  while (i + 4 <= b.length && b[i] === 0xff) {
+    const marker = b[i + 1];
+    if (marker === 0xda) return false; // start of scan: no more header segments
+    if ((marker >= 0xe1 && marker <= 0xef) || marker === 0xfe) return true; // APP1-APP15, COM (APP0/JFIF is fine)
+    const len = b.readUInt16BE(i + 2);
+    if (len < 2) return true;
+    i += 2 + len;
+  }
+  return true; // malformed header: process it
+}
+
+/**
+ * 1.14 speed-up: the screen already cropped and shrank the photo and re-encoded it without metadata. Such a JPEG
+ * (<= 1.5MB, within the decode limits, no metadata segments) goes to the model as is; anything else takes the full
+ * 6.11 processing below. The archived copy is always made by the submit pipeline (6.11), not here.
+ */
+export async function passThrough(original: Buffer): Promise<boolean> {
+  if (original.length === 0 || original.length > OCR_LIMITS.maxImageBytes) return false;
+  if (sniffType(original) !== "image/jpeg" || jpegHasMetadata(original)) return false;
+  try {
+    const meta = await sharp(original, SHARP_OPTS).metadata();
+    const w = meta.width ?? 0;
+    const h = meta.height ?? 0;
+    return !!w && !!h && w <= LIMITS.imageMaxSide && h <= LIMITS.imageMaxSide && w * h <= LIMITS.imageMaxPixels;
+  } catch {
+    return false;
+  }
+}
+
 /** One photo: sniff, decode limits, 6.11 greyscale processing (steps 1-6), then fit <= 1.5MB. */
 export async function prepareOne(original: Buffer): Promise<Buffer> {
+  if (await passThrough(original)) return original;
   if (original.length === 0 || original.length > LIMITS.bytesPerFile) throw new PrepError("too_large");
   const type = sniffType(original);
   if (type !== "image/jpeg" && type !== "image/png" && type !== "image/webp") throw new PrepError("not_image");

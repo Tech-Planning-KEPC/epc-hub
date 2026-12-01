@@ -18,12 +18,13 @@ const DAY_MS = 86_400_000;
 const h = (kind: string, v: string) => sha256Hex(`ocr:${kind}:${v}`).slice(0, 32);
 export const quotaRef = (id: string) => db.doc(`ocrQuota/${id}`) as DocumentReference<QuotaDoc>;
 
-export type EntryKind = "start" | "status" | "consent";
+export type EntryKind = "start" | "status" | "consent" | "warm";
 
 const ENTRY_MAX: Record<EntryKind, { uid: number; ip: number }> = {
   start: { uid: OCR_LIMITS.entryStartUid, ip: OCR_LIMITS.entryStartIp },
   status: { uid: OCR_LIMITS.entryStatusUid, ip: OCR_LIMITS.entryStatusIp },
   consent: { uid: OCR_LIMITS.entryConsentUid, ip: OCR_LIMITS.entryConsentIp },
+  warm: { uid: OCR_LIMITS.entryWarmUid, ip: OCR_LIMITS.entryWarmIp },
 };
 
 const counterDoc = (snap: DocumentSnapshot<QuotaDoc>, nowMs: number, by = 1): QuotaDoc => {

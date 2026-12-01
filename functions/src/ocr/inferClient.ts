@@ -6,6 +6,8 @@ import { inferCore, type InferBody, type InferResponse } from "./infer";
 
 export interface InferClient {
   infer(body: InferBody, timeoutMs: number): Promise<InferResponse>;
+  /** Wake ocrInfer (no model call). Never throws. */
+  warm?(timeoutMs: number): Promise<void>;
 }
 
 const ZERO = { inputTokens: 0, outputTokens: 0, latencyMs: 0 };
@@ -37,6 +39,16 @@ export function httpInferClient(): InferClient {
         // Fixed codes only; the error (which may carry the request body) is dropped.
         const timedOut = /timeout|ETIMEDOUT|ECONNABORTED|aborted/i.test(String(e?.code ?? "") + String(e?.name ?? ""));
         return { code: timedOut ? "timeout" : "internal", usage: ZERO };
+      }
+    },
+    async warm(timeoutMs) {
+      const url = ocrInferUrl();
+      if (!url) return;
+      try {
+        const client = await auth.getIdTokenClient(url);
+        await client.request({ url, method: "POST", data: { warm: true }, timeout: timeoutMs, retry: false, retryConfig: { retry: 0 }, validateStatus: () => true });
+      } catch {
+        // best effort
       }
     },
   };
