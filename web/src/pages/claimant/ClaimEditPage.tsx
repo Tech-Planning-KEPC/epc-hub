@@ -7,7 +7,7 @@ import { call, ApiError } from "../../lib/api";
 import { useHashToken } from "./lib/hashToken";
 import { ensureAnonymous, StaffSessionError } from "./lib/anon";
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
-import { centsToInput, emptyAddress, newKey, toServerForm, type UiAddress, type UiFile, type UiForm } from "./lib/formModel";
+import { centsToInput, emptyAddress, newKey, toServerForm, type OwnCheckResult, type UiAddress, type UiFile, type UiForm } from "./lib/formModel";
 import { STAGE_TEXT } from "./lib/labels";
 import { EmailVerify } from "./components/EmailVerify";
 import { ClaimForm } from "./components/ClaimForm";
@@ -24,9 +24,12 @@ interface Start {
   claimNo: string;
   round: number;
   lastChance: boolean;
+  /** 6.9.1 기능 표시 (missing = false). */
+  ocrAvailable?: boolean;
 }
 
 interface ForEdit {
+  ocrAvailable?: boolean;
   claimNo: string;
   round: number;
   lastChance: boolean;
@@ -92,6 +95,9 @@ export default function ClaimEditPage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [doneRound, setDoneRound] = useState<number | null>(null);
+  const [ownDup, setOwnDup] = useState<Record<string, OwnCheckResult | null>>({});
+  // The latest answer wins: getClaimForEdit after startClaimRevision (both carry the same ocrAvailable meaning).
+  const ocrAvailable = (info ? info.ocrAvailable : start?.ocrAvailable) === true;
 
   useEffect(() => {
     if (!token) return setStartErr("수정 링크가 없습니다. 반려 메일의 [수정해서 다시 제출] 링크로 들어와 주세요.");
@@ -197,7 +203,9 @@ export default function ClaimEditPage() {
         </>
       )}
       {notice && step === "form" && <div className="card warn">{notice}</div>}
-      {start && form && step === "form" && (
+      {/* Kept mounted (hidden) on the review step so auto-read and own-claim state survive [고치기]. */}
+      {start && form && (step === "form" || step === "review") && (
+        <div hidden={step !== "form"}>
         <ClaimForm
           draftId={start.draftId}
           codes={codes}
@@ -216,10 +224,13 @@ export default function ClaimEditPage() {
             window.scrollTo({ top: 0 });
           }}
           nextLabel="확인 화면으로"
+          ocrAvailable={ocrAvailable}
+          onOwnDupChange={setOwnDup}
         />
+        </div>
       )}
       {form && step === "review" && (
-        <ReviewPanel form={form} codes={codes} busy={busy} submitLabel="다시 제출하기" onBack={() => setStep("form")} onSubmit={submit} error={submitError} />
+        <ReviewPanel form={form} codes={codes} busy={busy} submitLabel="다시 제출하기" onBack={() => setStep("form")} onSubmit={submit} error={submitError} ownDup={ownDup} />
       )}
       {step === "done" && (
         <div className="card stack done-card">

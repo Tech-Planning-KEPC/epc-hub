@@ -54,14 +54,21 @@ for (const a of Object.values(ACCOUNTS)) {
     status: "active",
     createdFor: "e2e",
   });
+  // Like a completed registration (credentialOps): the login mail is a verified notify entry (loginMail: true),
+  // otherwise every login stops at 내 정보 with "새 로그인 메일을 확인해 주세요" (9.13), plus one personal address.
   const emails = await db.collection(`users/${a.accountId}/notifyEmails`).get();
-  if (emails.empty) {
+  const have = new Set(emails.docs.map((d) => String(d.get("email"))));
+  for (const [email, loginMail] of [[a.loginId, true], [a.notifyEmail, false]] as const) {
+    if (have.has(email)) continue;
     await db.collection(`users/${a.accountId}/notifyEmails`).add({
-      email: a.notifyEmail,
+      email,
       status: "verified",
       verifyCodeHash: null,
       verifyExpiresAt: null,
+      verifyAttempts: 0,
+      addedAt: new Date(),
       verifiedAt: new Date(),
+      ...(loginMail ? { loginMail: true } : {}),
     });
   }
 }

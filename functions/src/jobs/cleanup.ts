@@ -9,6 +9,7 @@ import { syncFingerprintMembers } from "../duplicates/scan";
 import type { Claim, ClaimFile, ReceiptEntry } from "../shared/types";
 import { DAY_MS } from "./days";
 import { eachIsolated, PartialFailure, type JobCtx, type Task } from "./runner";
+import { purgeOcrStatEvents } from "../ocr/stats";
 
 /** A submit lock counts as live until this long after its expiresAt (a commit can never be that late). */
 export const LOCK_MARGIN_MS = 10 * 60_000;
@@ -475,6 +476,12 @@ export async function retentionCandidates(ctx: JobCtx) {
   return out;
 }
 
+// ---------- auto-read statistics events: processed ones are deleted 90 days after processing (6.9.7) ----------
+
+export async function purgeProcessedOcrStatEvents(ctx: JobCtx) {
+  return purgeOcrStatEvents(ctx.nowMs);
+}
+
 export const CLEANUP_TASKS: Task[] = [
   { name: "expiredDrafts", run: cleanupExpiredDrafts },
   { name: "draftOrphans", run: cleanupDraftOrphansMonthly },
@@ -482,4 +489,5 @@ export const CLEANUP_TASKS: Task[] = [
   { name: "oldMail", run: cleanupOldMail },
   { name: "cancelledDuplicates", run: cleanupCancelledDuplicates },
   { name: "retentionCandidates", run: retentionCandidates },
+  { name: "ocrStatEvents", run: purgeProcessedOcrStatEvents },
 ];

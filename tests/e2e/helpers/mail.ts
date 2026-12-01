@@ -3,19 +3,29 @@
 // queued mailJob with the real mail module (functions/lib/mail/send.renderJob), which mints the signed links.
 import { db, fnLib, waitFor } from "./admin";
 
-/** Latest 6-digit claimant email code sent to `email` after `since` (ms). */
-export async function claimantEmailCode(email: string, since: number): Promise<string> {
+/** Code mail events of `type` sent to `email` after `since` (ms), newest first. */
+async function codeEvents(type: string, email: string, since: number) {
   const addr = email.trim().toLowerCase();
-  return waitFor(`email code for ${addr}`, async () => {
-    const q = await db.collection("mailEvents").where("type", "==", "claimant_email_code").get();
-    const hits = q.docs
-      .map((d) => d.data())
-      .filter((e) => (e.to ?? []).some((t: any) => String(t.email).toLowerCase() === addr) && e.data?.code)
-      .filter((e) => (e.createdAt?.toMillis?.() ?? 0) >= since - 2000)
-      .sort((a, b) => b.createdAt.toMillis() - a.createdAt.toMillis());
-    return hits[0]?.data.code as string | undefined;
-  });
+  const q = await db.collection("mailEvents").where("type", "==", type).get();
+  return q.docs
+    .map((d) => d.data())
+    .filter((e) => (e.to ?? []).some((t: any) => String(t.email).toLowerCase() === addr))
+    .filter((e) => (e.createdAt?.toMillis?.() ?? 0) >= since - 2000)
+    .sort((a, b) => b.createdAt.toMillis() - a.createdAt.toMillis());
 }
+
+/** Latest 6-digit code of a code mail (`type`, e.g. initial_login_code) sent to `email` after `since` (ms). */
+export async function mailCode(type: string, email: string, since: number): Promise<string> {
+  return waitFor(`${type} for ${email}`, async () => (await codeEvents(type, email, since)).find((e) => e.data?.code)?.data.code as string | undefined);
+}
+
+/** Number of code mails of `type` to `email` since `since` (for "nothing was sent" checks). */
+export async function countCodeMails(type: string, email: string, since: number): Promise<number> {
+  return (await codeEvents(type, email, since)).length;
+}
+
+/** Latest 6-digit claimant email code sent to `email` after `since` (ms). */
+export const claimantEmailCode = (email: string, since: number) => mailCode("claimant_email_code", email, since);
 
 export interface Mail {
   jobId: string;

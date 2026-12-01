@@ -248,6 +248,7 @@ describe("cleanupJobs", () => {
       "draftOrphans",
       "expiredDrafts",
       "expiredRecords",
+      "ocrStatEvents",
       "oldMail",
       "retentionCandidates",
     ]);

@@ -8,9 +8,10 @@
 //      A draft being "submitted" alone is not success: it may be another tab's submission under another key.
 //   2. No record for this key and the original lock fully intact (assertLockOwned: draft open, same lock id, lock
 //      not expired, draft and lock version unchanged) -> commit again in the same transaction with only the required
-//      parts (mode "required"). Every business check runs again. Optional parts (OCR stats, own-duplicate refs) are
-//      the ones dropped here: the own-claim comparison (6.10) is skipped and the round is marked "unchecked".
-//      A failure of the own-claim comparison itself (OwnDupFailure: missing index, outage) counts as technical.
+//      parts (mode "required"). Every business check runs again. Optional parts are the ones dropped here: the
+//      auto-read statistics event (6.9.7, that round's statistics are left out) and the own-claim comparison (6.10,
+//      the round is marked "unchecked"). A failure of either optional part itself (OcrStatFailure / OwnDupFailure:
+//      missing index, outage) counts as technical, so either one alone can make the call fall back to "required".
 //   3. Otherwise do not commit: the call fails like any other submit failure (the screen resubmits with a new lock
 //      and starts again from the decision record).
 // Business results (duplicate rejections, rejection limits, business errors, form validation) are normal outcomes,
@@ -23,6 +24,7 @@ import type { Claim } from "../shared/types";
 import { db } from "../lib/firebase";
 import { fail } from "../lib/errors";
 import { OwnDupFailure } from "../duplicates/ownSubmit";
+import { OcrStatFailure } from "../ocr/stats";
 import type { ReservationConflict } from "../duplicates/reserve";
 import { loadDraftInTx } from "./drafts";
 import { assertLockOwned } from "./lock";
@@ -35,8 +37,14 @@ export type CommitOutcome =
   | { kind: "limit" }
   | { kind: "error"; reason: string; details?: Record<string, unknown> };
 
-/** "full": the normal commit. "required": recovery re-commit without optional parts (6.9.7 step 2). */
+/**
+ * "full": the normal commit with the optional parts (auto-read statistics 6.9.7, own-claim comparison 6.10).
+ * "required": recovery re-commit without any optional part (6.9.7 step 2).
+ */
 export type CommitMode = "full" | "required";
+
+/** The optional parts a commit includes in this mode (both are dropped together in "required"). */
+export const optionalParts = (mode: CommitMode) => ({ ocrStats: mode === "full", ownDuplicates: mode === "full" });
 
 // gRPC status codes of transient failures: CANCELLED, UNKNOWN, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED, ABORTED
 // (incl. "too much contention"), INTERNAL, UNAVAILABLE.
@@ -48,6 +56,8 @@ export function isTechnicalError(e: unknown): boolean {
   if (e instanceof HttpsError) return false;
   // 6.10: the own-claim comparison made the commit fail -> commit again without it.
   if (e instanceof OwnDupFailure) return true;
+  // 6.9.7: the statistics reads made the commit fail -> commit again without statistics.
+  if (e instanceof OcrStatFailure) return true;
   const code = (e as { code?: unknown } | null)?.code;
   if (typeof code === "number") return TRANSIENT_GRPC.has(code);
   if (typeof code === "string") return TRANSIENT_NET.test(code);
@@ -103,6 +113,7 @@ export async function commitWithRecovery(
       draftId: a.draftId,
       code: (e as { code?: unknown }).code ?? null,
       ownDuplicateCheck: e instanceof OwnDupFailure,
+      ocrStats: e instanceof OcrStatFailure,
     });
     return db.runTransaction((tx) => recoveryTx(tx, a, commit));
   }

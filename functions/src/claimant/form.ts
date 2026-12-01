@@ -47,6 +47,12 @@ export const receiptInputSchema = z.object({
     .object({ kind: z.enum(["own_strong", "own_weak"]), reason: str(LIMITS.reasonMaxLen) })
     .nullable()
     .optional(),
+  /**
+   * 6.9.7: the card's last auto-read run key (runRef). Statistics only: it is NOT copied into NormalizedForm, so it
+   * never enters the submission key or the decision signatures. A malformed value never fails the form; that
+   * receipt is just counted as "no result" (ocr/stats.ts parseRunRef checks RUN_REF_RE).
+   */
+  runRef: z.string().max(100).nullable().optional(),
 });
 
 export const claimFormSchema = z.object({

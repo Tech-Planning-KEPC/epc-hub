@@ -4,6 +4,7 @@ import { LIMITS } from "@shared/constants";
 import { parseDollarsToCents } from "@shared/money";
 import { normalizeMerchant } from "@shared/merchant";
 import { isValidDateString, pacificDate } from "@shared/time";
+import { runRefForSubmit, storableReceipt, type ReceiptOcr } from "./ocrState";
 
 export type Delivery = "pickup" | "mail";
 
@@ -28,6 +29,8 @@ export interface UiFile {
   error?: string;
   /** [컬러로 보관] for a new photo (6.11). Default false = the server stores a greyscale copy. */
   colorKeep?: boolean;
+  /** Object generation from the upload response (metadata.generation): part of the attachment fingerprint (6.9.2). */
+  generation?: string;
 }
 
 export interface UiAllocation {
@@ -54,6 +57,8 @@ export interface UiReceipt {
    * exception reason. Cleared whenever the date, amount or merchant changes. Optional so older stored drafts load.
    */
   duplicateAck?: OwnDupAck | null;
+  /** 6.9 auto-read state of the card (provenance per field, last read, request bookkeeping). Never stored on the device. */
+  ocr?: ReceiptOcr | null;
 }
 
 export type OwnStrength = "strong" | "weak";
@@ -268,6 +273,8 @@ export function toServerForm(f: UiForm) {
       exceptionReason: r.exceptionReason?.trim() ? r.exceptionReason : null,
       // Only the reason matters to the server (it becomes the exception reason when exceptionReason is empty).
       duplicateAck: r.duplicateAck?.reason.trim() ? { kind: r.duplicateAck.kind, reason: r.duplicateAck.reason } : null,
+      // 6.9.7: the card's last auto-read run key, for statistics only (not part of the submission key).
+      runRef: runRefForSubmit(r),
     })),
     claimant: {
       nameKo: f.claimant.nameKo,
@@ -280,9 +287,12 @@ export function toServerForm(f: UiForm) {
   };
 }
 
-/** Text-only copy for device storage (no files, no exception or [계속 청구] reasons). */
+/**
+ * Text-only copy for device storage (no files, no exception or [계속 청구] reasons). Only confirmed values are kept:
+ * auto-read values not yet confirmed or needing a new check, and the read results, are dropped (6.9.1 기기 임시 저장).
+ */
 export function textOnly(f: UiForm): UiForm {
-  return { ...f, receipts: f.receipts.map((r) => ({ ...r, files: [], exceptionReason: null, duplicateAck: null })) };
+  return { ...f, receipts: f.receipts.map((r) => ({ ...storableReceipt(r), files: [], exceptionReason: null, duplicateAck: null })) };
 }
 
 export const centsToInput = (c: number) => (c / 100).toFixed(2);

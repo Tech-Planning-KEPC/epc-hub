@@ -55,7 +55,14 @@ export function forgetDeviceSecret(email?: string) {
   write(DEVICES_KEY, all);
 }
 
+// 6.9.1: a device that turned auto-read on before (normal mode only) remembers the notice version, so the next
+// draft only HIGHLIGHTS [켜기]. It never turns anything on by itself. Never read or written in public-device mode.
+const OCR_KEY = "epc.claim.ocrOn.v1";
+export const rememberOcrOn = (noticeVersion: string) => write(OCR_KEY, noticeVersion);
+export const rememberedOcrOn = () => read<string>(OCR_KEY);
+export const forgetOcrOn = () => localStorage.removeItem(OCR_KEY);
+
 /** Public-device mode: wipe everything this module stored. */
 export function wipeAll() {
-  [FORM_KEY, CLAIMANT_KEY, DEVICES_KEY].forEach((k) => localStorage.removeItem(k));
+  [FORM_KEY, CLAIMANT_KEY, DEVICES_KEY, OCR_KEY].forEach((k) => localStorage.removeItem(k));
 }

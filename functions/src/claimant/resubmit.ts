@@ -27,10 +27,12 @@ import {
   prepareNewFiles,
   readOrg,
   reservationReceipts,
+  statReceipts,
   type ExistingFile,
   type NewFile,
 } from "./pipeline";
-import { commitWithRecovery, type CommitMode, type CommitOutcome } from "./recovery";
+import { commitWithRecovery, optionalParts, type CommitMode, type CommitOutcome } from "./recovery";
+import { prepareOcrStats, type StatReceipt } from "../ocr/stats";
 import { decisionRef, isExempt, overLimit, readRejectLimits, readSubmitQuota, submissionSignatures, writeRejection } from "./decisions";
 import { assertRevisionCurrent } from "./revision";
 import { deleteUploads, finishOutcome, SUBMIT_OPTIONS, type SubmitResult } from "./submit";
@@ -120,10 +122,12 @@ export const resubmitClaimDef = defineCallable(
       ({ files: newFiles, copies } = await prepareNewFiles({ draftId, claimId, lockId: lock.lockId, form, slots: lock.slots }));
       const existing = await readExisting(claimId, existingRefs(form));
       const sigs = submissionSignatures(draftId, lock.version, form, fileFacts(form, newFiles, existing));
+      // 6.9.7: per-receipt runRef (never part of the submission key: `sigs` is computed from `form` only).
+      const stats = statReceipts(input, form, newFiles);
       // 6.9.7 복구 순서 (same as submitClaim): decision record first, then only with the lock intact commit again.
       out = await commitWithRecovery(
         { uid, draftId, kinds: ["revision"], key: sigs.key, lockId: lock.lockId, version: lock.version },
-        (tx, mode) => resubmitTx(tx, { uid, ip, draftId, claimId, lockId: lock.lockId, version: lock.version, form, newFiles, sigs, mode }),
+        (tx, mode) => resubmitTx(tx, { uid, ip, draftId, claimId, lockId: lock.lockId, version: lock.version, form, newFiles, sigs, stats, mode }),
       );
     } catch (e) {
       await releaseLock(draftId, lock.lockId);
@@ -169,7 +173,9 @@ async function resubmitTx(
     form: NormalizedForm;
     newFiles: Map<string, NewFile>;
     sigs: { key: string; restSig: string };
-    /** "required" = recovery re-commit (6.9.7): the optional own-claim comparison (6.10) is left out. */
+    /** 6.9.7 statistics input per receipt (optional part). */
+    stats: StatReceipt[];
+    /** "required" = recovery re-commit (6.9.7): the optional parts (statistics 6.9.7, own-claim comparison 6.10) are left out. */
     mode: CommitMode;
   },
 ): Promise<TxOutcome> {
@@ -206,10 +212,13 @@ async function resubmitTx(
   const receipts = reservationReceipts(draftId, form, a.newFiles, existing);
   const reservations = await prepareReservations(tx, { claimId, round: newRound, receipts, mode: "resubmit", claimantEmailKey: claim.claimantEmailKey });
   // 6.10: own-claim comparison against the claimant's OTHER claims (this claim's members are excluded).
+  const parts = optionalParts(a.mode);
   const own =
-    a.mode === "full" && reservations.ok
+    parts.ownDuplicates && reservations.ok
       ? await prepareOwnDuplicates(tx, { claimId, round: newRound, emailKey: claim.claimantEmailKey, receipts, ownEntries: claim.entries })
       : null;
+  // 6.9.7: auto-read statistics of this round (only new photos of the revision draft were read).
+  const ocrStats = parts.ocrStats && reservations.ok ? await prepareOcrStats(tx, { draftId, receipts: a.stats }) : null;
   const routing = await prepareDeptAssignment(tx, { committeeCode: form.committeeCode, departmentCode: form.departmentCode });
 
   // ---- DECIDE ----
@@ -247,6 +256,7 @@ async function resubmitTx(
   reservations.commit(tx);
   // New round's own-duplicate refs; earlier rounds keep theirs (6.10 다시 제출).
   own?.commit(tx);
+  ocrStats?.commit(tx, { claimId, round: newRound, now });
   // 직전 회차를 rounds/{n}에 남긴다 (private/contact 사본 포함).
   const roundRef = claimRef.collection("rounds").doc(String(claim.round));
   tx.set(roundRef, roundSnapshot(claim));

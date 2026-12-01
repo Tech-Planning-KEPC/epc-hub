@@ -5,6 +5,8 @@ import { suggestReceiptFieldsDef } from "./suggest";
 import { adminGetOcrSettingsDef, adminUpdateOcrSettingsDef } from "./admin";
 
 export { ocrInfer } from "./infer";
+// 6.9.7 제출값 일치 집계: one stats increment per event (the daily job re-processes missed events).
+export { onOcrStatEventCreated } from "./stats";
 export const setOcrConsent = setOcrConsentDef.fn;
 export const suggestReceiptFields = suggestReceiptFieldsDef.fn;
 export const adminUpdateOcrSettings = adminUpdateOcrSettingsDef.fn;

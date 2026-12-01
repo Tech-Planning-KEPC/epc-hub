@@ -17,6 +17,7 @@ import {
 } from "./constants";
 import { applyOcrSettingsChange, getOcrSettings, getOcrSettingsInTx, ocrSettingsRef, type OcrSettings } from "./settings";
 import { churchUsage } from "./quota";
+import { recentOcrStats } from "./stats";
 
 const view = (s: OcrSettings) => ({
   enabled: s.enabled,
@@ -36,8 +37,9 @@ const limits = () => ({
 
 export const adminGetOcrSettingsDef = defineCallable({ schema: z.object({}).passthrough() }, async (_d, req) => {
   await requireStaff(req, { types: ["admin"] });
-  const [s, usage] = await Promise.all([getOcrSettings(), churchUsage()]);
-  return { settings: view(s), exists: s.exists, usage, ...limits() };
+  // 6.9.7 제출값 일치율 per Pacific month (counts only; never blocks the settings view).
+  const [s, usage, matchStats] = await Promise.all([getOcrSettings(), churchUsage(), recentOcrStats(Date.now()).catch(() => [])]);
+  return { settings: view(s), exists: s.exists, usage, matchStats, ...limits() };
 });
 
 const schema = z.object({

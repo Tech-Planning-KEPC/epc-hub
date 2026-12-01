@@ -2,7 +2,7 @@
 // (6.9.3 실행 사양), so results produced under the old values are never reused.
 
 /** Version of the consent notice text shown on the screen (6.9.1). A new text needs a new version. */
-export const OCR_NOTICE_VERSION = "ocr-notice-v1";
+export { OCR_NOTICE_VERSION } from "../shared/constants";
 
 /** Vertex AI endpoint (6.9.4 고정 설정): US multi-region, never global or another region. */
 export const OCR_LOCATION = "us";

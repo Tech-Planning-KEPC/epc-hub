@@ -108,3 +108,6 @@ export const defaultLoginIdFor = (accountId: string) => `${LOGIN_ID_TEMP_PREFIX}
 /** settings/registration.mode (9.2 운영 차단). Missing or unknown value = registration stopped. */
 export const REGISTRATION_MODES = ["enforce", "dev_open"] as const;
 export type RegistrationMode = (typeof REGISTRATION_MODES)[number];
+
+/** Version of the auto-read notice shown before photos are sent (design 6.9.1). Bump when the text changes. */
+export const OCR_NOTICE_VERSION = "ocr-notice-v1";

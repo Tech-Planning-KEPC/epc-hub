@@ -54,3 +54,23 @@
 .receipt-card.dragging { opacity: 0.5; }
 .receipt-card.drop-before { box-shadow: 0 -3px 0 0 var(--primary); }
 .receipt-card.drop-after { box-shadow: 0 3px 0 0 var(--primary); }
+
+/* Receipt auto-read (6.9.1). Provenance is always written out as text; colour is only a second cue. */
+.ocr-notice { background: #eef6ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 0.6rem 0.75rem; }
+.ocr-prov { display: inline-block; font-size: 0.85rem; padding: 0.05rem 0.4rem; border-radius: 6px; margin-top: 0.2rem; border: 1px solid var(--line); }
+.ocr-prov-auto { background: #fff7e0; border-color: #f0c36d; font-weight: 600; }
+.ocr-prov-recheck { background: #fde8e8; border-color: #f5a3a3; font-weight: 600; }
+.ocr-prov-confirmed { background: #e8f7ee; border-color: #9fd8b4; }
+.ocr-prov-manual { color: var(--muted); }
+.ocr-suggest { display: block; font-size: 0.9rem; margin-top: 0.2rem; }
+.ocr-value { white-space: pre-wrap; font-weight: 600; }
+.ocr-confirm { border: 2px solid #f0c36d; background: #fffbeb; border-radius: 8px; padding: 0.6rem 0.75rem; }
+.ocr-confirm-body { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.5rem; }
+.ocr-confirm-photos { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.ocr-confirm-values { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.6rem; margin: 0; }
+.ocr-confirm-values dt { font-weight: 600; }
+.ocr-confirm-values dd { margin: 0; white-space: pre-wrap; }
+.receipt-card:focus { outline: 3px solid var(--primary); outline-offset: 2px; }
+.review-ocr { display: flex; gap: 0.75rem; align-items: flex-start; margin-bottom: 0.4rem; }
+.review-ocr-photos { display: flex; gap: 0.3rem; }
+.review-ocr-photos img { width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; }

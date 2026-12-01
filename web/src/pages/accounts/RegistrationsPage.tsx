@@ -55,7 +55,7 @@ function MethodPicker({ value, onChange }: { value: string; onChange: (v: string
   );
 }
 
-function RequestCard({ r, isAdmin, onChanged }: { r: RequestItem; isAdmin: boolean; onChanged: () => void }) {
+function RequestCard({ r, isAdmin, onChanged }: { r: RequestItem; isAdmin: boolean; onChanged: (doneMsg: string) => void }) {
   const { run, dialog } = useReauth();
   const [method, setMethod] = useState("");
   const [email, setEmail] = useState(r.kind === "registration" ? r.applicant?.emails[0] ?? "" : r.accountEmails[0]?.emailId ?? "");
@@ -73,7 +73,8 @@ function RequestCard({ r, isAdmin, onChanged }: { r: RequestItem; isAdmin: boole
       await run(fn);
       setMsg(ok);
       setRejecting(false);
-      onChanged();
+      // The list reloads and this card may remount (its key includes the status), so the page keeps the message too.
+      onChanged(ok);
     } catch (e) {
       if (!isCancelled(e)) setErr(messageOf(e));
     } finally {
@@ -211,6 +212,7 @@ export function RegistrationsPage() {
   const { account } = useSession();
   const [items, setItems] = useState<RequestItem[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
   const load = () =>
     call<{ requests: RequestItem[] }>("listRegistrationRequests")
       .then((r) => setItems(r.requests))
@@ -228,9 +230,17 @@ export function RegistrationsPage() {
         </div>
         <p className="muted">신청한 사람이 실제로 선출된 담당자인지 교회가 알고 있는 연락처나 대면으로 확인한 뒤 승인해 주세요.</p>
         <ErrorLine msg={err} />
+        {done && (
+          <p className="card ok" role="status">
+            {done}
+          </p>
+        )}
         {items === null ? <p>불러오는 중…</p> : items.length === 0 ? <p className="card">처리할 신청이 없습니다.</p> : null}
         {items?.map((r) => (
-          <RequestCard key={`${r.requestId}-${r.status}`} r={r} isAdmin={account?.accountType === "admin"} onChanged={() => void load()} />
+          <RequestCard key={`${r.requestId}-${r.status}`} r={r} isAdmin={account?.accountType === "admin"} onChanged={(m) => {
+              setDone(m);
+              void load();
+            }} />
         ))}
       </main>
     </StaffLayout>

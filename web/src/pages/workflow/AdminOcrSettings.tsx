@@ -1,6 +1,7 @@
 // /admin/ocr — 영수증 자동 읽기 설정 (design 6.9.9): on/off, daily and monthly limits (code maximums 1,000 / 10,000),
 // this Pacific day's and month's church-wide usage. Changes need a recent sign-in (admin TOTP) and are audited.
 // The model and prompt version are changed by the operator with the settings script, not here.
+// Also shows the monthly 제출값 일치율 (6.9.7: how often a read value was submitted unchanged; not accuracy).
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { PATHS } from "@shared/urls";
@@ -24,6 +25,63 @@ interface OcrSettingsView {
   usage: { day: string; month: string; dayCount: number; monthCount: number };
   maxDailyLimit: number;
   maxMonthlyLimit: number;
+  /** stats/ocr-{month} for recent Pacific months, newest first (counts only). */
+  matchStats?: MonthStats[];
+}
+
+type StatField = "totalCents" | "receiptDate" | "merchant";
+interface MonthStats {
+  month: string;
+  receipts: number;
+  categories: { off: number; noResult: number; unreadable: number; ok: number; partial: number };
+  fields: Record<StatField, { suggested: number; matched: number }>;
+}
+
+const FIELD_TEXT: Record<StatField, string> = { totalCents: "금액", receiptDate: "날짜", merchant: "상호" };
+
+/** "12/15 (80%)" or "—" when nothing was suggested (no denominator). */
+export function matchRateText(c: { suggested: number; matched: number }): string {
+  if (!c.suggested) return "—";
+  return `${c.matched.toLocaleString()}/${c.suggested.toLocaleString()} (${Math.round((c.matched / c.suggested) * 100)}%)`;
+}
+
+function MatchStats({ months }: { months: MonthStats[] }) {
+  return (
+    <section className="card stack" aria-label="제출값 일치율">
+      <h2>제출값 일치율 (달별, 태평양 시간 제출 기준)</h2>
+      <p className="muted">
+        자동으로 읽어 채운 값이 고치지 않고 그대로 제출된 비율입니다. 정확도가 아닙니다(정확도는 정답을 따로 확인한 시범 표본으로 잽니다). 읽어서 값을 채운 영수증만 분모에 넣습니다.
+      </p>
+      <div style={{ overflowX: "auto" }}>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">달</th>
+              <th scope="col">제출 영수증</th>
+              <th scope="col">읽음 / 일부 / 읽지 못함 / 결과 없음 / 켜지 않음</th>
+              {(Object.keys(FIELD_TEXT) as StatField[]).map((f) => (
+                <th key={f} scope="col">{FIELD_TEXT[f]} 일치</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {months.map((m) => (
+              <tr key={m.month}>
+                <th scope="row">{m.month}</th>
+                <td>{m.receipts.toLocaleString()}</td>
+                <td>
+                  {m.categories.ok} / {m.categories.partial} / {m.categories.unreadable} / {m.categories.noResult} / {m.categories.off}
+                </td>
+                {(Object.keys(FIELD_TEXT) as StatField[]).map((f) => (
+                  <td key={f}>{matchRateText(m.fields[f])}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
 }
 
 const msg = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "오류가 발생했습니다.");
@@ -119,6 +177,8 @@ function Inner() {
               이번 달({view.usage.month}) {view.usage.monthCount.toLocaleString()} / {view.settings.monthlyLimit.toLocaleString()}번
             </p>
           </section>
+
+          {view.matchStats && view.matchStats.length > 0 && <MatchStats months={view.matchStats} />}
 
           <form className="card stack" onSubmit={saveLimits}>
             <h2>한도 바꾸기</h2>

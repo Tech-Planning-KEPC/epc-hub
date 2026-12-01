@@ -7,7 +7,8 @@ import { sha256Hex } from "../lib/links";
 import type { ReceiptForReservation } from "../duplicates/reserve";
 import { colorKeepOf } from "./form";
 import { checkFileBytes, downloadPinned, pinUpload, storeCopy, storedFileName, type StoredCopy } from "./files";
-import type { FileRef, NormalizedForm } from "./form";
+import type { ClaimFormInput, FileRef, NormalizedForm } from "./form";
+import { parseRunRef, type StatReceipt } from "../ocr/stats";
 import type { FileFact } from "./decisions";
 import type { SlotDoc } from "./types";
 
@@ -225,4 +226,24 @@ export function contactDoc(form: NormalizedForm) {
     payeeAddress: form.payee?.address ?? null,
     effectiveAddress: form.effectiveAddress,
   };
+}
+
+/**
+ * 6.9.7 statistics input per receipt: the card's runRef (as sent; checked by parseRunRef), its submitted NEW slots
+ * with the original upload path and pinned upload generation, and the submitted values. `input` and `form` list the
+ * receipts in the same order (validateForm keeps it).
+ */
+export function statReceipts(input: ClaimFormInput, form: NormalizedForm, newFiles: Map<string, NewFile>): StatReceipt[] {
+  return form.receipts.map((r, i) => {
+    const raw = input.receipts[i]?.receiptId === r.receiptId ? input.receipts[i].runRef : undefined;
+    return {
+      runRef: parseRunRef(raw),
+      slots: r.files.flatMap((f) => {
+        if (!("slotId" in f)) return [];
+        const n = newFiles.get(f.slotId);
+        return n ? [{ slotId: f.slotId, path: n.uploadPath, generation: n.uploadGeneration }] : [];
+      }),
+      submitted: { totalCents: r.receiptAmountCents, receiptDate: r.receiptDate, merchant: r.noMerchant ? null : r.merchant },
+    };
+  });
 }

@@ -21,6 +21,21 @@ import {
   type UiReceipt,
 } from "../lib/formModel";
 import { grayPreviewPixels, releaseCanvas } from "../lib/images";
+import {
+  PROV_TEXT,
+  isMixedCard,
+  koreanDateText,
+  markManual,
+  needsConfirm,
+  phaseText,
+  provOf,
+  readValueText,
+  readablePhotos,
+  renewVisible,
+  retryVisible,
+  suggestionFor,
+  type OcrField,
+} from "../lib/ocrState";
 import type { ScannerProps } from "./Scanner";
 
 /**
@@ -72,7 +87,22 @@ interface Props {
   ownDup?: OwnCheckResult | null;
   /** [이 영수증 빼기]: drop this card (the only card is replaced by an empty one). */
   onDropReceipt?: () => void;
+  /** 6.9 auto-read actions for this card (absent when the feature is not offered). */
+  ocr?: OcrCardUi | null;
 }
+
+export interface OcrCardUi {
+  /** Clock for the [다시 읽기] visibility (retryAfter). */
+  now: number;
+  /** The switch is on (status lines and read buttons are shown only then). */
+  on: boolean;
+  onConfirm: () => void;
+  onApply: (f: OcrField) => void;
+  onRetry: () => void;
+  onRenew: () => void;
+}
+
+export const receiptCardDomId = (receiptId: string) => `receipt-card-${receiptId}`;
 
 
 const isCardDrag = (e: DragEvent) => Array.from(e.dataTransfer.types).includes(CARD_DRAG_TYPE);
@@ -85,7 +115,8 @@ const isAfter = (e: DragEvent<HTMLElement>) => {
 export function ReceiptCard(p: Props) {
   const r = p.receipt;
   // Changing date, amount or merchant clears [계속 청구] (6.10 처리 흐름 6); the old check result goes stale too.
-  const set = (patch: Partial<UiReceipt>) => p.onChange(withOwnDupReset(r, patch));
+  // Fields the user changes become 직접 입력 (6.9.1 입력칸의 출처).
+  const set = (patch: Partial<UiReceipt>) => p.onChange(markManual(r, withOwnDupReset(r, patch)));
   const own = p.ownDup ? ownDupNotice(p.ownDup) : null;
   const ownKind = p.ownDup?.matches.some((m) => m.strength === "strong") ? "own_strong" : "own_weak";
   const camRef = useRef<HTMLInputElement>(null);
@@ -124,6 +155,8 @@ export function ReceiptCard(p: Props) {
   return (
     <section
       ref={cardRef}
+      id={receiptCardDomId(r.receiptId)}
+      tabIndex={-1}
       className={`card receipt-card${p.conflicts.length ? " has-conflict" : ""}${p.dragging ? " dragging" : ""}${p.dropMark ? ` drop-${p.dropMark}` : ""}`}
       aria-label={`영수증 ${p.index + 1}`}
       onDragOver={(e) => {
@@ -307,14 +340,32 @@ export function ReceiptCard(p: Props) {
 
         <div className="receipt-fields">
           <div className="field">
-            <label>영수증 날짜</label>
-            <input type="date" max={today} value={r.receiptDate} onChange={(e) => set({ receiptDate: e.target.value })} />
+            <label htmlFor={`${r.receiptId}-date`}>영수증 날짜</label>
+            <input
+              id={`${r.receiptId}-date`}
+              type="date"
+              max={today}
+              value={r.receiptDate}
+              aria-describedby={`${r.receiptId}-receiptDate-prov`}
+              onChange={(e) => set({ receiptDate: e.target.value })}
+            />
+            {r.receiptDate && <span className="hint">{koreanDateText(r.receiptDate)}</span>}
+            <OcrFieldNote r={r} f="receiptDate" ocr={p.ocr} />
             {old && <span className="hint warn">1년 넘은 영수증입니다.</span>}
             {has("receiptDate") && <span className="err">{problems.find((x) => x.field === "receiptDate")?.text}</span>}
           </div>
           <div className="field">
-            <label>상호 (가게 이름)</label>
-            <input value={r.noMerchant ? "" : r.merchant} disabled={r.noMerchant} maxLength={LIMITS.merchantMaxLen} placeholder="예: Costco" onChange={(e) => set({ merchant: e.target.value })} />
+            <label htmlFor={`${r.receiptId}-merchant`}>상호 (가게 이름)</label>
+            <input
+              id={`${r.receiptId}-merchant`}
+              value={r.noMerchant ? "" : r.merchant}
+              disabled={r.noMerchant}
+              maxLength={LIMITS.merchantMaxLen}
+              placeholder="예: Costco"
+              aria-describedby={`${r.receiptId}-merchant-prov`}
+              onChange={(e) => set({ merchant: e.target.value })}
+            />
+            <OcrFieldNote r={r} f="merchant" ocr={p.ocr} />
             <label className="row" style={{ fontWeight: 400 }}>
               <input type="checkbox" checked={r.noMerchant} onChange={(e) => set({ noMerchant: e.target.checked })} />
               상호 없음 (상호가 없거나 읽을 수 없는 증빙, 재정부가 확인합니다)
@@ -322,8 +373,16 @@ export function ReceiptCard(p: Props) {
             {has("merchant") && <span className="err">{problems.find((x) => x.field === "merchant")?.text}</span>}
           </div>
           <div className="field">
-            <label>영수증 금액 (영수증에 찍힌 총액, $)</label>
-            <input inputMode="decimal" placeholder="0.00" value={r.receiptAmount} onChange={(e) => set({ receiptAmount: e.target.value })} />
+            <label htmlFor={`${r.receiptId}-amount`}>영수증 금액 (영수증에 찍힌 총액, $)</label>
+            <input
+              id={`${r.receiptId}-amount`}
+              inputMode="decimal"
+              placeholder="0.00"
+              value={r.receiptAmount}
+              aria-describedby={`${r.receiptId}-receiptAmount-prov`}
+              onChange={(e) => set({ receiptAmount: e.target.value })}
+            />
+            <OcrFieldNote r={r} f="receiptAmount" ocr={p.ocr} />
             {has("receiptAmount") && <span className="err">{problems.find((x) => x.field === "receiptAmount")?.text}</span>}
           </div>
 
@@ -399,6 +458,7 @@ export function ReceiptCard(p: Props) {
           </p>
         </div>
       </div>
+      {p.ocr && <OcrCardPanel r={r} ocr={p.ocr} onOpenFile={p.onOpenFile} />}
       {scanFile && (
         <Suspense fallback={<div role="status" className="muted">스캐너 준비 중…</div>}>
           <Scanner
@@ -448,4 +508,93 @@ function GrayPreview({ src, maxSide, label, style }: { src: string; maxSide: num
     };
   }, [src, maxSide]);
   return <canvas ref={ref} role="img" aria-label={label} style={style} />;
+}
+
+/**
+ * Field provenance as text (never colour only) + the read value when it differs from a filled field (6.9.1). The
+ * merchant is rendered as plain text by React (never as HTML).
+ */
+function OcrFieldNote({ r, f, ocr }: { r: UiReceipt; f: OcrField; ocr?: OcrCardUi | null }) {
+  const prov = provOf(r, f);
+  const id = `${r.receiptId}-${f}-prov`;
+  const showManual = prov === "manual" && !!r.ocr?.read;
+  const sug = ocr ? suggestionFor(r, f) : null;
+  return (
+    <>
+      {(prov !== "manual" || showManual) && (
+        <span id={id} className={`ocr-prov ocr-prov-${prov}`}>
+          {PROV_TEXT[prov]}
+        </span>
+      )}
+      {prov === "manual" && !showManual && <span id={id} hidden />}
+      {sug !== null && ocr && (
+        <span className="ocr-suggest">
+          {isMixedCard(r) ? "새 사진에서 읽은 값" : "영수증에서 읽은 값"}: <span className="ocr-value">{readValueText(f, sug)}</span>{" "}
+          <button type="button" className="btn ghost" onClick={() => ocr.onApply(f)}>
+            사진과 일치, 적용
+          </button>
+        </span>
+      )}
+    </>
+  );
+}
+
+/** Card-level auto-read status, [다시 읽기] / [새로 읽기], and the photo + values check with [사진과 확인했습니다]. */
+function OcrCardPanel({ r, ocr, onOpenFile }: { r: UiReceipt; ocr: OcrCardUi; onOpenFile: (f: UiFile) => void }) {
+  const text = ocr.on ? phaseText(r.ocr) : null;
+  const confirm = needsConfirm(r);
+  const photos = readablePhotos(r);
+  const mixed = isMixedCard(r);
+  return (
+    <>
+      {text && (
+        <p className="muted ocr-status" role="status" aria-live="polite" style={{ margin: 0 }}>
+          {text}{" "}
+          {ocr.on && retryVisible(r.ocr, ocr.now) && (
+            <button type="button" className="btn ghost" onClick={ocr.onRetry}>
+              다시 읽기
+            </button>
+          )}
+          {ocr.on && renewVisible(r.ocr) && (
+            <button type="button" className="btn ghost" onClick={ocr.onRenew}>
+              새로 읽기
+            </button>
+          )}
+        </p>
+      )}
+      {confirm && (
+        <div className="ocr-confirm" role="group" aria-label="자동 입력 확인">
+          <p style={{ margin: "0 0 0.4rem" }}>
+            <strong>자동 입력 · 확인 필요</strong> 사진과 값을 대조해 주세요.{mixed ? " (새 사진에서 읽은 값)" : ""}
+          </p>
+          <div className="ocr-confirm-body">
+            <div className="ocr-confirm-photos">
+              {photos.map((f, i) => (
+                <button key={f.key} type="button" className="thumb-open" onClick={() => onOpenFile(f)} aria-label={`사진 ${i + 1} 크게 보기`}>
+                  {f.previewUrl ? <img src={f.previewUrl} alt={`영수증 사진 ${i + 1}`} /> : <span>사진</span>}
+                </button>
+              ))}
+            </div>
+            <dl className="ocr-confirm-values">
+              <dt>금액</dt>
+              <dd>
+                {r.receiptAmount ? readValueText("receiptAmount", r.receiptAmount) : "(비어 있음)"} <span className="muted">· {PROV_TEXT[provOf(r, "receiptAmount")]}</span>
+              </dd>
+              <dt>날짜</dt>
+              <dd>
+                {r.receiptDate ? koreanDateText(r.receiptDate) : "(비어 있음)"} <span className="muted">· {PROV_TEXT[provOf(r, "receiptDate")]}</span>
+              </dd>
+              <dt>상호</dt>
+              <dd>
+                {r.noMerchant ? "[상호 없음]" : r.merchant || "(비어 있음)"} <span className="muted">· {PROV_TEXT[provOf(r, "merchant")]}</span>
+              </dd>
+            </dl>
+          </div>
+          <button type="button" className="btn primary" onClick={ocr.onConfirm}>
+            사진과 확인했습니다
+          </button>
+        </div>
+      )}
+    </>
+  );
 }

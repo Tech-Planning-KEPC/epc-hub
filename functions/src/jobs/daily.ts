@@ -12,6 +12,7 @@ import { coarseCutoffMs, daysSince } from "./days";
 import { enqueueOnce, mailEventExists } from "./mail";
 import { processRejectedClaims } from "./rejected";
 import { missingScanJobs } from "./scanJobs";
+import { reprocessOcrStatEvents } from "../ocr/stats";
 import { eachIsolated, PartialFailure, type JobCtx, type Task } from "./runner";
 
 export const STALE_APPROVAL_DAYS = 7;
@@ -252,6 +253,14 @@ export async function stuckScanJobs(ctx: JobCtx) {
   return out;
 }
 
+// ---------- auto-read statistics events not processed by the trigger (6.9.7) ----------
+
+export async function ocrStatEventsReprocess(ctx: JobCtx) {
+  const out = await reprocessOcrStatEvents(ctx.nowMs);
+  if (out.failed) throw new PartialFailure(`${out.failed} ocr stat event(s) failed`, out);
+  return out;
+}
+
 export const DAILY_TASKS: Task[] = [
   { name: "depositReminders", run: depositReminders },
   { name: "rejectedClaims", run: processRejectedClaims },
@@ -266,4 +275,6 @@ export const DAILY_TASKS: Task[] = [
   { name: "mailFailuresSummary", run: mailFailuresSummary },
   { name: "missingScanJobs", run: missingScanJobs },
   { name: "stuckScanJobs", run: stuckScanJobs },
+  // 6.9.7: auto-read statistics events left unprocessed for over 10 minutes (the trigger failed or never ran).
+  { name: "ocrStatEvents", run: ocrStatEventsReprocess },
 ];

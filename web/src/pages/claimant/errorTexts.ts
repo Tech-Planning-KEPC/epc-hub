@@ -55,4 +55,10 @@ registerErrorTexts({
   receipt_url_unavailable: "지금은 영수증을 열 수 없습니다. 잠시 뒤 다시 시도해 주세요.",
   file_not_found: "파일을 찾을 수 없습니다.",
   token_required: "링크가 필요합니다.",
+  // 6.9 receipt auto-read (shown as small text under the card; never a dialog).
+  ocr_slot_unavailable: "이 사진은 자동으로 읽을 수 없습니다. 직접 입력해 주세요",
+  ocr_pdf_unsupported: "PDF는 자동으로 읽지 않습니다. 직접 입력해 주세요",
+  ocr_retry_not_allowed: "더 다시 읽을 수 없습니다. 직접 입력해 주세요",
+  ocr_duplicate_slot: "같은 사진이 두 번 들어 있습니다. 직접 입력해 주세요",
+  ocr_internal: "자동으로 읽지 못했습니다. 직접 입력해 주세요",
 });

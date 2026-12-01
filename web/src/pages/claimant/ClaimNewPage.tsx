@@ -8,7 +8,7 @@ import { Link } from "react-router-dom";
 import { call, ApiError } from "../../lib/api";
 import { createDraftPreparer, ensureAnonymous, newPrepareRequestId, type DraftPreparer, type PrepPhase } from "./lib/anon";
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
-import { emptyForm, textOnly, toServerForm, type UiFile, type UiForm } from "./lib/formModel";
+import { emptyForm, textOnly, toServerForm, type OwnCheckResult, type UiFile, type UiForm } from "./lib/formModel";
 import { clearClaimantInfo, clearFormText, loadClaimantInfo, loadFormText, saveClaimantInfo, saveFormText, wipeAll } from "./lib/local";
 import { EmailVerify } from "./components/EmailVerify";
 import { ClaimForm } from "./components/ClaimForm";
@@ -39,6 +39,9 @@ export default function ClaimNewPage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [done, setDone] = useState<{ claimNo: string } | null>(null);
+  // 6.9.1 기능 표시: createDraft's ocrAvailable (missing = false: the auto-read switch is hidden).
+  const [ocrAvailable, setOcrAvailable] = useState(false);
+  const [ownDup, setOwnDup] = useState<Record<string, OwnCheckResult | null>>({});
 
   // Anonymous session + draft. The same prepare-request id is reused for every attempt (one draft per screen).
   useEffect(() => {
@@ -46,7 +49,8 @@ export default function ClaimNewPage() {
       requestId: requestId.current,
       prepare: async (prepareRequestId) => {
         await ensureAnonymous();
-        const d = await call<{ draftId: string }>("createDraft", { prepareRequestId });
+        const d = await call<{ draftId: string; ocrAvailable?: boolean }>("createDraft", { prepareRequestId });
+        setOcrAvailable(d.ocrAvailable === true);
         return d.draftId;
       },
       onState: (st) => {
@@ -182,7 +186,9 @@ export default function ClaimNewPage() {
           )}
         </div>
       )}
-      {draftId && step === "form" && (
+      {/* Kept mounted (hidden) on the review step so auto-read and own-claim state survive [고치기]. */}
+      {draftId && (step === "form" || step === "review") && (
+        <div hidden={step !== "form"}>
         <ClaimForm
           draftId={draftId}
           codes={codes}
@@ -200,10 +206,13 @@ export default function ClaimNewPage() {
             window.scrollTo({ top: 0 });
           }}
           nextLabel="확인 화면으로"
+          ocrAvailable={ocrAvailable}
+          onOwnDupChange={setOwnDup}
         />
+        </div>
       )}
       {step === "review" && (
-        <ReviewPanel form={form} codes={codes} busy={busy} submitLabel="제출하기" onBack={() => setStep("form")} onSubmit={submit} error={submitError} />
+        <ReviewPanel form={form} codes={codes} busy={busy} submitLabel="제출하기" onBack={() => setStep("form")} onSubmit={submit} error={submitError} ownDup={ownDup} />
       )}
       {step !== "email" && step !== "done" && deviceSettings}
       {step === "done" && done && (

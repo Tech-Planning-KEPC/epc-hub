@@ -20,7 +20,9 @@ import { releaseSlot, uploadReceiptFile } from "../lib/upload";
 import { PrepareError } from "../lib/images";
 import { errorText } from "../../../lib/errors";
 import { ApiError } from "../../../lib/api";
-import { ReceiptCard, type ConflictKind } from "./ReceiptCard";
+import { ReceiptCard, receiptCardDomId, type ConflictKind } from "./ReceiptCard";
+import { useReceiptOcr } from "../lib/useReceiptOcr";
+import { OCR_NOTICE_TEXT, OCR_OFF_SAVE_FAILED_TEXT, cardsNeedingConfirm } from "../lib/ocrState";
 import { ClaimantSection } from "./ClaimantSection";
 import { dropIndex, moveTo } from "../lib/reorder";
 
@@ -40,6 +42,10 @@ interface Props {
   onKeptFilesChanged?: (keptFileIds: string[]) => void;
   onNext: () => void;
   nextLabel: string;
+  /** 6.9.1 기능 표시: ocrAvailable from createDraft / startClaimRevision / getClaimForEdit (false or missing: hidden). */
+  ocrAvailable?: boolean;
+  /** The current 6.10 own-claim results per card (shown again on the review screen). */
+  onOwnDupChange?: (m: Record<string, OwnCheckResult | null>) => void;
 }
 
 export function ClaimForm(p: Props) {
@@ -68,7 +74,7 @@ export function ClaimForm(p: Props) {
       const key = newKey("f");
       updateReceipt(rid, (r) => ({ ...r, files: [...r.files, { key, kind: "new", contentType: file.type, sizeBytes: file.size, status: "uploading" }] }));
       uploadReceiptFile(p.draftId, file)
-        .then((u) => updateFile(key, { status: "done", slotId: u.slotId, contentType: u.contentType, sizeBytes: u.sizeBytes, sha256: u.sha256, previewUrl: u.previewUrl }))
+        .then((u) => updateFile(key, { status: "done", slotId: u.slotId, contentType: u.contentType, sizeBytes: u.sizeBytes, sha256: u.sha256, previewUrl: u.previewUrl, generation: u.generation }))
         .catch((e) => {
           const reason = e instanceof PrepareError ? e.reason : e instanceof ApiError ? e.reason : "upload_failed";
           updateFile(key, { status: "error", error: reason === "upload_failed" ? "올리지 못했습니다. 다시 시도해 주세요." : errorText(reason) });
@@ -206,6 +212,21 @@ export function ClaimForm(p: Props) {
     return x && x.sig === ownDupSignature(r) && ownDupReady(r) ? x.res : null;
   };
 
+  // Report the current own-claim notice per card (the review screen shows it next to the [계속 청구] reason).
+  const ownReport = JSON.stringify(form.receipts.map((r) => [r.receiptId, ownFor(r)]));
+  useEffect(() => {
+    p.onOwnDupChange?.(Object.fromEntries(JSON.parse(ownReport) as [string, OwnCheckResult | null][]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownReport]);
+
+  // 6.9 receipt auto-read (off by default; nothing is sent before [켜기] in this draft).
+  const ocr = useReceiptOcr({ draftId: p.draftId, available: !!p.ocrAvailable, publicDevice: p.publicDevice, form, setForm });
+  const toConfirm = cardsNeedingConfirm(form);
+  const [confirmMsg, setConfirmMsg] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toConfirm.length) setConfirmMsg(null);
+  }, [toConfirm.length]);
+
   const problems = formProblems(form);
   const total = totalCents(form);
   const conflictsFor = (rid: string) => [...new Set([...(p.serverConflicts[rid] ?? []), ...(draftConflicts[rid] ?? [])])];
@@ -234,6 +255,44 @@ export function ClaimForm(p: Props) {
         </div>
       </section>
 
+      {ocr.available && (
+        <section className="card stack ocr-switch" aria-label="사진 자동 읽기">
+          <label className="row">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-checked={ocr.on}
+              checked={ocr.on}
+              disabled={ocr.busy || (ocr.offFailed && !ocr.on)}
+              onChange={(e) => (e.target.checked ? ocr.openPrompt() : ocr.turnOff())}
+            />
+            사진 자동 읽기 {ocr.on ? "(켜짐)" : "(꺼짐)"}
+          </label>
+          <p className="muted" style={{ margin: 0 }}>
+            켜면 올린 사진에서 날짜·금액·상호를 읽어 빈 칸을 채웁니다. 채운 값은 사진과 확인해야 제출됩니다.
+          </p>
+          {ocr.prompt && !ocr.on && (
+            <div className="ocr-notice" role="dialog" aria-label="사진 자동 읽기 안내">
+              <p style={{ margin: "0 0 0.5rem" }}>{OCR_NOTICE_TEXT}</p>
+              <div className="row">
+                <button type="button" className={ocr.highlight ? "btn primary" : "btn"} disabled={ocr.busy || ocr.offFailed} onClick={ocr.turnOn}>
+                  켜기
+                </button>
+                <button type="button" className="btn" disabled={ocr.busy} onClick={ocr.turnOff}>
+                  끄기
+                </button>
+              </div>
+            </div>
+          )}
+          {ocr.message && <p className="warn" style={{ margin: 0 }}>{ocr.message}</p>}
+          {ocr.offFailed && (
+            <p className="warn" role="alert" style={{ margin: 0 }}>
+              {OCR_OFF_SAVE_FAILED_TEXT}
+            </p>
+          )}
+        </section>
+      )}
+
       {form.receipts.map((r, i) => (
         <ReceiptCard
           key={r.receiptId}
@@ -260,6 +319,18 @@ export function ClaimForm(p: Props) {
           onOpenFile={p.onOpenFile}
           ownDup={ownFor(r)}
           onDropReceipt={() => removeReceipt(r)}
+          ocr={
+            ocr.available
+              ? {
+                  now: ocr.now,
+                  on: ocr.on,
+                  onConfirm: () => ocr.confirm(r.receiptId),
+                  onApply: (f) => ocr.apply(r.receiptId, f),
+                  onRetry: () => ocr.retry(r.receiptId),
+                  onRenew: () => ocr.renew(r.receiptId),
+                }
+              : null
+          }
         />
       ))}
       {form.receipts.length < LIMITS.receiptsPerClaim && (
@@ -285,6 +356,12 @@ export function ClaimForm(p: Props) {
         </div>
       )}
 
+      {confirmMsg && (
+        <div className="card warn" role="alert">
+          {confirmMsg}
+        </div>
+      )}
+
       <div className="action-bar claim-total-bar">
         <div className="claim-total">
           영수증 {form.receipts.length}개 · 청구 합계 <strong>{formatCents(total)}</strong>
@@ -292,6 +369,14 @@ export function ClaimForm(p: Props) {
         <button
           className="btn primary"
           onClick={() => {
+            // 6.9.1 제출 전 막기: auto-read values still to be checked stop here and the first such card gets focus.
+            if (toConfirm.length) {
+              setConfirmMsg(`확인이 필요한 영수증 ${toConfirm.length}개`);
+              const el = document.getElementById(receiptCardDomId(toConfirm[0].receiptId));
+              el?.scrollIntoView({ behavior: "smooth", block: "start" });
+              el?.focus({ preventScroll: true });
+              return;
+            }
             setShowErrors(true);
             if (!problems.length && !unavailable.size) p.onNext();
             else window.scrollTo({ top: 0, behavior: "smooth" });
