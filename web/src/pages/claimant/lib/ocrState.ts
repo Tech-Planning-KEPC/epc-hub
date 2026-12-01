@@ -400,6 +400,17 @@ export function readValueText(f: OcrField, v: string): string {
 /** In normal mode a device that turned it on before (same notice version) only highlights [켜기]; public mode never. */
 export const highlightOn = (publicDevice: boolean, remembered: string | null) => !publicDevice && remembered === OCR_NOTICE_VERSION;
 
+/**
+ * The screen's last known consent gen (6.9.1 동의 세대): the larger of what it holds and a newer server answer
+ * (createDraft / startClaimRevision / getClaimForEdit `ocrConsentGen`, setOcrConsent replies). The gen never goes
+ * down on the server, so a smaller or missing value never lowers it. Seeding only avoids a needless refusal of the
+ * first [켜기] after a reload or remount; the screen still opens off.
+ */
+export function latestConsentGen(held: number | null | undefined, incoming: number | null | undefined): number {
+  const ok = (g: number | null | undefined) => (typeof g === "number" && Number.isSafeInteger(g) && g >= 0 ? g : 0);
+  return Math.max(ok(held), ok(incoming));
+}
+
 let reqSeq = 0;
 /** Request ids for setOcrConsent / suggestReceiptFields (server: /^[A-Za-z0-9_-]{8,64}$/). */
 export function newOcrRequestId(prefix = "q"): string {

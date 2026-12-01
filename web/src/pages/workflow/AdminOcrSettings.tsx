@@ -1,6 +1,7 @@
 // /admin/ocr — 영수증 자동 읽기 설정 (design 6.9.9): on/off, daily and monthly limits (code maximums 1,000 / 10,000),
 // this Pacific day's and month's church-wide usage. Changes need a recent sign-in (admin TOTP) and are audited.
-// The model and prompt version are changed by the operator with the settings script, not here.
+// The model and prompt version are changed by the operator with the settings script, not here (shown read-only;
+// adminUpdateOcrSettings refuses them: scripts/seed-settings.ts --ocr-model / --ocr-prompt-version).
 // Also shows the monthly 제출값 일치율 (6.9.7: how often a read value was submitted unchanged; not accuracy).
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -15,8 +16,7 @@ export const ADMIN_OCR_PATH = "/admin/ocr";
 registerErrorTexts({
   ocr_daily_limit_too_high: "하루 한도는 1,000번을 넘을 수 없습니다.",
   ocr_monthly_limit_too_high: "한 달 한도는 10,000번을 넘을 수 없습니다.",
-  ocr_model_not_allowed: "허용되지 않은 모델입니다.",
-  ocr_prompt_version_unknown: "알 수 없는 지시문 버전입니다.",
+  ocr_model_operator_only: "모델과 지시문 버전은 운영자가 설정 스크립트로 바꿉니다.",
 });
 
 interface OcrSettingsView {

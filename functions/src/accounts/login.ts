@@ -104,6 +104,8 @@ export const getLoginEmailDef = defineCallable({ schema: z.object({ loginId: z.s
 // ---------- initialLogin / verifyInitialLogin (9.2 로그인 메일 확인) ----------
 
 export const INITIAL_LOGIN_MIN_MS = 300;
+/** verifyInitialLogin floor: covers a read + commit transaction so fake and real challenge ids look the same. */
+export const VERIFY_INITIAL_MIN_MS = 300;
 export const INITIAL_CODE_MINUTES = LIMITS.emailCodeMinutes;
 export const INITIAL_CODE_MAX_ATTEMPTS = LIMITS.emailCodeMaxAttempts;
 
@@ -216,7 +218,9 @@ export function challengeStillValid(c: InitialChallengeDoc, challengeId: string,
 
 export const verifyInitialLoginDef = defineCallable(
   { schema: z.object({ challengeId: z.string().min(1).max(64), code: z.string().max(12) }) },
-  async (data, req) => {
+  // Timing floor (9.2 같은 응답): a never-stored challenge id and a real one must answer in indistinguishable time,
+  // or the latency would reveal whether initialLogin really sent a code.
+  async (data, req) => withMinTime(VERIFY_INITIAL_MIN_MS, async () => {
     await hitLimits([
       { key: `initialVerify:ip:${clientIp(req)}`, max: 30, windowSeconds: 3600 },
       { key: `initialVerify:all`, max: 2000, windowSeconds: 86400 },
@@ -266,7 +270,7 @@ export const verifyInitialLoginDef = defineCallable(
       loginEmail: out.c.loginId,
       expiresAt: out.exp * 1000,
     };
-  },
+  }),
 );
 
 // ---------- beforeSignIn (Identity Platform blocking function) ----------

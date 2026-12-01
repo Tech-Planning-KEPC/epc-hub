@@ -162,6 +162,36 @@ async function waitOperation(api, opUrl, { intervalMs = 2000, timeoutMs = 120000
   }
 }
 
+/** The deployed URL of a Cloud Functions v2 function resource (serviceConfig.uri, else url), or "". */
+function functionUri(fn) {
+  return String((fn && ((fn.serviceConfig && fn.serviceConfig.uri) || fn.url)) || "");
+}
+
+/**
+ * Set KEY=value in the text of a dotenv file (functions/.env.<projectId>): replace the existing line (the first;
+ * later duplicates are dropped) or append one. Other lines are kept as they are. Returns { text, changed, before }.
+ */
+function setEnvLine(text, key, value) {
+  const lines = String(text || "").split("\n");
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  const re = new RegExp(`^\\s*${key}\\s*=`);
+  let before = null;
+  const out = [];
+  for (const l of lines) {
+    if (re.test(l)) {
+      if (before === null) {
+        before = l.slice(l.indexOf("=") + 1).trim();
+        out.push(`${key}=${value}`);
+      }
+      continue;
+    }
+    out.push(l);
+  }
+  if (before === null) out.push(`${key}=${value}`);
+  const next = out.join("\n") + "\n";
+  return { text: next, changed: next !== String(text || ""), before };
+}
+
 /** Parse argv into { positional, flags }. */
 function parseArgs(argv) {
   const positional = [];
@@ -170,4 +200,4 @@ function parseArgs(argv) {
   return { positional, flags };
 }
 
-module.exports = { makeApi, mergeBindings, removeMembers, updatePolicy, eventarcTargets, mergeLifecycleRule, hasLifecycleRule, waitOperation, parseArgs };
+module.exports = { makeApi, mergeBindings, removeMembers, updatePolicy, eventarcTargets, mergeLifecycleRule, hasLifecycleRule, waitOperation, parseArgs, functionUri, setEnvLine };

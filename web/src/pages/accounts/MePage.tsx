@@ -233,7 +233,7 @@ function LoginMailCheck({ me, prompt, onDone, onLater }: { me: MeInfo; prompt: b
     try {
       await run(() => call("verifyLoginEmailCheck", { checkId, code: code.trim() }));
       setCheckId(null);
-      setMsg("확인되었습니다. 로그인 메일로도 알림을 받습니다.");
+      // The card unmounts once getMyAccount reports loginMailVerified, so MePage shows the confirmation.
       onDone();
     } catch (ex) {
       if (!isCancelled(ex)) setErr(messageOf(ex));
@@ -284,6 +284,7 @@ export function MePage() {
   const loc = useLocation() as { state?: { loginMailPrompt?: boolean; from?: string } };
   const [me, setMe] = useState<MeInfo | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [loginMailDone, setLoginMailDone] = useState(false);
   const loadMe = () => call<MeInfo>("getMyAccount").then(setMe).catch(() => undefined);
   useEffect(() => {
     void loadMe();
@@ -298,11 +299,24 @@ export function MePage() {
             me={me}
             prompt={prompt && !!me.loginMailPrompt}
             onDone={() => {
+              setLoginMailDone(true);
               void loadMe();
               setReloadKey((k) => k + 1);
             }}
             onLater={() => nav(loc.state?.from ?? PATHS.approverQueue, { replace: true })}
           />
+        )}
+        {loginMailDone && me?.loginMailVerified && (
+          <div className="card">
+            <p className="ok" style={{ marginTop: 0 }}>확인되었습니다. 로그인 메일로도 알림을 받습니다.</p>
+            {prompt && (
+              <div className="row">
+                <button className="btn primary" onClick={() => nav(loc.state?.from ?? PATHS.approverQueue, { replace: true })}>
+                  계속
+                </button>
+              </div>
+            )}
+          </div>
         )}
         <Profile key={account?.accountId} me={me} />
         <NotifyEmails reloadKey={reloadKey} onChanged={() => void loadMe()} />

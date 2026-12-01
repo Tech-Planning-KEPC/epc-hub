@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../src/mail/contract", () => ({ reexpandNoRecipientEvents: vi.fn(async () => undefined) }));
 
 import { db, Timestamp } from "../../src/lib/firebase";
-import { getLoginEmailDef, getMyAccountDef, initialLoginDef, INITIAL_LOGIN_MIN_MS, verifyInitialLoginDef } from "../../src/accounts/login";
+import { getLoginEmailDef, getMyAccountDef, initialLoginDef, INITIAL_LOGIN_MIN_MS, VERIFY_INITIAL_MIN_MS, verifyInitialLoginDef } from "../../src/accounts/login";
 import {
   defaultLoginId,
   isTemporaryFormat,
@@ -156,8 +156,13 @@ describe("initial login with login mail code (9.2)", () => {
       expect(shape(x)).toEqual(shape(r));
     }
     expect(await mailsOfType("initial_login_code")).toHaveLength(1);
-    // A fake challenge id is never stored and fails like any wrong code.
+    // A fake challenge id is never stored and fails like any wrong code, with the same timing floor as a real one.
+    const tv = Date.now();
     await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: "A".repeat(20), code: "123456" })), "initial_code_invalid");
+    expect(Date.now() - tv).toBeGreaterThanOrEqual(VERIFY_INITIAL_MIN_MS - 5);
+    const tr = Date.now();
+    await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: r.challengeId, code: "12345" })), "initial_code_invalid");
+    expect(Date.now() - tr).toBeGreaterThanOrEqual(VERIFY_INITIAL_MIN_MS - 5);
   });
 
   it("wrong code counts attempts and initial-login failures; 5 attempts lock; expiry; resend voids the old challenge", async () => {

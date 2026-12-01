@@ -10,9 +10,11 @@ import { db, Timestamp } from "../../src/lib/firebase";
 import { expIn, signToken } from "../../src/lib/links";
 import { getOcrSettings } from "../../src/ocr/settings";
 import { seedOcrSettings } from "../../../scripts/seed-settings.ts";
+import { operatorSetOcrModel } from "../../src/ocr/operator";
+import { OCR_ALLOWED_MODELS } from "../../src/ocr/constants";
 import { fake } from "../claimant/fakes";
 import { H, form, jpeg, latestCode, receipt, req as creq, seedOrg, upload, verifiedDraft } from "../claimant/util";
-import { OH, enableOcr, errReason, resetAll } from "./util";
+import { OH, consentOff, consentOn, enableOcr, errReason, resetAll } from "./util";
 
 let adminUid: string;
 const asAdmin = <T>(data: T, opts: { totp?: boolean; authTimeSec?: number } = {}) =>
@@ -53,9 +55,36 @@ describe("adminUpdateOcrSettings", () => {
   it("limits above the code maximums, unknown models and prompt versions are refused", async () => {
     expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ dailyLimit: 1001 })))).toBe("ocr_daily_limit_too_high");
     expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ monthlyLimit: 10001 })))).toBe("ocr_monthly_limit_too_high");
-    expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ model: "gemini-ultra" })))).toBe("ocr_model_not_allowed");
-    expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ promptVersion: "p9" })))).toBe("ocr_prompt_version_unknown");
+    // 6.9.9: the model and prompt version are operator-only (settings script); even an allowed value is refused.
+    expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ model: "gemini-ultra" })))).toBe("ocr_model_operator_only");
+    expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ model: "gemini-3.1-flash-lite" })))).toBe("ocr_model_operator_only");
+    expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ promptVersion: "ocr-prompt-v1", enabled: true })))).toBe("ocr_model_operator_only");
+    expect((await db.doc("settings/ocr").get()).exists).toBe(false);
     expect(await OH.adminUpdateOcrSettings(asAdmin({ dailyLimit: 1000, monthlyLimit: 10000 }))).toMatchObject({ settings: { dailyLimit: 1000, monthlyLimit: 10000 } });
+  });
+
+  it("operator model / prompt change (settings script): validated, generation +1 only on a real change, audited", async () => {
+    await expect(operatorSetOcrModel({ model: "gemini-3.1-flash-lite", operator: "op@kepc.org" })).rejects.toThrow(/missing/);
+    await seedOcrSettings(db);
+    await expect(operatorSetOcrModel({ model: "gemini-ultra", operator: "op@kepc.org" })).rejects.toThrow(/not allowed/);
+    await expect(operatorSetOcrModel({ promptVersion: "p9", operator: "op@kepc.org" })).rejects.toThrow(/unknown prompt/);
+    await expect(operatorSetOcrModel({ operator: "op@kepc.org" })).rejects.toThrow();
+    // Same values: nothing written, generation kept.
+    expect(await operatorSetOcrModel({ model: "gemini-3.1-flash-lite", promptVersion: "ocr-prompt-v1", operator: "op@kepc.org" })).toMatchObject({ changed: [] });
+    expect((await getOcrSettings()).generation).toBe(1);
+    // A real change (simulated: the doc holds another value) bumps the generation once and is audited.
+    await db.doc("settings/ocr").update({ model: "older-model", generation: 5 });
+    const model = Object.keys(OCR_ALLOWED_MODELS)[0];
+    expect(await operatorSetOcrModel({ model, operator: "op@kepc.org", dryRun: true })).toMatchObject({ changed: ["model"], after: { generation: 6 } });
+    expect((await getOcrSettings()).generation).toBe(5);
+    expect(await operatorSetOcrModel({ model, operator: "op@kepc.org" })).toMatchObject({ changed: ["model"], after: { model, generation: 6 } });
+    expect(await getOcrSettings()).toMatchObject({ model, generation: 6, enabled: false });
+    const audits = await db.collection("auditLogs").where("action", "==", "ocr.settings.operator").get();
+    expect(audits.size).toBe(1);
+    expect(audits.docs[0].data()).toMatchObject({ actor: "operator", target: "settings/ocr", details: { operator: "op@kepc.org", changed: ["model"] } });
+    // The seed rerun never moves it back.
+    expect(await seedOcrSettings(db)).toEqual({ created: false });
+    expect((await getOcrSettings()).generation).toBe(6);
   });
 
   it("adminGetOcrSettings shows the settings, limits and this Pacific day/month usage", async () => {
@@ -77,6 +106,14 @@ describe("ocrAvailable (6.9.1): same meaning on new, resumed and revision drafts
     const a = await H.createDraft(creq({ prepareRequestId: "p_abcdefghij0123" }));
     const b = await H.createDraft(creq({ prepareRequestId: "p_abcdefghij0123" }));
     expect([a.ocrAvailable, b.reused, b.ocrAvailable]).toEqual([true, true, true]);
+    // ocrConsentGen (6.9.1): 0 for a fresh draft; a reused draft answers the server's current gen so the screen's
+    // first [켜기] is not refused as gen_mismatch.
+    expect([a.ocrConsentGen, b.ocrConsentGen]).toEqual([0, 0]);
+    await consentOn("anon-1", a.draftId);
+    await consentOff("anon-1", a.draftId);
+    const c = await H.createDraft(creq({ prepareRequestId: "p_abcdefghij0123" }));
+    expect([c.reused, c.draftId, c.ocrConsentGen]).toEqual([true, a.draftId, 2]);
+    expect(await consentOn("anon-1", a.draftId)).toBe(3);
 
     const { draftId } = await verifiedDraft("anon-1", "hong@example.com");
     const slot = await upload("anon-1", draftId, await jpeg(3));
@@ -86,10 +123,12 @@ describe("ocrAvailable (6.9.1): same meaning on new, resumed and revision drafts
       rejection: { stage: "dept", accountId: "x", authUid: "u", holderRound: 1, holderName: "x", reason: "흐림", at: Timestamp.now() },
     });
     const s = await H.startClaimRevision(creq({ token: token("edit", res.claimId, 1, 1) }));
-    expect(s.ocrAvailable).toBe(true);
+    expect([s.ocrAvailable, s.ocrConsentGen]).toEqual([true, 0]);
     await H.sendClaimantEmailCode(creq({ draftId: s.draftId }));
     await H.verifyClaimantEmail(creq({ draftId: s.draftId, code: await latestCode("hong@example.com") }));
-    expect((await H.getClaimForEdit(creq({ draftId: s.draftId }))).ocrAvailable).toBe(true);
+    expect(await H.getClaimForEdit(creq({ draftId: s.draftId }))).toMatchObject({ ocrAvailable: true, ocrConsentGen: 0 });
+    await consentOn("anon-1", s.draftId);
+    expect((await H.getClaimForEdit(creq({ draftId: s.draftId }))).ocrConsentGen).toBe(1);
     await db.doc("settings/ocr").update({ enabled: false });
     expect((await H.getClaimForEdit(creq({ draftId: s.draftId }))).ocrAvailable).toBe(false);
   });

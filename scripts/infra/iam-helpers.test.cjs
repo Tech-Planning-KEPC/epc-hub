@@ -149,3 +149,25 @@ test("parseArgs separates flags", () => {
   assert.deepEqual(positional, ["p"]);
   assert.ok(flags.has("dry-run") && flags.has("remove-project-wide"));
 });
+
+test("functionUri reads serviceConfig.uri, then url", () => {
+  assert.equal(H.functionUri({ serviceConfig: { uri: "https://ocrinfer-abc-uw.a.run.app" }, url: "https://x" }), "https://ocrinfer-abc-uw.a.run.app");
+  assert.equal(H.functionUri({ url: "https://y" }), "https://y");
+  assert.equal(H.functionUri({}), "");
+  assert.equal(H.functionUri(undefined), "");
+});
+
+test("setEnvLine replaces or appends one KEY= line and keeps the rest", () => {
+  const base = "# comment\nMAIL_MODE=sandbox\nAPP_BASE_URL=https://a\n";
+  const a = H.setEnvLine(base, "OCR_INFER_URL", "https://u");
+  assert.equal(a.text, base + "OCR_INFER_URL=https://u\n");
+  assert.equal(a.changed, true);
+  assert.equal(a.before, null);
+  const b = H.setEnvLine(a.text, "OCR_INFER_URL", "https://u");
+  assert.equal(b.changed, false);
+  assert.equal(b.before, "https://u");
+  const c = H.setEnvLine("OCR_INFER_URL=\nX=1\nOCR_INFER_URL=old", "OCR_INFER_URL", "https://v");
+  assert.equal(c.text, "OCR_INFER_URL=https://v\nX=1\n");
+  assert.equal(c.before, "");
+  assert.equal(H.setEnvLine("", "K", "v").text, "K=v\n");
+});

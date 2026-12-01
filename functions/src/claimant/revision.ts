@@ -16,6 +16,7 @@ import { publicEntries } from "./view";
 import { remainingBudget } from "./slots";
 import type { DraftDoc } from "./types";
 import { ocrAvailable } from "../ocr/settings";
+import { consentRef } from "../ocr/model";
 
 export function maskEmail(email: string): string {
   const [user, domain] = email.split("@");
@@ -62,6 +63,7 @@ export const startClaimRevisionDef = defineCallable({ schema: tokenSchema }, asy
       lastChance: nextSubmissionIsLast(claim.round),
       expiresAt: doc.expiresAt.toMillis(),
       ocrAvailable: ocr,
+      ocrConsentGen: 0, // a fresh draft: no consent record yet
     };
   });
 });
@@ -97,9 +99,10 @@ export const getClaimForEditDef = defineCallable({ schema: z.object({ draftId: d
   requireVerified(draft);
   if (draft.status !== "open") precondition("draft_submitted");
   const claimId = draft.claimId;
-  const [claimSnap, contactSnap] = await Promise.all([
+  const [claimSnap, contactSnap, consentSnap] = await Promise.all([
     db.doc(`claims/${claimId}`).get(),
     db.doc(`claims/${claimId}/private/contact`).get(),
+    consentRef(draftId).get(),
   ]);
   const claim = claimSnap.data() as Claim | undefined;
   assertRevisionCurrent(claim, draft, draftId);
@@ -132,5 +135,7 @@ export const getClaimForEditDef = defineCallable({ schema: z.object({ draftId: d
     remaining: remainingBudget(draft),
     verifiedBy: draft.emailVerifiedBy,
     ocrAvailable: await ocrAvailable(),
+    // 6.9.1: the draft's current consent gen, so a remounted form (screen off) sends the right expectedGen.
+    ocrConsentGen: consentSnap.data()?.consentGen ?? 0,
   };
 });

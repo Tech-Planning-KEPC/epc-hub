@@ -125,6 +125,15 @@ export function withOwnDupReset(r: UiReceipt, patch: Partial<UiReceipt>): UiRece
   return next;
 }
 
+/**
+ * The same 6.10 처리 흐름 6 rule for changes made outside the card's own inputs (auto-read fill, [사진과 일치, 적용],
+ * photo change / switch off clearing auto values): when date, amount or merchant changed, [계속 청구] is cleared.
+ */
+export function ownDupResetAfter(prev: UiReceipt, next: UiReceipt): UiReceipt {
+  if (next === prev || !next.duplicateAck || ownDupSignature(prev) === ownDupSignature(next)) return next;
+  return { ...next, duplicateAck: null };
+}
+
 export interface UiForm {
   committeeCode: string;
   departmentCode: string;

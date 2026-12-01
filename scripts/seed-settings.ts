@@ -11,7 +11,15 @@
 //                         settings/registration.mode (9.2 운영 차단). Default: dev_open on the emulator and on
 //                         projects named *-dev / demo-*; any other project needs the flag (production: enforce).
 //                         Without it settings/registration is not created and registration stays STOPPED.
-//   --dry-run             print what would be created, write nothing
+//   --ocr-model <id>      change settings/ocr.model (6.9.9: the operator changes the model here, not the admin
+//                         screen). Must be in functions/src/ocr/constants.ts OCR_ALLOWED_MODELS.
+//   --ocr-prompt-version <v>
+//                         change settings/ocr.promptVersion (must be in OCR_PROMPT_VERSIONS).
+//                         Both run the SAME code as the functions (functions/lib/ocr/operator.js; build first:
+//                         npm run build -w functions): one transaction reads the current doc, applies the shared
+//                         generation rule (applyOcrSettingsChange: +1 only on a real change, never down) and writes
+//                         an audit record (action ocr.settings.operator). Needs --operator <email> or OPERATOR_EMAIL.
+//   --dry-run             print what would be created / changed, write nothing
 //
 // Writes, each ONLY if the document does not exist (never overwrites live values):
 //   settings/app     defaults (same values as functions/src/lib/settings.ts APP_SETTINGS_DEFAULTS)
@@ -23,11 +31,13 @@
 //                    `active` at G3 with scripts/init-mail-sender.ts; the admin flow needs a working sender)
 //   settings/ocr     { enabled: false, dailyLimit: 300, monthlyLimit: 3000, model, promptVersion, generation: 1 }
 //                    (6.9.9; seedOcrSettings). Only created when missing: a rerun never resets or rewrites the
-//                    settings generation (the admin function alone moves it, by the 6.9.9 rule).
+//                    settings generation (only a real change moves it, by the 6.9.9 rule: the admin function for
+//                    on/off and limits, --ocr-model / --ocr-prompt-version here for the model and prompt version).
 // Real projects use Application Default Credentials (`gcloud auth application-default login`).
 import { pathToFileURL } from "node:url";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import { argValue, initAdmin } from "./seed-codes.ts";
+import { loadFunctionsModule, operatorOf, parseArgs } from "./accounts-cli.ts";
 
 /** Keep in sync with APP_SETTINGS_DEFAULTS (a test compares them). */
 export const SETTINGS_APP_DEFAULTS = {
@@ -117,6 +127,13 @@ export async function seedSettings(db: Firestore, opts: { appBaseUrl?: string; d
 
 async function main() {
   const args = process.argv.slice(2);
+  const model = argValue(args, "--ocr-model");
+  const promptVersion = argValue(args, "--ocr-prompt-version");
+  const wantsModel = model !== undefined || promptVersion !== undefined;
+  // Validate the operator and load the functions code (its Firestore settings) BEFORE this script touches Firestore.
+  const operator = wantsModel ? operatorOf(parseArgs(args)) : "";
+  const opProject = argValue(args, "--project") ?? process.env.GOOGLE_CLOUD_PROJECT ?? process.env.GCLOUD_PROJECT;
+  const ocrOp = wantsModel && opProject ? loadFunctionsModule(opProject, "ocr/operator.js") : null;
   const db = initAdmin(args);
   const dryRun = args.includes("--dry-run");
   const modeArg = argValue(args, "--registration-mode");
@@ -129,6 +146,18 @@ async function main() {
   if (ocr.created) r.created.push("settings/ocr");
   else r.kept.push("settings/ocr");
   console.log(`${dryRun ? "[dry run] " : ""}created: ${r.created.join(", ") || "(none)"}; repaired: ${r.repaired.join(", ") || "(none)"}; already present: ${r.kept.join(", ") || "(none)"}`);
+  if (ocrOp) {
+    if (dryRun && ocr.created) {
+      console.log("[dry run] settings/ocr does not exist yet; run without --dry-run first, then change the model.");
+      return;
+    }
+    const c = await ocrOp.operatorSetOcrModel({ model, promptVersion, operator, dryRun });
+    console.log(
+      c.changed.length
+        ? `${dryRun ? "[dry run] " : ""}settings/ocr ${c.changed.join(", ")}: model ${c.before.model} -> ${c.after.model}, prompt ${c.before.promptVersion} -> ${c.after.promptVersion}, generation ${c.before.generation} -> ${c.after.generation}`
+        : "settings/ocr model / prompt version: no change (generation kept)",
+    );
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

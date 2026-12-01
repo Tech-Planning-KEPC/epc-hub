@@ -14,7 +14,8 @@
 .file-thumbs { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 .file-thumb { display: flex; flex-direction: column; align-items: center; gap: 0.2rem; width: 96px; }
 .thumb-open { width: 96px; height: 96px; border: 1px solid var(--line); border-radius: 8px; background: #f3f4f6; padding: 0; overflow: hidden; cursor: pointer; display: flex; align-items: center; justify-content: center; }
-.thumb-open img { width: 100%; height: 100%; object-fit: cover; }
+.thumb-open img,
+.thumb-open canvas { width: 100%; height: 100%; object-fit: cover; }
 .alloc { border-top: 1px dashed var(--line); padding-top: 0.5rem; }
 .alloc-bad select { border-color: var(--danger); }
 .receipt-claimed { margin: 0.25rem 0 0; }

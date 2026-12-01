@@ -356,3 +356,13 @@ export const scaleQuad = (q: Quad, sx: number, sy: number = sx): Quad => q.map((
 
 /** Keep a corner inside the image. */
 export const clampPt = (p: Pt, w: number, h: number): Pt => ({ x: Math.min(w, Math.max(0, p.x)), y: Math.min(h, Math.max(0, p.y)) });
+
+/**
+ * The largest box with the photo's ratio (w:h) that fits in an area of W x H (the corner editor's photo, overlay
+ * and pointer mapping all use this one box, so the handles stay on the photo on narrow screens).
+ */
+export function fitBox(W: number, H: number, w: number, h: number): { width: number; height: number } {
+  if (!(W > 0) || !(H > 0) || !(w > 0) || !(h > 0)) return { width: 0, height: 0 };
+  const width = Math.min(W, (H * w) / h);
+  return { width, height: (width * h) / w };
+}

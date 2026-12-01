@@ -5,6 +5,7 @@ import {
   applyHomography,
   convexHull,
   detectQuad,
+  fitBox,
   fullQuad,
   homography,
   isConvexQuad,
@@ -210,5 +211,18 @@ describe("grayPreviewPixels", () => {
     }
     expect(min).toBeLessThanOrEqual(5);
     expect(max).toBeGreaterThanOrEqual(250);
+  });
+});
+
+describe("corner editor box (fitBox)", () => {
+  it("keeps the photo ratio: a 3:4 photo on a narrow phone is width-bound, never stretched", () => {
+    const b = fitBox(374, 590, 750, 1000);
+    expect(b.width).toBeCloseTo(374);
+    expect(b.height).toBeCloseTo(498.67, 1);
+    expect(b.width / b.height).toBeCloseTo(0.75);
+    const wide = fitBox(1200, 600, 1000, 750);
+    expect(wide.height).toBeCloseTo(600);
+    expect(wide.width).toBeCloseTo(800);
+    expect(fitBox(0, 600, 1000, 750)).toEqual({ width: 0, height: 0 });
   });
 });

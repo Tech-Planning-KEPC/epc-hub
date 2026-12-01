@@ -122,6 +122,24 @@ describe("start", () => {
     expect(fakeInfer.calls).toHaveLength(0);
   });
 
+  it("deployed without OCR_INFER_URL -> disabled before any reservation (no quota, no run, no model call)", async () => {
+    const saved = process.env.OCR_INFER_URL;
+    delete process.env.OCR_INFER_URL;
+    delete process.env.OCR_FAKE;
+    setInferClient(null);
+    try {
+      expect((await start()).status).toBe("disabled");
+      const runs = await db.collection(`drafts/${d}/ocr`).get();
+      expect(runs.docs.map((x) => x.id).filter((id) => id.startsWith("r_"))).toEqual([]);
+      const used = await Promise.all(Object.values(usageRefs(d, "anon-1", IP, Date.now())).map((r) => r.get()));
+      expect(used.filter((x) => x.exists)).toHaveLength(0);
+    } finally {
+      if (saved !== undefined) process.env.OCR_INFER_URL = saved;
+      fakeInfer.reset();
+    }
+    expect((await start()).status).toBe("ok");
+  });
+
   it("refuses PDF slots, duplicate slot ids, other UIDs/drafts, released and expired slots (same error, no existence leak)", async () => {
     const pdfSlot = await uploadPhoto("anon-1", d, Buffer.from("%PDF-1.4\n%%EOF"), "application/pdf");
     expect(await errReason(start([pdfSlot]))).toBe("ocr_pdf_unsupported");

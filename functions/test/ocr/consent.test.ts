@@ -66,6 +66,13 @@ describe("setOcrConsent", () => {
     expect(await setConsent("anon-1", IP, off(d))).toMatchObject({ accepted: true, consentGen: 1 });
   });
 
+  it("the limited answer checks ownership first (never reveals another draft's consent state)", async () => {
+    const theirs = await newDraft("anon-2");
+    await setConsent("anon-2", "198.51.100.9", on(theirs, 0));
+    for (let i = 0; i < OCR_LIMITS.entryConsentUid; i++) await setConsent("anon-1", IP, on(theirs, 999)).catch(() => undefined);
+    expect(await errReason(setConsent("anon-1", IP, on(theirs, 0)))).toBe("draft_not_owned");
+  });
+
   it("IP entry limit (10 min 100) counts across UIDs", async () => {
     const d = await newDraft("anon-9");
     const nowMs = Date.now();

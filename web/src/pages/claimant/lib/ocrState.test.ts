@@ -1,6 +1,6 @@
 // Auto-read screen rules (design 6.9.1, 6.9.2, 6.9.3 화면 쪽; 14장 휴대폰 화면 rows).
 import { describe, expect, it } from "vitest";
-import { newReceipt, textOnly, toServerForm, emptyForm, type UiFile, type UiReceipt } from "./formModel";
+import { newReceipt, ownDupResetAfter, textOnly, toServerForm, emptyForm, type UiFile, type UiReceipt } from "./formModel";
 import {
   acceptable,
   applyCallError,
@@ -13,6 +13,7 @@ import {
   hadAutoValues,
   highlightOn,
   isMixedCard,
+  latestConsentGen,
   koreanDateText,
   markManual,
   markSlow,
@@ -110,6 +111,26 @@ describe("responses (6.9.3 화면 반영)", () => {
     expect(suggestionFor(applied, "receiptAmount")).toBeNull();
     // "$12.34" equals 12.34 -> no suggestion.
     expect(suggestionFor({ ...c, receiptAmount: "$12.34" }, "receiptAmount")).toBeNull();
+  });
+
+  it("auto-read changes to date/amount/merchant clear [계속 청구] (6.10 처리 흐름 6); unchanged values keep it", () => {
+    const ack = { kind: "own_strong" as const, reason: "같은 영수증의 나머지 금액입니다" };
+    const c = { ...readCard({ receiptAmount: "12.00", merchant: "Costco", receiptDate: "2026-03-04" }), duplicateAck: ack };
+    // [사진과 일치, 적용] changes the amount -> cleared.
+    expect(ownDupResetAfter(c, applySuggestion(c, "receiptAmount")).duplicateAck).toBeNull();
+    // Confirming changes no value -> kept.
+    expect(ownDupResetAfter(c, confirmCard(c)).duplicateAck).toEqual(ack);
+    // Photo change / switch off clearing an auto-filled value -> cleared.
+    const auto = { ...readCard(), duplicateAck: ack };
+    expect(ownDupResetAfter(auto, turnOffCard(auto)).duplicateAck).toBeNull();
+    const moved = { ...auto, files: [photo("s2", "222")] };
+    expect(ownDupResetAfter(moved, syncPhotos(moved)).duplicateAck).toBeNull();
+    // A response filling an empty field after [계속 청구] -> cleared.
+    let e = card([photo("s1", "111")], { receiptAmount: "12.34", merchant: "Costco", duplicateAck: ack });
+    e = beginRequest(e, { reqId: "q1", session: 1, nowMs: 1000, kind: "start" });
+    expect(ownDupResetAfter(e, applyResponse(e, resp("q1"), 1, 1)).duplicateAck).toBeNull();
+    // No change at all returns the same object.
+    expect(ownDupResetAfter(c, c)).toBe(c);
   });
 
   it("[상호 없음] is not filled by a read merchant", () => {
@@ -260,5 +281,17 @@ describe("texts and consent", () => {
     const ids = Array.from({ length: 50 }, () => newOcrRequestId("c"));
     for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     expect(new Set(ids).size).toBe(50);
+  });
+});
+
+describe("consent gen seed (6.9.1 동의 세대)", () => {
+  it("takes the larger valid gen; missing or bad values never lower it", () => {
+    expect(latestConsentGen(0, 3)).toBe(3);
+    expect(latestConsentGen(5, 3)).toBe(5);
+    expect(latestConsentGen(2, undefined)).toBe(2);
+    expect(latestConsentGen(undefined, null)).toBe(0);
+    expect(latestConsentGen(1, -4)).toBe(1);
+    expect(latestConsentGen(1, 2.5)).toBe(1);
+    expect(latestConsentGen(1, Number.NaN)).toBe(1);
   });
 });

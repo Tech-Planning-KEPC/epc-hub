@@ -17,10 +17,22 @@ case "$ONLY" in
   hosting) firebase deploy --project "$ALIAS" --only hosting ;;
 esac
 # Design 6.9.6: after functions change, grant each Firestore-triggered service run.invoker for its trigger SA only.
+# 6.9.4: then check ocrInfer's deployed URL against OCR_INFER_URL in functions/.env.<projectId> (written if changed;
+# a changed value needs one more functions deploy). .firebaserc has no .js extension: read it as JSON, never require().
+# Every step here keeps its WARN path reachable under `set -e` (a failing $(...) assignment would abort the script).
 case "$ONLY" in
   all|functions)
-    PROJECT_ID="$(node -e 'const r=require("./.firebaserc");console.log(r.projects[process.argv[1]]||"")' "$ALIAS")"
-    [ -n "$PROJECT_ID" ] && node scripts/infra/setup-project.cjs "$PROJECT_ID" --bind-eventarc || echo "WARN: --bind-eventarc did not finish; run it manually"
+    PROJECT_ID="$(node -e 'const r=JSON.parse(require("fs").readFileSync(".firebaserc","utf8"));console.log((r.projects||{})[process.argv[1]]||"")' "$ALIAS" || true)"
+    if [ -n "$PROJECT_ID" ] && node scripts/infra/setup-project.cjs "$PROJECT_ID" --bind-eventarc; then :; else
+      echo "WARN: --bind-eventarc did not finish; run it manually: node scripts/infra/setup-project.cjs <projectId> --bind-eventarc"
+    fi
+    OCR_RC=0
+    if [ -n "$PROJECT_ID" ]; then node scripts/infra/setup-project.cjs "$PROJECT_ID" --ocr-url || OCR_RC=$?; else OCR_RC=1; fi
+    case "$OCR_RC" in
+      0) ;;
+      3) echo "ACTION: OCR_INFER_URL changed in functions/.env.$PROJECT_ID; run: scripts/deploy.sh $ALIAS --only functions" ;;
+      *) echo "WARN: --ocr-url did not finish; run it manually: node scripts/infra/setup-project.cjs <projectId> --ocr-url" ;;
+    esac
     ;;
 esac
 rm -f firebase-debug.log

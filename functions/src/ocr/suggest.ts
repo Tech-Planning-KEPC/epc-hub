@@ -37,7 +37,7 @@ import { consentOk, draftOk, gateCheck, readGate, slotsOk, type GateSnapshot } f
 import { hitEntryLimit, prepareUsage } from "./quota";
 import { getOcrSettings } from "./settings";
 import { PrepError, prepareImages } from "./prep";
-import { inferClient } from "./inferClient";
+import { inferClient, inferConfigured } from "./inferClient";
 import { validateResult } from "./validate";
 import { ocrRequestIdSchema } from "./consent";
 import { guarded, ocrLog } from "./log";
@@ -368,6 +368,11 @@ export async function startOrRetry(uid: string, ip: string, data: Extract<Sugges
   // Cheap early answers before touching Storage (the reservation re-checks everything).
   const settings = await getOcrSettings();
   if (!settings.enabled) return bare(reqId, "disabled");
+  // Deployed without OCR_INFER_URL: every call would fail after spending quota. Refuse before the reservation.
+  if (!inferConfigured()) {
+    ocrLog("ocr_error", { code: "infer_not_configured" });
+    return bare(reqId, "disabled");
+  }
   // 3. object metadata: pin the generations.
   const pins = await pinObjects(slots.map((s, i) => ({ ...s!, slotId: data.slotIds[i] })));
   // 4. reservation (one transaction, no Storage). Image prep and the model call happen once, after the commit.

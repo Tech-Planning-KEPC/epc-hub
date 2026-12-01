@@ -9,6 +9,7 @@ import { ensureAnonymous, StaffSessionError } from "./lib/anon";
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
 import { centsToInput, emptyAddress, newKey, toServerForm, type OwnCheckResult, type UiAddress, type UiFile, type UiForm } from "./lib/formModel";
 import { STAGE_TEXT } from "./lib/labels";
+import { latestConsentGen } from "./lib/ocrState";
 import { EmailVerify } from "./components/EmailVerify";
 import { ClaimForm } from "./components/ClaimForm";
 import { ReviewPanel } from "./components/ReviewPanel";
@@ -26,10 +27,13 @@ interface Start {
   lastChance: boolean;
   /** 6.9.1 기능 표시 (missing = false). */
   ocrAvailable?: boolean;
+  /** 6.9.1 동의 세대 of the revision draft (missing = 0). */
+  ocrConsentGen?: number;
 }
 
 interface ForEdit {
   ocrAvailable?: boolean;
+  ocrConsentGen?: number;
   claimNo: string;
   round: number;
   lastChance: boolean;
@@ -98,6 +102,9 @@ export default function ClaimEditPage() {
   const [ownDup, setOwnDup] = useState<Record<string, OwnCheckResult | null>>({});
   // The latest answer wins: getClaimForEdit after startClaimRevision (both carry the same ocrAvailable meaning).
   const ocrAvailable = (info ? info.ocrAvailable : start?.ocrAvailable) === true;
+  // 6.9.1 동의 세대: kept here so a ClaimForm remount (e.g. after the reverify step) starts from the latest gen.
+  const [ocrConsentGen, setOcrConsentGen] = useState(0);
+  const keepGen = (g: number | undefined) => setOcrConsentGen((h) => latestConsentGen(h, g));
 
   useEffect(() => {
     if (!token) return setStartErr("수정 링크가 없습니다. 반려 메일의 [수정해서 다시 제출] 링크로 들어와 주세요.");
@@ -106,6 +113,7 @@ export default function ClaimEditPage() {
         await ensureAnonymous();
         const [s, c] = await Promise.all([call<Start>("startClaimRevision", { token }), loadPublicCodes()]);
         setStart(s);
+        keepGen(s.ocrConsentGen);
         setCodes(c);
       } catch (e) {
         setStartErr(e instanceof StaffSessionError ? "staff" : e instanceof ApiError ? e.message : "지금은 열 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
@@ -119,6 +127,7 @@ export default function ClaimEditPage() {
     try {
       const d = await call<ForEdit>("getClaimForEdit", { draftId: start!.draftId });
       setInfo(d);
+      keepGen(d.ocrConsentGen);
       setForm(toUiForm(d));
       setBadItems(new Set(d.unavailableItemCodes));
       setStep("form");
@@ -225,6 +234,8 @@ export default function ClaimEditPage() {
           }}
           nextLabel="확인 화면으로"
           ocrAvailable={ocrAvailable}
+          ocrConsentGen={ocrConsentGen}
+          onOcrConsentGen={keepGen}
           onOwnDupChange={setOwnDup}
         />
         </div>

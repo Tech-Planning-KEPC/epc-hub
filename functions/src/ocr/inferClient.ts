@@ -51,6 +51,15 @@ let override: InferClient | null = null;
 export function setInferClient(c: InferClient | null) {
   override = c;
 }
+/**
+ * False when the default HTTP client would have nowhere to send (deployed without OCR_INFER_URL). suggestReceiptFields
+ * then answers "disabled" before reserving quota or a run (the URL is written by setup-project.cjs --ocr-url after
+ * the first functions deploy, and needs one more deploy to take effect).
+ */
+export function inferConfigured(): boolean {
+  return !!override || process.env.OCR_FAKE === "1" || !!ocrInferUrl();
+}
+
 export function inferClient(): InferClient {
   if (override) return override;
   return process.env.OCR_FAKE === "1" ? inProcessInferClient() : httpInferClient();

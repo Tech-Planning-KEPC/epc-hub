@@ -10,6 +10,7 @@ import { createDraftPreparer, ensureAnonymous, newPrepareRequestId, type DraftPr
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
 import { emptyForm, textOnly, toServerForm, type OwnCheckResult, type UiFile, type UiForm } from "./lib/formModel";
 import { clearClaimantInfo, clearFormText, loadClaimantInfo, loadFormText, saveClaimantInfo, saveFormText, wipeAll } from "./lib/local";
+import { latestConsentGen } from "./lib/ocrState";
 import { EmailVerify } from "./components/EmailVerify";
 import { ClaimForm } from "./components/ClaimForm";
 import { ReviewPanel } from "./components/ReviewPanel";
@@ -41,6 +42,9 @@ export default function ClaimNewPage() {
   const [done, setDone] = useState<{ claimNo: string } | null>(null);
   // 6.9.1 기능 표시: createDraft's ocrAvailable (missing = false: the auto-read switch is hidden).
   const [ocrAvailable, setOcrAvailable] = useState(false);
+  // 6.9.1 동의 세대 of the draft (a reused draft keeps its gen; the screen still opens off).
+  const [ocrConsentGen, setOcrConsentGen] = useState(0);
+  const keepGen = (g: number | undefined) => setOcrConsentGen((h) => latestConsentGen(h, g));
   const [ownDup, setOwnDup] = useState<Record<string, OwnCheckResult | null>>({});
 
   // Anonymous session + draft. The same prepare-request id is reused for every attempt (one draft per screen).
@@ -49,8 +53,9 @@ export default function ClaimNewPage() {
       requestId: requestId.current,
       prepare: async (prepareRequestId) => {
         await ensureAnonymous();
-        const d = await call<{ draftId: string; ocrAvailable?: boolean }>("createDraft", { prepareRequestId });
+        const d = await call<{ draftId: string; ocrAvailable?: boolean; ocrConsentGen?: number }>("createDraft", { prepareRequestId });
         setOcrAvailable(d.ocrAvailable === true);
+        keepGen(d.ocrConsentGen);
         return d.draftId;
       },
       onState: (st) => {
@@ -207,6 +212,8 @@ export default function ClaimNewPage() {
           }}
           nextLabel="확인 화면으로"
           ocrAvailable={ocrAvailable}
+          ocrConsentGen={ocrConsentGen}
+          onOcrConsentGen={keepGen}
           onOwnDupChange={setOwnDup}
         />
         </div>

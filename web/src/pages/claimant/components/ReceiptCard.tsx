@@ -251,7 +251,7 @@ export function ReceiptCard(p: Props) {
                 <div key={f.key} className="file-thumb">
                   <button className="thumb-open" onClick={() => p.onOpenFile(f)} disabled={f.status !== "done"} aria-label="영수증 보기">
                     {photo && !f.colorKeep ? (
-                      <GrayPreview src={f.previewUrl!} maxSide={192} label="영수증 (흑백 보관 미리 보기)" />
+                      <GrayPreview src={f.previewUrl!} maxSide={192} label="영수증 (흑백 보관 미리 보기)" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                     ) : f.previewUrl && f.contentType.startsWith("image/") ? (
                       <img src={f.previewUrl} alt="영수증" />
                     ) : (

@@ -7,6 +7,10 @@
 //   node scripts/infra/setup-project.cjs <projectId> --vertex            Vertex AI API + data caching off (re-read to verify)
 //   node scripts/infra/setup-project.cjs <projectId> --bind-eventarc     after each deploy: per-service run.invoker for
 //                                                                         event triggers (Eventarc) to their trigger SA only
+//   node scripts/infra/setup-project.cjs <projectId> --ocr-url           after a functions deploy: read the deployed
+//                                                                         ocrInfer URL (Cloud Functions v2 API) and
+//                                                                         write OCR_INFER_URL into functions/.env.<projectId>;
+//                                                                         when it changed, deploy functions once more
 //   node scripts/infra/setup-project.cjs <projectId> <webAppId> --all    base + --vertex + --bind-eventarc
 //   node scripts/infra/setup-project.cjs <projectId> --remove-project-wide [--dry-run]
 //        migration step ④ of 6.9.6: remove ONLY our service accounts from the project-level roles/run.invoker and
@@ -22,25 +26,27 @@
 // Does NOT: set LINK_SIGNING_KEY or GMAIL_APP_PASSWORD values (a person does that in a terminal, 17.6).
 "use strict";
 const path = require("node:path");
+const fs = require("node:fs");
 const { execSync } = require("node:child_process");
 const H = require("./iam-helpers.cjs");
 
 const { positional, flags } = H.parseArgs(process.argv.slice(2));
 const [P, APP_ID] = positional;
-const KNOWN = new Set(["vertex", "bind-eventarc", "all", "remove-project-wide", "dry-run"]);
+const KNOWN = new Set(["vertex", "bind-eventarc", "ocr-url", "all", "remove-project-wide", "dry-run"]);
 const unknown = [...flags].filter((f) => !KNOWN.has(f));
 const doRemove = flags.has("remove-project-wide");
 const doAll = flags.has("all");
 const doVertex = doAll || flags.has("vertex");
 const doEventarc = doAll || flags.has("bind-eventarc");
-const doBase = doAll || (!doRemove && !flags.has("vertex") && !flags.has("bind-eventarc"));
+const doOcrUrl = flags.has("ocr-url");
+const doBase = doAll || (!doRemove && !flags.has("vertex") && !flags.has("bind-eventarc") && !doOcrUrl);
 const dryRun = flags.has("dry-run");
-if (!P || unknown.length || (doBase && !APP_ID) || (doRemove && (doAll || doVertex || doEventarc)) || (dryRun && !doRemove)) {
+if (!P || unknown.length || (doBase && !APP_ID) || (doRemove && (doAll || doVertex || doEventarc || doOcrUrl)) || (dryRun && !doRemove)) {
   console.error(
     [
       "usage:",
       "  node scripts/infra/setup-project.cjs <projectId> <webAppId> [--all]",
-      "  node scripts/infra/setup-project.cjs <projectId> [--vertex] [--bind-eventarc]",
+      "  node scripts/infra/setup-project.cjs <projectId> [--vertex] [--bind-eventarc] [--ocr-url]",
       "  node scripts/infra/setup-project.cjs <projectId> --remove-project-wide [--dry-run]",
       unknown.length ? `unknown flag(s): ${unknown.map((f) => "--" + f).join(" ")}` : "",
     ].join("\n"),
@@ -219,6 +225,28 @@ async function bindEventarc() {
   if (skipped.length) process.exitCode = 2;
 }
 
+// 6.9.4 배포: suggestReceiptFields calls ocrInfer's real run.app URL (OCR_INFER_URL, also the ID-token audience).
+// The URL exists only after the first functions deploy, so this reads it from the Cloud Functions v2 API and writes
+// it into functions/.env.<projectId>. When the value changed, functions must be deployed once more to pick it up
+// (until then suggestReceiptFields refuses early, before any quota is reserved). Exit code 3 = changed.
+async function ocrUrl() {
+  const fn = await api(`https://cloudfunctions.googleapis.com/v2/projects/${P}/locations/${REGION}/functions/ocrInfer`, { allow: [404] });
+  const uri = fn.__status === 404 ? "" : H.functionUri(fn);
+  if (!uri) {
+    console.log(`WARN ocrInfer not found in ${REGION} (deploy functions first); OCR_INFER_URL not written`);
+    process.exitCode = 2;
+    return;
+  }
+  const file = path.join(__dirname, "..", "..", "functions", `.env.${P}`);
+  const cur = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const { text, changed, before } = H.setEnvLine(cur, "OCR_INFER_URL", uri);
+  if (!changed) return console.log(`OCR_INFER_URL: no change (${uri})`);
+  fs.writeFileSync(file, text);
+  console.log(`OCR_INFER_URL: ${before ? `${before} -> ` : ""}${uri} written to ${path.relative(process.cwd(), file)}`);
+  console.log("NOTE: deploy functions once more so suggestReceiptFields picks it up (scripts/deploy.sh <alias> --only functions)");
+  process.exitCode = 3;
+}
+
 // 6.9.6 migration step ④: remove only our accounts from project-wide run.invoker / tokenCreator bindings.
 async function removeProjectWide() {
   const members = ALL_OUR_SAS.map(sa);
@@ -238,6 +266,7 @@ async function removeProjectWide() {
   if (doBase) await base();
   if (doVertex) await vertex();
   if (doEventarc) await bindEventarc();
+  if (doOcrUrl) await ocrUrl();
 })().catch((e) => {
   console.error(e.message);
   process.exit(1);

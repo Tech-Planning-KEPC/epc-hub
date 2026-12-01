@@ -19,4 +19,10 @@ describe("parseLoginIdCsv (9.13 일괄 변경)", () => {
     expect(r.errors[0]).toMatch(/^1번째 줄/);
     expect(r.errors[1]).toMatch(/^2번째 줄/);
   });
+
+  it("counts blank lines in reported line numbers and detects the header on the first non-empty line", () => {
+    const r = parseLoginIdCsv("\n계정 코드,새 로그인 아이디\na-b,a@kepc.org\n\n\nc-d\n");
+    expect(r.rows).toEqual([{ accountId: "a-b", newLoginId: "a@kepc.org", handover: null }]);
+    expect(r.errors).toEqual(["6번째 줄: 계정 코드와 새 로그인 아이디가 필요합니다."]);
+  });
 });

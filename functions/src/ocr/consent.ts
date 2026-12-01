@@ -10,7 +10,7 @@ import { db, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
 import { clientIp, requireAnonymous } from "../lib/session";
 import { precondition } from "../lib/errors";
-import { draftIdSchema, loadDraftInTx } from "../claimant/drafts";
+import { checkDraft, draftIdSchema, draftRef, loadDraftInTx } from "../claimant/drafts";
 import { OCR_NOTICE_VERSION } from "./constants";
 import { consentRef, type OcrConsentDoc } from "./model";
 import { hitEntryLimit } from "./quota";
@@ -45,6 +45,8 @@ const view = (c: OcrConsentDoc | undefined, accepted: boolean, reason: ConsentRe
 
 export async function setConsent(uid: string, ip: string, data: z.infer<typeof schema>, nowMs = Date.now()): Promise<ConsentResult> {
   if (data.on && !(await hitEntryLimit("consent", uid, ip, nowMs))) {
+    // Ownership first: a limited caller must not learn another draft's consent state.
+    checkDraft(await draftRef(data.draftId).get(), uid, ["new", "revision"]);
     const cur = (await consentRef(data.draftId).get()).data();
     return view(cur, false, "limited");
   }

@@ -10,7 +10,7 @@
 // captured high-res frame to `acceptPhoto` exactly like a picked file. Falls back to this phase-1 path on
 // permission denial / no response / backgrounding / in-app browsers. Keep LIVE_SCAN_ENABLED false until then.
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { dist, clampPt, fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
+import { dist, clampPt, fitBox, fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
 import { detectCorners, drawGrayPreview, exportPage, loadSource, releaseSource, warpCanvas, type ScanSource } from "../lib/scanImage";
 import { releaseCanvas } from "../lib/images";
 
@@ -74,7 +74,8 @@ export default function Scanner(p: ScannerProps) {
     setCur(c);
   };
 
-  async function acceptPhoto(file: File) {
+  /** `before`: the pages finished so far (passed in, since finishCurrent's setPages is not visible in this closure). */
+  async function acceptPhoto(file: File, before: File[] = pages) {
     setBusy("영수증 모서리를 찾는 중…");
     setNote(null);
     try {
@@ -86,7 +87,7 @@ export default function Scanner(p: ScannerProps) {
       if (!found) setNote("영수증 모서리를 찾지 못해 사진 전체를 씁니다. [모서리 조정]으로 직접 맞출 수 있습니다.");
     } catch {
       // The browser cannot decode it here (e.g. HEIC): use the photo as it is; the normal upload path explains.
-      if (!closed.current) p.onDone([...pages, file]);
+      if (!closed.current) p.onDone([...before, file]);
     } finally {
       if (!closed.current) setBusy(null);
     }
@@ -122,8 +123,8 @@ export default function Scanner(p: ScannerProps) {
   async function onPicked(list: FileList | null) {
     const f = list?.[0];
     if (!f) return;
-    if (afterPick.current === "next") await finishCurrent();
-    await acceptPhoto(f);
+    const before = afterPick.current === "next" ? await finishCurrent() : pages;
+    await acceptPhoto(f, before);
   }
 
   async function done() {
@@ -212,7 +213,7 @@ export default function Scanner(p: ScannerProps) {
 }
 
 /** Shows a canvas (copied into a display canvas so the source is never resized by layout). */
-function CanvasView({ canvas, label }: { canvas: HTMLCanvasElement; label: string }) {
+function CanvasView({ canvas, label, fill }: { canvas: HTMLCanvasElement; label: string; fill?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const t = ref.current;
@@ -222,7 +223,10 @@ function CanvasView({ canvas, label }: { canvas: HTMLCanvasElement; label: strin
     t.getContext("2d")!.drawImage(canvas, 0, 0);
     return () => releaseCanvas(t);
   }, [canvas]);
-  return <canvas ref={ref} aria-label={label} style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} />;
+  const style: React.CSSProperties = fill
+    ? { display: "block", width: "100%", height: "100%" }
+    : { maxWidth: "100%", maxHeight: "100%", objectFit: "contain" };
+  return <canvas ref={ref} aria-label={label} style={style} />;
 }
 
 /** The perspective-corrected crop as a greyscale-processing preview (display only, 6.11). */
@@ -251,7 +255,9 @@ const HANDLE_R = 22; // px on screen (finger-sized)
 
 /** Four draggable corner handles over the photo. Coordinates are in view-canvas pixels. */
 function CornerEditor({ cur, onChange }: { cur: Current; onChange: (q: Quad) => void }) {
+  const area = useRef<HTMLDivElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState({ width: 0, height: 0 });
   const drag = useRef<number | null>(null);
   const w = cur.src.view.width;
   const h = cur.src.view.height;
@@ -293,16 +299,34 @@ function CornerEditor({ cur, onChange }: { cur: Current; onChange: (q: Quad) => 
   const names = ["왼쪽 위", "오른쪽 위", "오른쪽 아래", "왼쪽 아래"];
   const step = Math.max(2, Math.round(Math.max(w, h) / 100));
 
+  // Size the box from the space actually available so photo, overlay and pointer mapping share one w:h box
+  // (CSS aspect-ratio + max-width with an explicit height stretched the overlay on narrow phones).
+  useEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    const measure = () => setRoom({ width: el.clientWidth, height: Math.min(el.clientHeight, window.innerHeight * 0.7) });
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+  const box = fitBox(room.width, room.height, w, h);
+
   return (
+    <div ref={area} style={{ flex: 1, alignSelf: "stretch", minWidth: 0, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
     <div
       ref={wrap}
-      style={{ position: "relative", touchAction: "none", maxWidth: "100%", maxHeight: "100%", aspectRatio: `${w} / ${h}`, height: "min(70vh, 100%)" }}
+      style={{ position: "relative", touchAction: "none", width: box.width, height: box.height, flex: "none" }}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={onUp}
       onPointerCancel={onUp}
     >
-      <CanvasView canvas={cur.src.view} label="원래 사진" />
+      <CanvasView canvas={cur.src.view} label="원래 사진" fill />
       <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}>
         <polygon
           points={cur.quad.map((c) => `${c.x},${c.y}`).join(" ")}
@@ -334,6 +358,7 @@ function CornerEditor({ cur, onChange }: { cur: Current; onChange: (q: Quad) => 
           </button>
         ))}
       </div>
+    </div>
     </div>
   );
 }

@@ -59,9 +59,11 @@
 .wf-compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
 @media (max-width: 767px) { .wf-compare-grid { grid-template-columns: 1fr; } }
 .wf-compare-side { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
-.wf-compare-pane { height: 55vh; overflow: auto; background: #f0f2f5; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: flex-start; justify-content: center; }
+.wf-compare-pane { height: 55vh; overflow: auto; background: #f0f2f5; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: flex-start; justify-content: flex-start; }
 @media (max-width: 767px) { .wf-compare-pane { height: 40vh; } }
-.wf-compare-pane img { max-width: none; background: #fff; }
+/* flex-start + auto margins centre a narrower image but keep start-side overflow scrollable when zoomed;
+   flex-shrink:0 stops the zoomed width collapsing back to the image's natural width. */
+.wf-compare-pane img { max-width: none; background: #fff; flex-shrink: 0; margin: 0 auto; }
 .wf-compare-info { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
 .wf-compare-info th, .wf-compare-info td { text-align: left; padding: 0.25rem; border-top: 1px solid var(--line); vertical-align: top; }
 .wf-compare-info tbody th { color: var(--muted); font-weight: 400; white-space: nowrap; }

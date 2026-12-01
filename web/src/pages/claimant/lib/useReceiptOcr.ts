@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ApiError, call } from "../../../lib/api";
 import { errorText } from "../../../lib/errors";
-import type { UiForm, UiReceipt } from "./formModel";
+import { ownDupResetAfter, type UiForm, type UiReceipt } from "./formModel";
 import { rememberOcrOn, rememberedOcrOn } from "./local";
 import {
   OCR_NOTICE_VERSION,
@@ -22,6 +22,7 @@ import {
   applySuggestion,
   fingerprintOf,
   highlightOn,
+  latestConsentGen,
   markSlow,
   newOcrRequestId,
   pollAt,
@@ -78,12 +79,25 @@ export function useReceiptOcr(a: {
   publicDevice: boolean;
   form: UiForm;
   setForm: Dispatch<SetStateAction<UiForm>>;
+  /** The draft's current consent gen from the server (ocrConsentGen) or from an earlier mount of this form. */
+  consentGen?: number;
+  /** Every consent gen this screen learns (so the page can seed the next mount). */
+  onConsentGen?: (gen: number) => void;
 }): OcrController {
   const { draftId, available, publicDevice, form, setForm } = a;
   const formRef = useRef(form);
   formRef.current = form;
   const sessionRef = useRef(0);
-  const genRef = useRef(0);
+  // Seeded from the server's gen so the first [켜기] after a reload/remount is not refused as gen_mismatch. The screen
+  // still starts off; a refused [켜기] is never retried by itself (a late on must not override an off).
+  const genRef = useRef(latestConsentGen(0, a.consentGen));
+  genRef.current = latestConsentGen(genRef.current, a.consentGen);
+  const onGenRef = useRef(a.onConsentGen);
+  onGenRef.current = a.onConsentGen;
+  const learnGen = (g: number) => {
+    genRef.current = latestConsentGen(genRef.current, g);
+    onGenRef.current?.(genRef.current);
+  };
   const onRef = useRef(false);
   const offFailedRef = useRef(false);
   const mounted = useRef(true);
@@ -94,9 +108,14 @@ export function useReceiptOcr(a: {
   const [st, setSt] = useState({ on: false, prompt: false, busy: false, offFailed: false, message: null as string | null, session: 0 });
   const [now, setNow] = useState(() => Date.now());
 
+  // Every auto-read change goes through ownDupResetAfter: a changed date/amount/merchant clears [계속 청구] (6.10 처리 흐름 6).
   const update = useCallback(
     (rid: string, fn: (r: UiReceipt) => UiReceipt) =>
-      setForm((f) => ({ ...f, receipts: f.receipts.map((r) => (r.receiptId === rid ? fn(r) : r)) })),
+      setForm((f) => ({ ...f, receipts: f.receipts.map((r) => (r.receiptId === rid ? ownDupResetAfter(r, fn(r)) : r)) })),
+    [setForm],
+  );
+  const updateAll = useCallback(
+    (fn: (r: UiReceipt) => UiReceipt) => setForm((f) => ({ ...f, receipts: f.receipts.map((r) => ownDupResetAfter(r, fn(r))) })),
     [setForm],
   );
   const clearTimers = (rid?: string) => {
@@ -196,7 +215,7 @@ export function useReceiptOcr(a: {
         clearTimers(r.receiptId);
         polls.current.delete(r.receiptId);
       });
-      setForm((f) => ({ ...f, receipts: f.receipts.map(syncPhotos) }));
+      updateAll(syncPhotos);
     }
     // 2. First photo of this draft on this screen: show the notice once.
     if (!askedRef.current && rs.some((r) => fingerprintOf(r))) {
@@ -232,8 +251,8 @@ export function useReceiptOcr(a: {
         expectedGen: genRef.current,
         requestId: newOcrRequestId("c"),
       });
+      learnGen(r.consentGen);
       if (!mounted.current) return;
-      genRef.current = r.consentGen;
       if (r.accepted && r.on) {
         onRef.current = true;
         sessionRef.current++;
@@ -252,7 +271,7 @@ export function useReceiptOcr(a: {
   async function sendOff(requestId: string, attempt: number) {
     try {
       const r = await call<ConsentResult>("setOcrConsent", { draftId, on: false, noticeVersion: OCR_NOTICE_VERSION, expectedGen: genRef.current, requestId });
-      genRef.current = Math.max(genRef.current, r.consentGen);
+      learnGen(r.consentGen);
       offFailedRef.current = false;
       if (mounted.current) setSt((s) => ({ ...s, offFailed: false }));
     } catch {
@@ -269,7 +288,7 @@ export function useReceiptOcr(a: {
     onRef.current = false;
     clearTimers();
     polls.current.clear();
-    setForm((f) => ({ ...f, receipts: f.receipts.map(turnOffCard) }));
+    updateAll(turnOffCard);
     setSt((s) => ({ ...s, on: false, prompt: false, message: null, session: sessionRef.current }));
     void sendOff(newOcrRequestId("c"), 0);
   }

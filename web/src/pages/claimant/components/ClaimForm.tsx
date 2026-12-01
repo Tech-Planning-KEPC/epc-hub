@@ -44,6 +44,9 @@ interface Props {
   nextLabel: string;
   /** 6.9.1 기능 표시: ocrAvailable from createDraft / startClaimRevision / getClaimForEdit (false or missing: hidden). */
   ocrAvailable?: boolean;
+  /** 6.9.1 동의 세대: the page's latest known ocrConsentGen for this draft (survives remounts of this form). */
+  ocrConsentGen?: number;
+  onOcrConsentGen?: (gen: number) => void;
   /** The current 6.10 own-claim results per card (shown again on the review screen). */
   onOwnDupChange?: (m: Record<string, OwnCheckResult | null>) => void;
 }
@@ -94,6 +97,9 @@ export function ClaimForm(p: Props) {
 
   function removeReceipt(r: UiReceipt) {
     r.files.forEach((f) => f.kind === "new" && f.slotId && void releaseSlot(p.draftId, f.slotId));
+    // Free the removed photos' previews (card delete and [이 영수증 빼기]), like removeFile does.
+    const latest = form.receipts.find((x) => x.receiptId === r.receiptId) ?? r;
+    new Set([...r.files, ...latest.files].map((f) => f.previewUrl)).forEach((u) => u?.startsWith("blob:") && URL.revokeObjectURL(u));
     setForm((f) => {
       const rest = f.receipts.filter((x) => x.receiptId !== r.receiptId);
       // [이 영수증 빼기] on the only card leaves an empty card to fill in (a claim needs at least one).
@@ -220,7 +226,15 @@ export function ClaimForm(p: Props) {
   }, [ownReport]);
 
   // 6.9 receipt auto-read (off by default; nothing is sent before [켜기] in this draft).
-  const ocr = useReceiptOcr({ draftId: p.draftId, available: !!p.ocrAvailable, publicDevice: p.publicDevice, form, setForm });
+  const ocr = useReceiptOcr({
+    draftId: p.draftId,
+    available: !!p.ocrAvailable,
+    publicDevice: p.publicDevice,
+    form,
+    setForm,
+    consentGen: p.ocrConsentGen,
+    onConsentGen: p.onOcrConsentGen,
+  });
   const toConfirm = cardsNeedingConfirm(form);
   const [confirmMsg, setConfirmMsg] = useState<string | null>(null);
   useEffect(() => {

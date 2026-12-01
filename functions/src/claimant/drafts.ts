@@ -11,6 +11,7 @@ import { hitLimits } from "../lib/rateLimit";
 import { randomId, sha256Hex } from "../lib/links";
 import type { DraftDoc, DraftKind, DraftRequestDoc } from "./types";
 import { ocrAvailable } from "../ocr/settings";
+import { consentRef } from "../ocr/model";
 
 export const draftRef = (draftId: string) => db.doc(`drafts/${draftId}`) as DocumentReference<DraftDoc>;
 export const slotsCol = (draftId: string) => db.collection(`drafts/${draftId}/slots`);
@@ -101,13 +102,14 @@ export const createDraftDef = defineCallable(
       { key: `createDraft:uid:${uid}`, max: 30, windowSeconds: 3600 },
       { key: `createDraft:ip:${clientIp(req)}`, max: 200, windowSeconds: 3600 },
     ]);
-    // 6.9.1 기능 표시: the same ocrAvailable on new, resumed (reused) and revision drafts.
+    // 6.9.1 기능 표시: the same ocrAvailable on new, resumed (reused) and revision drafts. ocrConsentGen is the draft's
+    // current consent gen (0 for a fresh draft) so the screen's first "on" carries the right expectedGen.
     const ocr = await ocrAvailable();
     if (!prepareRequestId) {
       const draftId = `d_${randomId(16)}`;
       const doc = newDraftDoc("new", uid, `c_${randomId(15)}`);
       await draftRef(draftId).create(doc);
-      return { draftId, expiresAt: doc.expiresAt.toMillis(), reused: false, ocrAvailable: ocr };
+      return { draftId, expiresAt: doc.expiresAt.toMillis(), reused: false, ocrAvailable: ocr, ocrConsentGen: 0 };
     }
     const reqRef = draftRequestRef(uid, prepareRequestId);
     return db.runTransaction(async (tx) => {
@@ -115,7 +117,11 @@ export const createDraftDef = defineCallable(
       const prior = (await tx.get(reqRef)).data();
       if (prior && prior.uid === uid) {
         const d = (await tx.get(draftRef(prior.draftId))).data();
-        if (reusable(d, uid, nowMs)) return { draftId: prior.draftId, expiresAt: d!.expiresAt.toMillis(), reused: true, ocrAvailable: ocr };
+        if (reusable(d, uid, nowMs)) {
+          // The screen opens with auto-read off but must know the server's consent gen, or its first [켜기] is refused.
+          const consentGen = (await tx.get(consentRef(prior.draftId))).data()?.consentGen ?? 0;
+          return { draftId: prior.draftId, expiresAt: d!.expiresAt.toMillis(), reused: true, ocrAvailable: ocr, ocrConsentGen: consentGen };
+        }
       }
       // No draft for this request yet (or it expired / was submitted): make one and point the request at it.
       const draftId = `d_${randomId(16)}`;
@@ -123,7 +129,7 @@ export const createDraftDef = defineCallable(
       tx.create(draftRef(draftId), doc);
       const r: DraftRequestDoc = { uid, draftId, createdAt: doc.createdAt, expiresAt: doc.expiresAt };
       tx.set(reqRef, r);
-      return { draftId, expiresAt: doc.expiresAt.toMillis(), reused: false, ocrAvailable: ocr };
+      return { draftId, expiresAt: doc.expiresAt.toMillis(), reused: false, ocrAvailable: ocr, ocrConsentGen: 0 };
     });
   },
 );

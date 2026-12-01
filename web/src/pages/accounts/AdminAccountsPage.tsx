@@ -50,7 +50,8 @@ type ResetResult =
 
 type Action = null | { kind: "reset" | "quarantine" | "suspend" | "removeEmail" | "resetLink" | "create" | "bulkReset" | "loginId" | "handover"; emailId?: string };
 
-function ReasonForm({ label, busy, danger, onSubmit, onCancel, children }: { label: string; busy: boolean; danger?: boolean; onSubmit: (reason: string) => void; onCancel: () => void; children?: ReactNode }) {
+/** `err` is rendered inside the form so a failed call is visible in the modal (the page-level ErrorLine sits under the overlay). */
+function ReasonForm({ label, busy, danger, err, onSubmit, onCancel, children }: { label: string; busy: boolean; danger?: boolean; err?: string | null; onSubmit: (reason: string) => void; onCancel: () => void; children?: ReactNode }) {
   const [reason, setReason] = useState("");
   return (
     <>
@@ -59,6 +60,7 @@ function ReasonForm({ label, busy, danger, onSubmit, onCancel, children }: { lab
         <label>사유 (5자 이상, 기록에 남습니다)</label>
         <textarea rows={3} maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} />
       </div>
+      {err !== undefined && <ErrorLine msg={err} />}
       <div className="row">
         <button className={`btn ${danger ? "danger" : "primary"}`} disabled={busy || reason.trim().length < 5} onClick={() => onSubmit(reason)}>
           {label}
@@ -328,7 +330,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
 
       {action?.kind === "reset" && (
         <Modal title="계정 리셋" onClose={() => setAction(null)}>
-          <ReasonForm label="리셋" danger busy={busy} onCancel={() => setAction(null)} onSubmit={(reason) => void act(() => call<ResetResult>("adminResetAccount", { accountId, reason }), (r) => (setResetResults([r]), r.result === "reset" ? "리셋했습니다. 새 담당자에게 로그인 아이디를 알려 주세요(처음 비밀번호 = 계정 코드, 14일). 운영에서는 메일함 인계를 다시 확인해야 합니다." : null))}>
+          <ReasonForm label="리셋" danger busy={busy} err={err} onCancel={() => setAction(null)} onSubmit={(reason) => void act(() => call<ResetResult>("adminResetAccount", { accountId, reason }), (r) => (setResetResults([r]), r.result === "reset" ? "리셋했습니다. 새 담당자에게 로그인 아이디를 알려 주세요(처음 비밀번호 = 계정 코드, 14일). 운영에서는 메일함 인계를 다시 확인해야 합니다." : null))}>
             <p>담당자가 바뀐 경우에 씁니다. 지금 로그인은 바로 끝나고, 알림 이메일이 모두 지워지며, 새 담당자가 등록할 수 있게 미등록으로 바뀝니다.</p>
           </ReasonForm>
         </Modal>
@@ -338,6 +340,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
           <ReasonForm
             label="변경"
             busy={busy || !newLoginId.trim()}
+            err={err}
             onCancel={() => setAction(null)}
             onSubmit={(reason) =>
               void act(
@@ -397,14 +400,14 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
       )}
       {action?.kind === "quarantine" && (
         <Modal title="긴급 격리" onClose={() => setAction(null)}>
-          <ReasonForm label="격리" danger busy={busy} onCancel={() => setAction(null)} onSubmit={(reason) => void act(() => call("adminQuarantineAccount", { accountId, reason }), "격리했습니다. 모든 로그인이 끝났습니다. 배정된 건은 재지정한 뒤 리셋해 주세요.")}>
+          <ReasonForm label="격리" danger busy={busy} err={err} onCancel={() => setAction(null)} onSubmit={(reason) => void act(() => call("adminQuarantineAccount", { accountId, reason }), "격리했습니다. 모든 로그인이 끝났습니다. 배정된 건은 재지정한 뒤 리셋해 주세요.")}>
             <p>잘못된 사람이 등록했거나 로그인이 의심될 때 씁니다. 처리할 청구가 있어도 바로 모든 로그인을 끊습니다.</p>
           </ReasonForm>
         </Modal>
       )}
       {action?.kind === "suspend" && (
         <Modal title="계정 정지" onClose={() => setAction(null)}>
-          <ReasonForm label="정지" danger busy={busy} onCancel={() => setAction(null)} onSubmit={(reason) => void act(() => call("adminSetAccountStatus", { accountId, status: "disabled", reason }), "정지했습니다.")} />
+          <ReasonForm label="정지" danger busy={busy} err={err} onCancel={() => setAction(null)} onSubmit={(reason) => void act(() => call("adminSetAccountStatus", { accountId, status: "disabled", reason }), "정지했습니다.")} />
         </Modal>
       )}
       {action?.kind === "removeEmail" && (
@@ -413,6 +416,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
             label="삭제"
             danger
             busy={busy}
+            err={err}
             onCancel={() => setAction(null)}
             onSubmit={(reason) => void act(() => call("adminRemoveNotifyEmail", { accountId, emailId: action.emailId, reason }), "삭제했습니다. 그 주소로 안내 메일이 갑니다.")}
           >
@@ -764,6 +768,7 @@ export function AdminAccountsPage() {
             label="일괄 리셋"
             danger
             busy={busy}
+            err={err}
             onCancel={() => setModal(null)}
             onSubmit={async (reason) => {
               setBusy(true);
