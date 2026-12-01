@@ -1,3 +1,4 @@
+import { pacificDate } from "../../src/shared/time";
 // 9.7 password reset (approver + verified email / recovery address), 9.8 notify emails, getLoginEmail, cleanup jobs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -160,7 +161,9 @@ describe("password reset, notify emails, login email, cleanup", () => {
     expect(await authOps.exists(strayUid)).toBe(true);
     await op.ref.update({ expiresAt: Timestamp.fromMillis(Date.now() - 1000) });
 
-    const r = await runCleanupAuthAccounts();
+    // Daily run only: on the 1st (Pacific) the monthly full reconciliation also runs, so move off day 1.
+    const dailyNow = notFirstOfMonth(Date.now());
+    const r = await runCleanupAuthAccounts({ nowMs: dailyNow });
     expect(r.opsExpired).toBe(1);
     expect(r.usersDeleted).toBe(1);
     expect(await authOps.exists(strayUid)).toBe(false);
@@ -169,7 +172,7 @@ describe("password reset, notify emails, login email, cleanup", () => {
 
     // Auth email changed through the SDK -> daily check quarantines the account.
     await auth.updateUser(uid, { email: "me@gmail.com" });
-    const r2 = await runCleanupAuthAccounts();
+    const r2 = await runCleanupAuthAccounts({ nowMs: dailyNow });
     expect(r2.emailMismatches).toEqual(["lead-a"]);
     expect((await user("lead-a")).status).toBe("resetting");
     expect((await authAccount(uid)).status).toBe("retired");
@@ -229,3 +232,9 @@ describe("password reset, notify emails, login email, cleanup", () => {
     expect(await authOps.exists("anon-race")).toBe(true);
   });
 });
+
+/** A time on the same or next Pacific day that is never the 1st of the month (the monthly reconcile day). */
+function notFirstOfMonth(ms: number): number {
+  const day = Number(pacificDate(new Date(ms)).slice(8, 10));
+  return day === 1 ? ms + 86_400_000 : ms;
+}

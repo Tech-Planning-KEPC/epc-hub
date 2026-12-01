@@ -49,10 +49,27 @@ describe("mail sending (7.2 step 3-4)", () => {
 
   it("live mode sends to the real address", async () => {
     process.env.MAIL_MODE = "live";
-    const { jobIds } = await eventToJobs({ type: "notify_test", to: [{ kind: "address", email: "real@example.com" }], data: { accountId: "a" } });
+    const { jobIds } = await eventToJobs({ type: "notify_test", to: [{ kind: "address", email: "real@church-mail.org" }], data: { accountId: "a" } });
     await processJob(jobIds[0]);
-    expect(outbox[0].to).toBe("real@example.com");
+    expect(outbox[0].to).toBe("real@church-mail.org");
     expect(outbox[0].subject).not.toContain("시험 발송");
+  });
+
+  it("live mode does not send to reserved test domains (example.*, .test, .invalid, .localhost)", async () => {
+    process.env.MAIL_MODE = "live";
+    for (const email of ["a@example.com", "b@e2e.example.com", "c@foo.test", "d@x.invalid", "e@example.org"]) {
+      const { jobIds } = await eventToJobs({ type: "notify_test", to: [{ kind: "address", email }], data: { accountId: "a" } });
+      expect(await processJob(jobIds[0])).toBe("cancelled");
+      expect((await db.doc(`mailJobs/${jobIds[0]}`).get()).get("lastError")).toBe("reserved_test_domain");
+    }
+    expect(outbox).toHaveLength(0);
+  });
+
+  it("sandbox mode still delivers reserved-domain jobs to the sandbox inbox", async () => {
+    process.env.MAIL_MODE = "sandbox";
+    const { jobIds } = await eventToJobs({ type: "notify_test", to: [{ kind: "address", email: "a@example.com" }], data: { accountId: "a" } });
+    expect(await processJob(jobIds[0])).toBe("sent");
+    expect(outbox[0].subject).toContain("시험 발송");
   });
 
   it("claim_rejected: claimant links minted at send time with the agreed payload; cc mail has no claimant links", async () => {

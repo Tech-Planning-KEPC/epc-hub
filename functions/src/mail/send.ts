@@ -214,6 +214,9 @@ export async function processJob(jobId: string, opts: { force?: boolean } = {}):
 
   const reason = await cancelReason(job, ctx);
   if (reason) return done({ status: "cancelled", reason });
+  // Live mode never sends to reserved test domains (RFC 2606/6761: example.*, *.test, *.invalid, *.localhost) so
+  // automated checks against a live dev project do not create bounces (7.2 환경 보호).
+  if (mailMode() === "live" && isReservedTestAddress(job.address)) return done({ status: "cancelled", reason: "reserved_test_domain" });
 
   const sender = senderFor(job, ctx);
   if (!sender) return failOrRetry("sender_not_configured");
@@ -244,4 +247,13 @@ export async function processJob(jobId: string, opts: { force?: boolean } = {}):
     const c = classifySendError(e);
     return failOrRetry(c.code, c.kind === "permanent");
   }
+}
+
+/** Addresses in domains reserved for testing/documentation (RFC 2606, RFC 6761). */
+export function isReservedTestAddress(address: string): boolean {
+  const domain = String(address).toLowerCase().split("@").pop() ?? "";
+  return (
+    /(^|\.)example\.(com|net|org)$/.test(domain) ||
+    /(^|\.)(test|invalid|localhost|example)$/.test(domain)
+  );
 }
