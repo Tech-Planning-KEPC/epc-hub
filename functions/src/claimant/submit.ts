@@ -10,6 +10,7 @@ import { fail, precondition } from "../lib/errors";
 import { enqueueMail } from "../lib/mailEvents";
 import { isClaimantBlocked } from "../payments/eligibility";
 import { prepareReservations, type ReservationConflict } from "../duplicates/reserve";
+import { ownDupCheckField, prepareOwnDuplicates } from "../duplicates/ownSubmit";
 import { queueScanJobInTx } from "../jobs/scanJobs";
 import { prepareDeptAssignment } from "../claims/routing";
 import { draftIdSchema, draftRef, loadDraft, loadDraftInTx, requireVerified } from "./drafts";
@@ -129,7 +130,7 @@ async function submitTx(
     form: NormalizedForm;
     newFiles: Map<string, NewFile>;
     sigs: { key: string; restSig: string };
-    /** "required" = recovery re-commit (6.9.7): optional parts are left out. There are none yet. */
+    /** "required" = recovery re-commit (6.9.7): the optional own-claim comparison (6.10) is left out. */
     mode: CommitMode;
   },
 ): Promise<TxOutcome> {
@@ -152,7 +153,10 @@ async function submitTx(
   const quota = await readSubmitQuota(tx, a.uid, a.ip, today);
   const blocked = await isClaimantBlocked(emailKey, today, tx);
   const receipts = reservationReceipts(draftId, form, a.newFiles, new Map());
-  const reservations = await prepareReservations(tx, { claimId, round: 1, receipts, mode: "submit" });
+  const reservations = await prepareReservations(tx, { claimId, round: 1, receipts, mode: "submit", claimantEmailKey: emailKey });
+  // 6.10: own-claim comparison (optional part). Only when the submission can be accepted; a technical failure
+  // throws OwnDupFailure and the recovery commits again without it.
+  const own = a.mode === "full" && reservations.ok ? await prepareOwnDuplicates(tx, { claimId, round: 1, emailKey, receipts }) : null;
   const routing = await prepareDeptAssignment(tx, { committeeCode: form.committeeCode, departmentCode: form.departmentCode });
 
   // ---- DECIDE ----
@@ -195,6 +199,7 @@ async function submitTx(
   const claimNo = counter.claimNo;
   counter.commit();
   reservations.commit(tx);
+  own?.commit(tx);
   const entries = buildEntries(draftId, form, org);
   const routed = routing.commit(tx, {
     claimId,
@@ -218,7 +223,8 @@ async function submitTx(
     departmentName: org.dept!.name,
     entries,
     totalCents: form.totalCents,
-    duplicateWarnings: reservations.warnings,
+    duplicateWarnings: [...reservations.warnings, ...(own?.warnings ?? [])],
+    ownDupCheck: ownDupCheckField(1, own ? own.status : "unchecked"),
     restoreNo: 0,
     claimant: { nameKo: form.claimant.nameKo, nameEn: form.claimant.nameEn, email, delivery: form.claimant.delivery },
     payee: form.payee ? { nameEn: form.payee.nameEn } : null,

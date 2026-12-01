@@ -2,6 +2,8 @@
 import { getDuplicateCandidatesDef } from "./candidates";
 import { acknowledgeScanResultDef, confirmNotDuplicateDef } from "./confirm";
 import { deleteMerchantAliasDef, listMerchantAliasesDef, upsertMerchantAliasDef } from "./aliases";
+import { checkOwnDuplicatesDef } from "./ownCheck";
+import { getDuplicateComparisonDef } from "./ownCompare";
 
 export const duplicatesHandlers = {
   getDuplicateCandidates: getDuplicateCandidatesDef.handler,
@@ -10,4 +12,6 @@ export const duplicatesHandlers = {
   upsertMerchantAlias: upsertMerchantAliasDef.handler,
   listMerchantAliases: listMerchantAliasesDef.handler,
   deleteMerchantAlias: deleteMerchantAliasDef.handler,
+  checkOwnDuplicates: checkOwnDuplicatesDef.handler,
+  getDuplicateComparison: getDuplicateComparisonDef.handler,
 };

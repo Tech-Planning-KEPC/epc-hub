@@ -171,7 +171,17 @@ export interface Claim {
   departmentName: string;
   entries: ReceiptEntry[];
   totalCents: number;
-  duplicateWarnings: { receiptId: string; kind: "override" | "no_merchant"; reason: string }[];
+  /**
+   * own_strong / own_weak (6.10): the claimant's own earlier claim (same email key) matched this receipt; reason is the
+   * claimant's [계속 청구] reason. prevClaimNo/prevSubmittedAt are set only on own_* entries.
+   */
+  duplicateWarnings: {
+    receiptId: string;
+    kind: "override" | "no_merchant" | "own_strong" | "own_weak";
+    reason: string;
+    prevClaimNo?: string;
+    prevSubmittedAt?: Ts;
+  }[];
   restoreNo: number;
   duplicateScan: { round: number; status: "pending" | "done" | "partial" | "failed"; at: Ts } | null;
   claimant: { nameKo: string; nameEn: string; email: string; delivery: Delivery };
@@ -197,6 +207,11 @@ export interface Claim {
   /** When the claim ended (deposited or cancelled); start of the 180-day link expiry (10.3). */
   closedAt?: Ts | null;
   lastRestore?: { by: Actor; reason: string; at: Ts; previousCancel: Claim["cancelled"] } | null;
+  /**
+   * 6.10 own-claim comparison of the current round: done, partial (read budget), off (feature gate), unchecked
+   * (recovery re-commit without the own comparison). Missing on claims submitted before 6.10.
+   */
+  ownDupCheck?: { round: number; status: "done" | "partial" | "off" | "unchecked" } | null;
 }
 
 export interface ClaimContact {

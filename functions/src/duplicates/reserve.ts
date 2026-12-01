@@ -54,11 +54,26 @@ interface NewMember extends LedgerMember {
  */
 export async function prepareReservations(
   tx: Transaction,
-  args: { claimId: string; round: number; receipts: ReceiptForReservation[]; mode: "submit" | "resubmit" | "restore" },
+  args: {
+    claimId: string;
+    round: number;
+    receipts: ReceiptForReservation[];
+    mode: "submit" | "resubmit" | "restore";
+    /**
+     * Server-verified claimant email key written on every member (6.10). When omitted (restore from the workflow
+     * module), it is read from the claim document in this transaction.
+     */
+    claimantEmailKey?: string;
+  },
 ): Promise<ReservationPrep> {
   const { claimId, round, receipts, mode } = args;
 
   // ---- reads (all before any write) ----
+  let claimantEmailKey = args.claimantEmailKey ?? null;
+  if (!claimantEmailKey) {
+    const c = (await tx.get(refs.claim(claimId))).data() as Claim | undefined;
+    claimantEmailKey = c?.claimantEmailKey ?? null;
+  }
   const ledgerSnap = await tx.get(refs.ledger(claimId));
   const ledger = ledgerSnap.data() as LedgerDoc | undefined;
   // Own records still held (resubmit). They never count as conflicts and are replaced by the new set.
@@ -170,6 +185,7 @@ export async function prepareReservations(
         exception: hasException(r),
         round,
         fileIds: r.files.map((f) => f.fileId),
+        ...(claimantEmailKey ? { claimantEmailKey } : {}),
         registeredAt: now,
         releasedAt: null,
       };

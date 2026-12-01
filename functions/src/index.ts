@@ -13,3 +13,4 @@ export * from "./payments";
 export * from "./mail";
 export * from "./jobs";
 export * from "./duplicates";
+export * from "./ocr";

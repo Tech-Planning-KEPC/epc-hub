@@ -39,6 +39,14 @@ export const receiptInputSchema = z.object({
     .max(LIMITS.allocationsPerReceipt * 2),
   partialReason: str(LIMITS.reasonMaxLen).nullable().optional(),
   exceptionReason: str(LIMITS.reasonMaxLen).nullable().optional(),
+  /**
+   * 6.10 [계속 청구]: the claimant's answer to the own-claim notice. Only the reason is used, as the 6.8 exception
+   * reason (when exceptionReason is empty); the kind is the screen's view and is never trusted.
+   */
+  duplicateAck: z
+    .object({ kind: z.enum(["own_strong", "own_weak"]), reason: str(LIMITS.reasonMaxLen) })
+    .nullable()
+    .optional(),
 });
 
 export const claimFormSchema = z.object({
@@ -187,7 +195,7 @@ export function validateForm(input: ClaimFormInput, today = pacificDate(new Date
         }
       }
     }
-    let exceptionReason: string | null = clean(r.exceptionReason) || null;
+    let exceptionReason: string | null = clean(r.exceptionReason) || clean(r.duplicateAck?.reason) || null;
     if (exceptionReason && (exceptionReason.length < 10 || exceptionReason.length > LIMITS.reasonMaxLen)) {
       e("exceptionReason", "exception_reason_length");
     }

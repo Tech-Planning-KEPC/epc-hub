@@ -8,6 +8,7 @@ import { StaffLayout } from "../../components/StaffLayout";
 import { call } from "../../lib/api";
 import { firestore } from "../../lib/firebase";
 import type { AdminQueueResult } from "./adminApi";
+import { ADMIN_OCR_PATH } from "./AdminOcrSettings";
 
 export const ADMIN_QR_PATH = "/admin/qr";
 
@@ -81,6 +82,7 @@ export default function AdminHomePage() {
           <Link className="btn" to={PATHS.adminMail}>메일 설정</Link>
           <Link className="btn" to={PATHS.adminMailJobs}>메일 발송 실패</Link>
           <Link className="btn" to={PATHS.adminAudit}>감사 기록</Link>
+          <Link className="btn" to={ADMIN_OCR_PATH}>영수증 자동 읽기</Link>
           <Link className="btn primary" to={ADMIN_QR_PATH}>청구서 작성 QR 코드</Link>
         </div>
       </main>

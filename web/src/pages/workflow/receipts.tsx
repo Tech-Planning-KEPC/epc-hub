@@ -1,9 +1,9 @@
 // Receipt cards with images (design 8.2 청구서 상세): URLs come from getReceiptUrl (5-minute signed URLs,
 // a fresh one each time a receipt is opened large), thumbnail → zoomable viewer with next/previous.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ReceiptEntry } from "@shared/types";
+import type { Claim, ReceiptEntry } from "@shared/types";
 import { call } from "../../lib/api";
-import { formatCents, isOldReceipt } from "./format";
+import { fmtDate, formatCents, isOldReceipt } from "./format";
 
 export interface ReceiptUrl {
   url: string;
@@ -44,11 +44,14 @@ export function ReceiptCards({
   round,
   entries,
   warnings,
+  onCompare,
 }: {
   claimId: string;
   round: number;
   entries: ReceiptEntry[];
-  warnings?: { receiptId: string; kind: "override" | "no_merchant"; reason: string }[];
+  warnings?: Claim["duplicateWarnings"];
+  /** [나란히 비교] for receipts with an own STRONG match (8.2); absent where comparison does not apply. */
+  onCompare?: (receiptId: string) => void;
 }) {
   const allFiles = useMemo(() => entries.flatMap((e) => e.fileIds ?? []), [entries]);
   const urls = useReceiptUrls(claimId, round, allFiles);
@@ -78,6 +81,22 @@ export function ReceiptCards({
                 ))}
               {isOldReceipt(e.receiptDate) && <span className="badge warn">오래된 영수증 (1년 넘음)</span>}
             </div>
+            {w
+              .filter((x) => x.kind === "own_strong" || x.kind === "own_weak")
+              .map((x, k) => (
+                <div key={`own${k}`} className="wf-own-dup">
+                  <strong>본인 중복 의심</strong>{" "}
+                  {x.kind === "own_strong"
+                    ? "같은 청구자의 이전 청구와 날짜·상호·금액이 같습니다."
+                    : "본인 청구와 날짜·금액이 같음(상호 없음)."}
+                  {x.prevClaimNo && ` 이전 청구 ${x.prevClaimNo}${x.prevSubmittedAt ? `(${fmtDate(x.prevSubmittedAt)} 제출)` : ""}.`}
+                  {x.reason && <> 신청자가 계속을 고른 이유: {x.reason}</>}
+                  {x.kind === "own_strong" && onCompare && (
+                    <button className="btn" style={{ marginLeft: 8 }} onClick={() => onCompare(e.receiptId)}>나란히 비교</button>
+                  )}
+                  {x.kind === "own_weak" && <span className="muted"> 사진 비교는 재정부 비교 화면에서 합니다.</span>}
+                </div>
+              ))}
             <table className="wf-alloc">
               <tbody>
                 {e.allocations.map((a, k) => (

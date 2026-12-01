@@ -50,3 +50,18 @@
   .wf-qr-sheet img { max-width: 12cm; }
   .wf-qr-url { font-size: 14pt; }
 }
+
+/* 6.10 / 8.2 own-claim duplicate suspicion and the side-by-side comparison. */
+.wf-own-dup { margin-top: 0.4rem; padding: 0.4rem 0.6rem; border-radius: 8px; background: #fdecec; }
+.wf-own-dup-banner { border-color: #e5a0a0; }
+.wf-compare-back { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 35; display: flex; align-items: stretch; justify-content: center; padding: 0.5rem; overflow: auto; }
+.wf-compare { background: #fff; border-radius: var(--radius); padding: 0.75rem; width: 100%; max-width: 1200px; display: flex; flex-direction: column; gap: 0.5rem; }
+.wf-compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+@media (max-width: 767px) { .wf-compare-grid { grid-template-columns: 1fr; } }
+.wf-compare-side { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+.wf-compare-pane { height: 55vh; overflow: auto; background: #f0f2f5; border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: flex-start; justify-content: center; }
+@media (max-width: 767px) { .wf-compare-pane { height: 40vh; } }
+.wf-compare-pane img { max-width: none; background: #fff; }
+.wf-compare-info { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+.wf-compare-info th, .wf-compare-info td { text-align: left; padding: 0.25rem; border-top: 1px solid var(--line); vertical-align: top; }
+.wf-compare-info tbody th { color: var(--muted); font-weight: 400; white-space: nowrap; }

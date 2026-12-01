@@ -10,6 +10,7 @@ import { denied, notFound, precondition } from "../lib/errors";
 import { hitLimits } from "../lib/rateLimit";
 import { randomId, sha256Hex } from "../lib/links";
 import type { DraftDoc, DraftKind, DraftRequestDoc } from "./types";
+import { ocrAvailable } from "../ocr/settings";
 
 export const draftRef = (draftId: string) => db.doc(`drafts/${draftId}`) as DocumentReference<DraftDoc>;
 export const slotsCol = (draftId: string) => db.collection(`drafts/${draftId}/slots`);
@@ -100,11 +101,13 @@ export const createDraftDef = defineCallable(
       { key: `createDraft:uid:${uid}`, max: 30, windowSeconds: 3600 },
       { key: `createDraft:ip:${clientIp(req)}`, max: 200, windowSeconds: 3600 },
     ]);
+    // 6.9.1 기능 표시: the same ocrAvailable on new, resumed (reused) and revision drafts.
+    const ocr = await ocrAvailable();
     if (!prepareRequestId) {
       const draftId = `d_${randomId(16)}`;
       const doc = newDraftDoc("new", uid, `c_${randomId(15)}`);
       await draftRef(draftId).create(doc);
-      return { draftId, expiresAt: doc.expiresAt.toMillis(), reused: false };
+      return { draftId, expiresAt: doc.expiresAt.toMillis(), reused: false, ocrAvailable: ocr };
     }
     const reqRef = draftRequestRef(uid, prepareRequestId);
     return db.runTransaction(async (tx) => {
@@ -112,7 +115,7 @@ export const createDraftDef = defineCallable(
       const prior = (await tx.get(reqRef)).data();
       if (prior && prior.uid === uid) {
         const d = (await tx.get(draftRef(prior.draftId))).data();
-        if (reusable(d, uid, nowMs)) return { draftId: prior.draftId, expiresAt: d!.expiresAt.toMillis(), reused: true };
+        if (reusable(d, uid, nowMs)) return { draftId: prior.draftId, expiresAt: d!.expiresAt.toMillis(), reused: true, ocrAvailable: ocr };
       }
       // No draft for this request yet (or it expired / was submitted): make one and point the request at it.
       const draftId = `d_${randomId(16)}`;
@@ -120,7 +123,7 @@ export const createDraftDef = defineCallable(
       tx.create(draftRef(draftId), doc);
       const r: DraftRequestDoc = { uid, draftId, createdAt: doc.createdAt, expiresAt: doc.expiresAt };
       tx.set(reqRef, r);
-      return { draftId, expiresAt: doc.expiresAt.toMillis(), reused: false };
+      return { draftId, expiresAt: doc.expiresAt.toMillis(), reused: false, ocrAvailable: ocr };
     });
   },
 );

@@ -11,6 +11,7 @@ import { defineCallable } from "../lib/callable";
 import { clientIp, requireAnonymous } from "../lib/session";
 import { fail, invalid, precondition } from "../lib/errors";
 import { prepareReservations, type ReservationConflict } from "../duplicates/reserve";
+import { ownDupCheckField, prepareOwnDuplicates } from "../duplicates/ownSubmit";
 import { queueScanJobInTx } from "../jobs/scanJobs";
 import { prepareDeptAssignment } from "../claims/routing";
 import { draftIdSchema, draftRef, loadDraft, loadDraftInTx, requireVerified } from "./drafts";
@@ -168,7 +169,7 @@ async function resubmitTx(
     form: NormalizedForm;
     newFiles: Map<string, NewFile>;
     sigs: { key: string; restSig: string };
-    /** "required" = recovery re-commit (6.9.7): optional parts are left out. There are none yet. */
+    /** "required" = recovery re-commit (6.9.7): the optional own-claim comparison (6.10) is left out. */
     mode: CommitMode;
   },
 ): Promise<TxOutcome> {
@@ -203,7 +204,12 @@ async function resubmitTx(
   const quota = await readSubmitQuota(tx, a.uid, a.ip, today);
   const newRound = claim.round + 1;
   const receipts = reservationReceipts(draftId, form, a.newFiles, existing);
-  const reservations = await prepareReservations(tx, { claimId, round: newRound, receipts, mode: "resubmit" });
+  const reservations = await prepareReservations(tx, { claimId, round: newRound, receipts, mode: "resubmit", claimantEmailKey: claim.claimantEmailKey });
+  // 6.10: own-claim comparison against the claimant's OTHER claims (this claim's members are excluded).
+  const own =
+    a.mode === "full" && reservations.ok
+      ? await prepareOwnDuplicates(tx, { claimId, round: newRound, emailKey: claim.claimantEmailKey, receipts, ownEntries: claim.entries })
+      : null;
   const routing = await prepareDeptAssignment(tx, { committeeCode: form.committeeCode, departmentCode: form.departmentCode });
 
   // ---- DECIDE ----
@@ -239,6 +245,8 @@ async function resubmitTx(
   const now = Timestamp.now();
   quota.commit();
   reservations.commit(tx);
+  // New round's own-duplicate refs; earlier rounds keep theirs (6.10 다시 제출).
+  own?.commit(tx);
   // 직전 회차를 rounds/{n}에 남긴다 (private/contact 사본 포함).
   const roundRef = claimRef.collection("rounds").doc(String(claim.round));
   tx.set(roundRef, roundSnapshot(claim));
@@ -267,7 +275,8 @@ async function resubmitTx(
     departmentName: org.dept!.name,
     entries,
     totalCents: form.totalCents,
-    duplicateWarnings: reservations.warnings,
+    duplicateWarnings: [...reservations.warnings, ...(own?.warnings ?? [])],
+    ownDupCheck: ownDupCheckField(newRound, own ? own.status : "unchecked"),
     duplicateScan: { round: newRound, status: "pending", at: now },
     claimant: { nameKo: form.claimant.nameKo, nameEn: form.claimant.nameEn, email: claim.claimant.email, delivery: form.claimant.delivery },
     payee: form.payee ? { nameEn: form.payee.nameEn } : null,

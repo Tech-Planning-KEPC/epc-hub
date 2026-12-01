@@ -12,6 +12,7 @@ import CommitteePage from "./CommitteePage";
 import AdminQueuePage from "./AdminQueuePage";
 import AdminHomePage, { ADMIN_QR_PATH } from "./AdminHomePage";
 import AdminQrPage from "./AdminQrPage";
+import AdminOcrSettings, { ADMIN_OCR_PATH } from "./AdminOcrSettings";
 
 export const routes: RouteObject[] = [
   { path: PATHS.approverQueue, element: <QueuePage /> },
@@ -22,4 +23,5 @@ export const routes: RouteObject[] = [
   { path: PATHS.adminQueue, element: <AdminQueuePage /> },
   { path: PATHS.adminHome, element: <AdminHomePage /> },
   { path: ADMIN_QR_PATH, element: <AdminQrPage /> },
+  { path: ADMIN_OCR_PATH, element: <AdminOcrSettings /> },
 ];

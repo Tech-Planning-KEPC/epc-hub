@@ -1,10 +1,21 @@
 // The editable part of the claim form (design.md 8.1 steps 2–6), shared by the new-claim and revision screens.
-import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { LIMITS } from "@shared/constants";
 import { formatCents } from "@shared/money";
 import { call } from "../../../lib/api";
 import type { PubCommittee } from "../lib/codes";
-import { formProblems, newKey, newReceipt, totalCents, type UiFile, type UiForm, type UiReceipt } from "../lib/formModel";
+import {
+  formProblems,
+  newKey,
+  newReceipt,
+  ownDupReady,
+  ownDupSignature,
+  totalCents,
+  type OwnCheckResult,
+  type UiFile,
+  type UiForm,
+  type UiReceipt,
+} from "../lib/formModel";
 import { releaseSlot, uploadReceiptFile } from "../lib/upload";
 import { PrepareError } from "../lib/images";
 import { errorText } from "../../../lib/errors";
@@ -78,7 +89,9 @@ export function ClaimForm(p: Props) {
   function removeReceipt(r: UiReceipt) {
     r.files.forEach((f) => f.kind === "new" && f.slotId && void releaseSlot(p.draftId, f.slotId));
     setForm((f) => {
-      const next = { ...f, receipts: f.receipts.filter((x) => x.receiptId !== r.receiptId) };
+      const rest = f.receipts.filter((x) => x.receiptId !== r.receiptId);
+      // [이 영수증 빼기] on the only card leaves an empty card to fill in (a claim needs at least one).
+      const next = { ...f, receipts: rest.length ? rest : [newReceipt()] };
       if (r.files.some((x) => x.kind === "existing")) p.onKeptFilesChanged?.(keptIds(next));
       return next;
     });
@@ -139,6 +152,60 @@ export function ClaimForm(p: Props) {
     return () => clearTimeout(t);
   }, [dupInput, p.draftId]);
 
+  // 6.10 본인 청구 중복 확인: 1 second after a card's date, amount and merchant (or [상호 없음]) are all filled or
+  // changed, compare it with this e-mail's own earlier claims. Results are kept per card signature, so a changed
+  // card shows nothing until its new result arrives; unchanged cards are not sent again.
+  const [ownResults, setOwnResults] = useState<Record<string, { sig: string; res: OwnCheckResult }>>({});
+  const [ownOff, setOwnOff] = useState(false);
+  const ownRef = useRef(ownResults);
+  ownRef.current = ownResults;
+  const ownInput = JSON.stringify(
+    form.receipts.filter(ownDupReady).map((r) => ({
+      cardId: r.receiptId,
+      receiptDate: r.receiptDate,
+      receiptAmount: r.receiptAmount.trim(),
+      merchant: r.noMerchant ? null : r.merchant.trim(),
+      noMerchant: r.noMerchant,
+      sig: ownDupSignature(r),
+    })),
+  );
+  useEffect(() => {
+    if (ownOff) return;
+    const cards = (JSON.parse(ownInput) as { cardId: string; sig: string }[]).filter((c) => ownRef.current[c.cardId]?.sig !== c.sig);
+    if (!cards.length) return;
+    const batch = cards.slice(0, LIMITS.receiptsPerClaim);
+    const t = setTimeout(() => {
+      call<{ enabled: boolean; results: OwnCheckResult[] }>("checkOwnDuplicates", {
+        draftId: p.draftId,
+        cards: batch.map(({ sig: _sig, ...c }) => c),
+      })
+        .then((r) => {
+          if (!r.enabled) return setOwnOff(true);
+          setOwnResults((m) => {
+            const next = { ...m };
+            for (const c of batch) {
+              const res = r.results.find((x) => x.cardId === c.cardId);
+              if (res) next[c.cardId] = { sig: c.sig, res };
+            }
+            return next;
+          });
+        })
+        .catch(() =>
+          // Not checked now (limits, network): say so; the server checks again at submit.
+          setOwnResults((m) => {
+            const next = { ...m };
+            for (const c of batch) next[c.cardId] = { sig: c.sig, res: { cardId: c.cardId, status: "unchecked", matches: [], more: null, partial: true } };
+            return next;
+          }),
+        );
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [ownInput, ownOff, p.draftId]);
+  const ownFor = (r: UiReceipt) => {
+    const x = ownResults[r.receiptId];
+    return x && x.sig === ownDupSignature(r) && ownDupReady(r) ? x.res : null;
+  };
+
   const problems = formProblems(form);
   const total = totalCents(form);
   const conflictsFor = (rid: string) => [...new Set([...(p.serverConflicts[rid] ?? []), ...(draftConflicts[rid] ?? [])])];
@@ -191,6 +258,8 @@ export function ClaimForm(p: Props) {
           onAddFiles={(fs) => addFiles(r.receiptId, fs)}
           onRemoveFile={(f) => removeFile(r.receiptId, f)}
           onOpenFile={p.onOpenFile}
+          ownDup={ownFor(r)}
+          onDropReceipt={() => removeReceipt(r)}
         />
       ))}
       {form.receipts.length < LIMITS.receiptsPerClaim && (

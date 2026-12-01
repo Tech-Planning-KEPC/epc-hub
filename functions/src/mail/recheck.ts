@@ -74,6 +74,10 @@ export async function cancelReason(job: JobDoc, ctx: SendContext): Promise<strin
         return "assignee_changed";
       }
       if (claim.assignee?.stage !== stage) return "stage_changed";
+      // 8.2: own-claim duplicate suspicion is shown as a marker only (no previous claim number, amount or image).
+      if ((claim.duplicateWarnings ?? []).some((w) => w.kind === "own_strong" || w.kind === "own_weak")) {
+        ctx.live = { ...(ctx.live ?? {}), ownDupSuspect: true };
+      }
       return null;
     }
     case "stale_approval_reminder":

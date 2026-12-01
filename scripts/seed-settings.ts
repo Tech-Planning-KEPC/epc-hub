@@ -21,6 +21,9 @@
 //   settings/registration { mode }                        (9.2; missing = registration stopped)
 //   settings/mail    { version: 0, active: null, pending: null, previous: null }  (7.2; the operator fills
 //                    `active` at G3 with scripts/init-mail-sender.ts; the admin flow needs a working sender)
+//   settings/ocr     { enabled: false, dailyLimit: 300, monthlyLimit: 3000, model, promptVersion, generation: 1 }
+//                    (6.9.9; seedOcrSettings). Only created when missing: a rerun never resets or rewrites the
+//                    settings generation (the admin function alone moves it, by the 6.9.9 rule).
 // Real projects use Application Default Credentials (`gcloud auth application-default login`).
 import { pathToFileURL } from "node:url";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
@@ -35,6 +38,29 @@ export const SETTINGS_APP_DEFAULTS = {
   opsEmail: "tech-planning@kepc.org",
   appBaseUrl: "",
 };
+
+/** Keep in sync with functions/src/ocr/settings.ts OCR_SETTINGS_DEFAULTS (a test compares them). */
+export const OCR_SETTINGS_DEFAULTS = {
+  enabled: false,
+  dailyLimit: 300,
+  monthlyLimit: 3000,
+  model: "gemini-3.1-flash-lite",
+  promptVersion: "ocr-prompt-v1",
+  generation: 1,
+};
+
+/**
+ * settings/ocr (6.9.9): create disabled defaults only if missing. An existing doc is never touched, so reinstalling
+ * never moves the settings generation back (or forward).
+ */
+export async function seedOcrSettings(db: Firestore, opts: { dryRun?: boolean } = {}): Promise<{ created: boolean }> {
+  return db.runTransaction(async (tx) => {
+    const ref = db.doc("settings/ocr");
+    if ((await tx.get(ref)).exists) return { created: false };
+    if (!opts.dryRun) tx.create(ref, { ...OCR_SETTINGS_DEFAULTS, createdAt: FieldValue.serverTimestamp() });
+    return { created: true };
+  });
+}
 
 export type RegistrationModeArg = "dev_open" | "enforce";
 
@@ -99,6 +125,9 @@ async function main() {
   const registrationMode = (modeArg as RegistrationModeArg | undefined) ?? defaultRegistrationMode(project, !!process.env.FIRESTORE_EMULATOR_HOST);
   if (!registrationMode) console.warn("settings/registration not seeded (pass --registration-mode enforce|dev_open); registration stays stopped until it is set.");
   const r = await seedSettings(db, { appBaseUrl: argValue(args, "--app-base-url"), dryRun, registrationMode });
+  const ocr = await seedOcrSettings(db, { dryRun });
+  if (ocr.created) r.created.push("settings/ocr");
+  else r.kept.push("settings/ocr");
   console.log(`${dryRun ? "[dry run] " : ""}created: ${r.created.join(", ") || "(none)"}; repaired: ${r.repaired.join(", ") || "(none)"}; already present: ${r.kept.join(", ") || "(none)"}`);
 }
 

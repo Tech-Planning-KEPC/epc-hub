@@ -1,0 +1,73 @@
+// adminUpdateOcrSettings / adminGetOcrSettings (design.md 6.9.9, 11장 자동 읽기 설정). Admin + TOTP (requireStaff) +
+// recent sign-in for changes, audit record in the same transaction. Limits cannot exceed the code-fixed maximums.
+// The settings generation goes up by one only when enabled/model/promptVersion really change (same transaction).
+import { z } from "zod";
+import { Timestamp, db } from "../lib/firebase";
+import { defineCallable } from "../lib/callable";
+import { actorOf, recheckStaffInTx, requireStaff } from "../lib/session";
+import { invalid } from "../lib/errors";
+import { writeAudit } from "../lib/audit";
+import { REAUTH_SECONDS } from "../accounts/registration";
+import {
+  OCR_ALLOWED_MODELS,
+  OCR_MAX_DAILY_LIMIT,
+  OCR_MAX_MONTHLY_LIMIT,
+  OCR_PROMPT_VERSIONS,
+  isAllowedModel,
+} from "./constants";
+import { applyOcrSettingsChange, getOcrSettings, getOcrSettingsInTx, ocrSettingsRef, type OcrSettings } from "./settings";
+import { churchUsage } from "./quota";
+
+const view = (s: OcrSettings) => ({
+  enabled: s.enabled,
+  dailyLimit: s.dailyLimit,
+  monthlyLimit: s.monthlyLimit,
+  model: s.model,
+  promptVersion: s.promptVersion,
+  generation: s.generation,
+});
+
+const limits = () => ({
+  maxDailyLimit: OCR_MAX_DAILY_LIMIT,
+  maxMonthlyLimit: OCR_MAX_MONTHLY_LIMIT,
+  models: Object.keys(OCR_ALLOWED_MODELS),
+  promptVersions: [...OCR_PROMPT_VERSIONS],
+});
+
+export const adminGetOcrSettingsDef = defineCallable({ schema: z.object({}).passthrough() }, async (_d, req) => {
+  await requireStaff(req, { types: ["admin"] });
+  const [s, usage] = await Promise.all([getOcrSettings(), churchUsage()]);
+  return { settings: view(s), exists: s.exists, usage, ...limits() };
+});
+
+const schema = z.object({
+  enabled: z.boolean().optional(),
+  dailyLimit: z.number().int().min(0).optional(),
+  monthlyLimit: z.number().int().min(0).optional(),
+  model: z.string().max(100).optional(),
+  promptVersion: z.string().max(60).optional(),
+});
+
+export const adminUpdateOcrSettingsDef = defineCallable({ schema }, async (data, req) => {
+  const s = await requireStaff(req, { types: ["admin"], recentAuthSeconds: REAUTH_SECONDS });
+  if (data.dailyLimit !== undefined && data.dailyLimit > OCR_MAX_DAILY_LIMIT) invalid("ocr_daily_limit_too_high");
+  if (data.monthlyLimit !== undefined && data.monthlyLimit > OCR_MAX_MONTHLY_LIMIT) invalid("ocr_monthly_limit_too_high");
+  if (data.model !== undefined && !isAllowedModel(data.model)) invalid("ocr_model_not_allowed");
+  if (data.promptVersion !== undefined && !(OCR_PROMPT_VERSIONS as readonly string[]).includes(data.promptVersion)) invalid("ocr_prompt_version_unknown");
+  return db.runTransaction(async (tx) => {
+    const me = await recheckStaffInTx(tx, s);
+    const cur = await getOcrSettingsInTx(tx);
+    const patch = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)) as Partial<OcrSettings>;
+    const { next, changed } = applyOcrSettingsChange(cur, patch);
+    if (!changed.length && cur.exists) return { settings: view(cur), changed: [], generation: cur.generation };
+    const actor = actorOf(s, me);
+    tx.set(ocrSettingsRef(), { ...view(next), updatedAt: Timestamp.now(), updatedBy: { accountId: actor.accountId, authUid: actor.authUid } });
+    writeAudit(tx, {
+      action: "ocr.settings",
+      actor: { accountId: actor.accountId, authUid: actor.authUid },
+      target: "settings/ocr",
+      details: { changed, before: view(cur), after: view(next) },
+    });
+    return { settings: view(next), changed, generation: next.generation };
+  });
+});

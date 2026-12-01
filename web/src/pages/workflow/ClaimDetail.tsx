@@ -9,6 +9,7 @@ import type { MyAccount } from "../../lib/session";
 import { ClaimActions, isMyTurn } from "./ClaimActions";
 import { AdminClaimTools } from "./AdminClaimTools";
 import { ReceiptCards } from "./receipts";
+import { DuplicateCompare } from "./DuplicateCompare";
 import { DuplicateStatusBadge } from "../duplicates/DuplicateStatusBadge";
 import {
   STAGE_LABEL,
@@ -101,6 +102,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
   const [contact, setContact] = useState<Contact | null>(null);
   const [diff, setDiff] = useState<RoundDiff | null>(null);
   const [showRemoved, setShowRemoved] = useState(false);
+  const [compare, setCompare] = useState<string | null>(null);
 
   useEffect(() => {
     call<{ events: ClaimEventView[] }>("listClaimEvents", { claimId: claim.id })
@@ -118,6 +120,10 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
   }, [claim.id, claim.round]);
 
   const redirect = redirectBadge(claim);
+  // 8.2 본인 중복 의심 알림: receipts of this round that matched the same claimant's earlier claims.
+  const ownDupCount = new Set(
+    (claim.duplicateWarnings ?? []).filter((w) => w.kind === "own_strong" || w.kind === "own_weak").map((w) => w.receiptId),
+  ).size;
   const myTurn = isMyTurn(claim, me);
   const removed = diff?.receipts?.filter((r) => r.change === "removed") ?? [];
   const payee = claim.effectivePayee;
@@ -137,6 +143,15 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
         <p className="card warn">
           같은 계정이 두 단계를 승인할 수 없어 위원장 단계가 관리자 대기열에 있습니다. 관리자가 다른 위원회 위원장에게 재지정합니다.
         </p>
+      )}
+
+      {ownDupCount > 0 && (
+        <p className="card warn wf-own-dup-banner" role="status">
+          본인 중복 의심 영수증 {ownDupCount}개 — 같은 청구자의 이전 청구와 날짜·금액이 같습니다. 신청자가 계속 청구했습니다.
+        </p>
+      )}
+      {claim.ownDupCheck?.round === claim.round && claim.ownDupCheck.status === "unchecked" && (
+        <p className="muted">본인 비교 미확인: 제출 때 같은 청구자의 이전 청구와 비교하지 못했습니다.</p>
       )}
 
       <div className="card">
@@ -229,7 +244,23 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
       )}
 
       <h2>영수증</h2>
-      <ReceiptCards claimId={claim.id} round={claim.round} entries={claim.entries} warnings={claim.duplicateWarnings} />
+      <ReceiptCards
+        claimId={claim.id}
+        round={claim.round}
+        entries={claim.entries}
+        warnings={claim.duplicateWarnings}
+        onCompare={claim.status !== "cancelled" ? setCompare : undefined}
+      />
+      {compare && (
+        <DuplicateCompare
+          claim={claim}
+          round={claim.round}
+          receiptId={compare}
+          // Viewing and rejecting differ (8.2): only the current stage's assignee gets [반려].
+          canReject={myTurn}
+          onClose={() => setCompare(null)}
+        />
+      )}
       <div className="row" style={{ marginTop: "0.5rem" }}>
         <span className="spacer" />
         <strong>청구 합계 {formatCents(claim.totalCents)}</strong>

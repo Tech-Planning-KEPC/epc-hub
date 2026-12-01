@@ -114,6 +114,7 @@ export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onV
           ? `청구서에 적힌 이메일(${maskedEmail})로 확인 코드를 보내 본인인지 확인합니다.`
           : "확인된 이메일로만 진행 상황과 조회 링크가 갑니다. 주소를 정확히 넣어 주세요."}
       </p>
+      <p className="muted" style={{ margin: 0 }}>같은 이메일로 낸 청구는 같은 청구자의 청구로 보고, 중복 확인과 결재 화면의 비교에 함께 쓰입니다.</p>
       {!fixed && (
         <div className="field">
           <label htmlFor="cl-email">이메일</label>

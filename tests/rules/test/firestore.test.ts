@@ -57,6 +57,8 @@ beforeAll(async () => {
     await w("claims/c1/events/e1", { type: "submitted", round: 1 });
     await w("claims/c1/private/contact", { phone: "x" });
     await w("claims/c1/finance/duplicateReview", { candidates: [] });
+    await w("claims/c1/duplicateRefs/1", { round: 1, receipts: {} });
+    await w("settings/features", { ownDuplicateCheck: true });
     await w("claims/c1/rounds/1", { round: 1, viewerIds: ["new-life-evangelism", "evangelism-chair"] });
 
     await w("users/new-life-evangelism", { accountId: "new-life-evangelism", status: "active" });
@@ -182,6 +184,16 @@ describe("claims", () => {
     await assertFails(as("dept").collection("claims/c1/files").get());
   });
 
+  it("duplicateRefs (6.10, 10.2): functions only — not even finance or admin can read; settings/features too", async () => {
+    for (const p of ["claims/c1/duplicateRefs/1", "settings/features"]) {
+      for (const c of [as("fin"), as("admin"), as("dept"), as("chair"), anon()]) await cannotGet(c, p);
+    }
+    for (const c of [as("fin"), as("admin"), as("dept")]) {
+      await assertFails(c.collection("claims/c1/duplicateRefs").get());
+      await assertFails(c.collectionGroup("duplicateRefs").get());
+    }
+  });
+
   it("rounds: per-round viewerIds — former department sees its own past round, not the current claim", async () => {
     await cannotGet(as("dept"), "claims/c4");
     await canGet(as("dept"), "claims/c4/rounds/1");
@@ -294,7 +306,8 @@ describe("client writes are denied everywhere (10.1.1)", () => {
     const targets = ["claims/c1", "claims/new", "claims/c1/events/e2", "claims/c1/rounds/1", "claims/c1/finance/duplicateReview",
       "users/new-life-evangelism", "users/new-life-evangelism/notifyEmails/e9", "authAccounts/dept", "authAccounts/anon1",
       "committees/10", "itemCodes/10.102", "payments/p1", "checkNumbers/1", "roles/finance", "auditLogs/a2",
-      "merchantAliases/m1", "drafts/d1", "drafts/d1/slots/s1", "mailEvents/x", "settings/app"];
+      "merchantAliases/m1", "drafts/d1", "drafts/d1/slots/s1", "mailEvents/x", "settings/app",
+      "claims/c1/duplicateRefs/1", "settings/features"];
     const clients = [as("fin"), as("admin"), as("chair"), as("dept"), anon(), unauth()];
     for (const db of clients) {
       for (const p of targets) {

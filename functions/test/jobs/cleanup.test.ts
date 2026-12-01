@@ -164,7 +164,7 @@ describe("cleanupJobs", () => {
     }
     await db.doc("drafts/untouched").set({ expiresAt: Timestamp.fromMillis(Date.now() + DAY) });
     const r = await cleanupExpiredRecords({ nowMs: Date.now(), today: "x" });
-    expect(r).toEqual({ submitDecisions: 1, claimantLimits: 1, verifiedDevices: 1, rateLimits: 1, draftRequests: 1 });
+    expect(r).toEqual({ submitDecisions: 1, claimantLimits: 1, verifiedDevices: 1, rateLimits: 1, draftRequests: 1, ocrQuota: 0 });
     for (const col of ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits", "draftRequests"]) {
       expect(await has(`${col}/old`)).toBe(false);
       expect(await has(`${col}/new`)).toBe(true);

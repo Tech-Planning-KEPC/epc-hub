@@ -35,6 +35,11 @@ export interface MemberDoc {
   exception: boolean;
   round: number;
   fileIds: string[];
+  /**
+   * Claimant email key of the owning claim (6.10 본인 청구 중복 확인). Written on every member write; older members
+   * get it from the backfill (ownBackfill.ts). Indexed with status + registeredAt for the own-claim query.
+   */
+  claimantEmailKey?: string;
   registeredAt: Timestamp;
   releasedAt: Timestamp | null;
 }

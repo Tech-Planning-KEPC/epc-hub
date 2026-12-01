@@ -196,6 +196,8 @@ const T: Record<MailType, Template> = {
       ...(c.data.redirectedFromDeptName
         ? [{ p: `${str(c.data.redirectedFromDeptName)} 부장이 아직 없어 위원장 설정에 따라 대신 보내 드립니다.` }]
         : []),
+      // 8.2: marker only; the comparison happens on the claim screen (login needed).
+      ...(c.data.ownDupSuspect ? [{ p: "중복 의심: 같은 청구자의 이전 청구와 날짜·금액이 같은 영수증이 있습니다. 청구 화면에서 확인해 주세요." }] : []),
       {
         kv: [
           ["청구 번호", str(c.data.claimNo)],

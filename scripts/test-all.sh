@@ -15,6 +15,7 @@ declare -A SUITES=(
   [claims]="7 npm test -w functions -- test/claims"
   [payments]="8 npm test -w functions -- test/payments"
   [jobs]="9 npm test -w functions -- test/jobs test/smoke"
+  [ocr]="0 npm test -w functions -- test/ocr"
 )
 pids=()
 for s in "${!SUITES[@]}"; do

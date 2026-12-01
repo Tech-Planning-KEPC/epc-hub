@@ -31,6 +31,10 @@ export function ClaimList({
               {c.round > 1 && <span className="badge warn">재제출 ({c.round}회차)</span>}
               {redirect && <span className="badge">{redirect}</span>}
               {c.assignee?.role === "admin_queue" && <span className="badge danger">관리자 대기열</span>}
+              {/* 8.2: marker only (no previous claim number/department/amount/image in the list). */}
+              {(c.duplicateWarnings ?? []).some((w) => w.kind === "own_strong" || w.kind === "own_weak") && (
+                <span className="badge danger">중복 의심</span>
+              )}
               <span className="spacer" />
               <strong>{formatCents(c.totalCents)}</strong>
             </div>

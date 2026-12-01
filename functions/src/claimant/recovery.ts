@@ -9,7 +9,8 @@
 //   2. No record for this key and the original lock fully intact (assertLockOwned: draft open, same lock id, lock
 //      not expired, draft and lock version unchanged) -> commit again in the same transaction with only the required
 //      parts (mode "required"). Every business check runs again. Optional parts (OCR stats, own-duplicate refs) are
-//      the ones dropped here; there are none yet, the mode is the hook for them.
+//      the ones dropped here: the own-claim comparison (6.10) is skipped and the round is marked "unchecked".
+//      A failure of the own-claim comparison itself (OwnDupFailure: missing index, outage) counts as technical.
 //   3. Otherwise do not commit: the call fails like any other submit failure (the screen resubmits with a new lock
 //      and starts again from the decision record).
 // Business results (duplicate rejections, rejection limits, business errors, form validation) are normal outcomes,
@@ -21,6 +22,7 @@ import { logger } from "firebase-functions/v2";
 import type { Claim } from "../shared/types";
 import { db } from "../lib/firebase";
 import { fail } from "../lib/errors";
+import { OwnDupFailure } from "../duplicates/ownSubmit";
 import type { ReservationConflict } from "../duplicates/reserve";
 import { loadDraftInTx } from "./drafts";
 import { assertLockOwned } from "./lock";
@@ -44,6 +46,8 @@ const TRANSIENT_NET = /^(ECONNRESET|ETIMEDOUT|EPIPE|ECONNREFUSED|EAI_AGAIN|ESOCK
 /** Technical error = the commit's result is unknown. HttpsErrors are business outcomes thrown by our own code. */
 export function isTechnicalError(e: unknown): boolean {
   if (e instanceof HttpsError) return false;
+  // 6.10: the own-claim comparison made the commit fail -> commit again without it.
+  if (e instanceof OwnDupFailure) return true;
   const code = (e as { code?: unknown } | null)?.code;
   if (typeof code === "number") return TRANSIENT_GRPC.has(code);
   if (typeof code === "string") return TRANSIENT_NET.test(code);
@@ -98,6 +102,7 @@ export async function commitWithRecovery(
     logger.warn("submit commit ended with a technical error; recovering", {
       draftId: a.draftId,
       code: (e as { code?: unknown }).code ?? null,
+      ownDuplicateCheck: e instanceof OwnDupFailure,
     });
     return db.runTransaction((tx) => recoveryTx(tx, a, commit));
   }

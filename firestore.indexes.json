@@ -1,6 +1,18 @@
 {
   "indexes": [
     {
+      "collectionGroup": "ocr",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "slotSetKey", "order": "ASCENDING" },
+        { "fieldPath": "consentGen", "order": "ASCENDING" },
+        { "fieldPath": "settingsGen", "order": "ASCENDING" },
+        { "fieldPath": "specHash", "order": "ASCENDING" },
+        { "fieldPath": "startedAt", "order": "DESCENDING" },
+        { "fieldPath": "runId", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "auditLogs",
       "queryScope": "COLLECTION",
       "fields": [
@@ -173,6 +185,24 @@
         {
           "fieldPath": "merchantKey",
           "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "members",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "claimantEmailKey",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "registeredAt",
+          "order": "DESCENDING"
         }
       ]
     },

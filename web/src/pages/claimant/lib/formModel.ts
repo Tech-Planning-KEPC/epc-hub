@@ -49,6 +49,75 @@ export interface UiReceipt {
   partial: boolean;
   partialReason: string;
   exceptionReason: string | null;
+  /**
+   * 6.10 [계속 청구] after the own-claim notice: the reason (10+ chars) is sent and used by the server as the 6.8
+   * exception reason. Cleared whenever the date, amount or merchant changes. Optional so older stored drafts load.
+   */
+  duplicateAck?: OwnDupAck | null;
+}
+
+export type OwnStrength = "strong" | "weak";
+export interface OwnDupAck {
+  kind: "own_strong" | "own_weak";
+  reason: string;
+}
+
+/** One card's answer from checkOwnDuplicates (functions/src/duplicates/ownCheck.ts). */
+export interface OwnCheckResult {
+  cardId: string;
+  status: "checked" | "unchecked" | "invalid";
+  matches: { strength: OwnStrength; claimNo: string; submittedOn: string | null; progress: "in_progress" | "rejected" | "check_pending" | "paid" }[];
+  more: number | null;
+  partial: boolean;
+}
+
+export const PROGRESS_TEXT: Record<OwnCheckResult["matches"][number]["progress"], string> = {
+  in_progress: "진행 중",
+  rejected: "반려 후 수정 대기",
+  check_pending: "수표 발송 대기",
+  paid: "지급 완료",
+};
+
+/** "2026-10-05" -> "2026년 10월 5일" */
+export const koreanDate = (d: string | null) => {
+  const m = d ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(d) : null;
+  return m ? `${m[1]}년 ${Number(m[2])}월 ${Number(m[3])}일` : "";
+};
+
+const matchLabel = (m: OwnCheckResult["matches"][number]) =>
+  `${m.claimNo}(${m.submittedOn ? `${koreanDate(m.submittedOn)} 제출, ` : ""}${PROGRESS_TEXT[m.progress]})`;
+
+/** Notice text of 6.10 처리 흐름 5 (previous merchant is never shown). */
+export function ownDupNotice(o: OwnCheckResult): { lines: string[]; ask: boolean } | null {
+  if (o.status === "invalid") return null;
+  if (o.status === "unchecked") return { lines: ["본인 청구 확인을 하지 못했습니다. 제출 때 다시 확인합니다."], ask: false };
+  if (!o.matches.length) return o.partial ? { lines: ["일부만 확인했습니다. 제출 때 다시 확인합니다."], ask: false } : null;
+  const what = o.matches.every((m) => m.strength === "weak") ? "날짜·금액이 같습니다(한쪽이 상호 없음)" : "날짜·상호·금액이 같습니다";
+  const lines =
+    o.matches.length === 1
+      ? [`이전에 청구한 ${matchLabel(o.matches[0])}의 영수증과 ${what}.`]
+      : [`이전에 청구한 ${o.matches.map(matchLabel).join(", ")}의 영수증과 ${what}.`];
+  if (o.partial) lines.unshift("확인한 범위에서 찾은 일치입니다. 일부만 확인했습니다.");
+  else if (o.more && o.more > 0) lines.push(`외 ${o.more}건이 더 있습니다.`);
+  lines.push("같은 영수증이면 빼 주세요.");
+  return { lines, ask: true };
+}
+
+/** Card values the own-claim check depends on; a different signature means the old result no longer applies. */
+export const ownDupSignature = (r: Pick<UiReceipt, "receiptDate" | "receiptAmount" | "merchant" | "noMerchant">) =>
+  JSON.stringify([r.receiptDate, r.receiptAmount.trim(), r.noMerchant ? null : r.merchant.trim()]);
+
+/** Date, amount and merchant (or [상호 없음]) are all filled in usable form (6.10 처리 흐름 1). */
+export function ownDupReady(r: UiReceipt): boolean {
+  const cents = parseDollarsToCents(r.receiptAmount);
+  return isValidDateString(r.receiptDate) && cents !== null && cents >= 1 && (r.noMerchant || !!normalizeMerchant(r.merchant));
+}
+
+/** Changing date, amount or merchant clears [계속 청구] (6.10 처리 흐름 6). */
+export function withOwnDupReset(r: UiReceipt, patch: Partial<UiReceipt>): UiReceipt {
+  const next = { ...r, ...patch };
+  if (r.duplicateAck && ownDupSignature(r) !== ownDupSignature(next)) next.duplicateAck = null;
+  return next;
 }
 
 export interface UiForm {
@@ -77,6 +146,7 @@ export function newReceipt(): UiReceipt {
     partial: false,
     partialReason: "",
     exceptionReason: null,
+    duplicateAck: null,
   };
 }
 
@@ -141,6 +211,9 @@ export function receiptProblems(r: UiReceipt, today = pacificDate(new Date())): 
   if (r.exceptionReason !== null && r.exceptionReason.trim().length < 10) {
     p.push({ field: "exceptionReason", text: "다른 영수증인 이유를 10자 이상 적어 주세요." });
   }
+  if (r.duplicateAck && r.duplicateAck.reason.trim().length < 10) {
+    p.push({ field: "duplicateAck", text: "계속 청구하는 이유를 10자 이상 적어 주세요." });
+  }
   return p;
 }
 
@@ -193,6 +266,8 @@ export function toServerForm(f: UiForm) {
       })),
       partialReason: claimedCents(r) < (parseDollarsToCents(r.receiptAmount) ?? 0) ? r.partialReason : null,
       exceptionReason: r.exceptionReason?.trim() ? r.exceptionReason : null,
+      // Only the reason matters to the server (it becomes the exception reason when exceptionReason is empty).
+      duplicateAck: r.duplicateAck?.reason.trim() ? { kind: r.duplicateAck.kind, reason: r.duplicateAck.reason } : null,
     })),
     claimant: {
       nameKo: f.claimant.nameKo,
@@ -205,9 +280,9 @@ export function toServerForm(f: UiForm) {
   };
 }
 
-/** Text-only copy for device storage (no files, no exception reasons). */
+/** Text-only copy for device storage (no files, no exception or [계속 청구] reasons). */
 export function textOnly(f: UiForm): UiForm {
-  return { ...f, receipts: f.receipts.map((r) => ({ ...r, files: [], exceptionReason: null })) };
+  return { ...f, receipts: f.receipts.map((r) => ({ ...r, files: [], exceptionReason: null, duplicateAck: null })) };
 }
 
 export const centsToInput = (c: number) => (c / 100).toFixed(2);

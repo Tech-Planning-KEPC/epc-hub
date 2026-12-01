@@ -1,5 +1,6 @@
 // One receipt card (design.md 8.1 step 3): files ([영수증 스캔] / camera / album / picker / drag & drop), date,
-// merchant or [상호 없음], receipt amount, item allocations, [항목 나누기], [일부만 청구], and duplicate notices.
+// merchant or [상호 없음], receipt amount, item allocations, [항목 나누기], [일부만 청구], and duplicate notices
+// (including the 6.10 own-claim notice with [이 영수증 빼기] / [계속 청구]).
 // Photos show a greyscale-processing preview (display only, 6.11) with a per-photo [컬러로 보관] toggle.
 // Cards are reordered by dragging the header handle (desktop) or with the ▲/▼ buttons (phones, keyboard, screen readers).
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type CSSProperties, type DragEvent } from "react";
@@ -8,7 +9,17 @@ import { formatCents, parseDollarsToCents } from "@shared/money";
 import { addDays, pacificDate } from "@shared/time";
 import type { PubItem } from "../lib/codes";
 import { CARD_DRAG_TYPE } from "../lib/reorder";
-import { autoAllocation, claimedCents, newKey, receiptProblems, type UiFile, type UiReceipt } from "../lib/formModel";
+import {
+  autoAllocation,
+  claimedCents,
+  newKey,
+  ownDupNotice,
+  receiptProblems,
+  withOwnDupReset,
+  type OwnCheckResult,
+  type UiFile,
+  type UiReceipt,
+} from "../lib/formModel";
 import { grayPreviewPixels, releaseCanvas } from "../lib/images";
 import type { ScannerProps } from "./Scanner";
 
@@ -57,7 +68,12 @@ interface Props {
   onAddFiles: (files: File[]) => void;
   onRemoveFile: (f: UiFile) => void;
   onOpenFile: (f: UiFile) => void;
+  /** 6.10 own-claim check result for the card's CURRENT date/amount/merchant (null: none or stale). */
+  ownDup?: OwnCheckResult | null;
+  /** [이 영수증 빼기]: drop this card (the only card is replaced by an empty one). */
+  onDropReceipt?: () => void;
 }
+
 
 const isCardDrag = (e: DragEvent) => Array.from(e.dataTransfer.types).includes(CARD_DRAG_TYPE);
 /** Lower half of the card → drop after it, upper half → before it. */
@@ -68,7 +84,10 @@ const isAfter = (e: DragEvent<HTMLElement>) => {
 
 export function ReceiptCard(p: Props) {
   const r = p.receipt;
-  const set = (patch: Partial<UiReceipt>) => p.onChange({ ...r, ...patch });
+  // Changing date, amount or merchant clears [계속 청구] (6.10 처리 흐름 6); the old check result goes stale too.
+  const set = (patch: Partial<UiReceipt>) => p.onChange(withOwnDupReset(r, patch));
+  const own = p.ownDup ? ownDupNotice(p.ownDup) : null;
+  const ownKind = p.ownDup?.matches.some((m) => m.strength === "strong") ? "own_strong" : "own_weak";
   const camRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
   const scanRef = useRef<HTMLInputElement>(null);
@@ -147,7 +166,38 @@ export function ReceiptCard(p: Props) {
       {p.conflicts.map((k) => (
         <p key={k} className="error conflict-text">{CONFLICT_TEXT[k]}</p>
       ))}
-      {infoConflict && r.exceptionReason === null && (
+      {own && (
+        <div
+          className={own.ask ? "own-dup-notice" : "own-dup-notice muted"}
+          role="status"
+          style={own.ask ? { background: "#fff7e0", border: "1px solid #f0c36d", borderRadius: 8, padding: "0.5rem 0.75rem" } : undefined}
+        >
+          {own.lines.map((t) => (
+            <p key={t} style={{ margin: "0.2rem 0" }}>{t}</p>
+          ))}
+          {own.ask && !r.duplicateAck && (
+            <div className="row">
+              <button className="btn" onClick={() => p.onDropReceipt?.()}>이 영수증 빼기</button>
+              <button className="btn" onClick={() => set({ duplicateAck: { kind: ownKind, reason: "" } })}>계속 청구</button>
+            </div>
+          )}
+        </div>
+      )}
+      {r.duplicateAck && (
+        <div className="field">
+          <label>계속 청구하는 이유 (10자 이상, 부장·위원장·재정부에게 전달됩니다)</label>
+          <textarea
+            rows={2}
+            maxLength={LIMITS.reasonMaxLen}
+            value={r.duplicateAck.reason}
+            onChange={(e) => set({ duplicateAck: { ...r.duplicateAck!, reason: e.target.value } })}
+            placeholder="예: 같은 영수증의 나머지 금액을 다른 부서에 청구합니다"
+          />
+          {has("duplicateAck") && <span className="err">계속 청구하는 이유를 10자 이상 적어 주세요.</span>}
+          <button className="btn ghost" onClick={() => set({ duplicateAck: null })}>계속 청구 취소</button>
+        </div>
+      )}
+      {infoConflict && r.exceptionReason === null && !r.duplicateAck?.reason.trim() && (
         <button className="btn" onClick={() => set({ exceptionReason: "" })}>다른 영수증입니다</button>
       )}
       {r.exceptionReason !== null && (

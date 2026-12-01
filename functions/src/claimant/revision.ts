@@ -15,6 +15,7 @@ import { loadClaimByToken } from "./tokens";
 import { publicEntries } from "./view";
 import { remainingBudget } from "./slots";
 import type { DraftDoc } from "./types";
+import { ocrAvailable } from "../ocr/settings";
 
 export function maskEmail(email: string): string {
   const [user, domain] = email.split("@");
@@ -35,6 +36,7 @@ export const startClaimRevisionDef = defineCallable({ schema: tokenSchema }, asy
   const { uid } = requireAnonymous(req);
   await limitStarts(req, uid);
   const draftId = `d_${randomId(16)}`;
+  const ocr = await ocrAvailable();
   return db.runTransaction(async (tx) => {
     const { claimId, claim } = await loadClaimByToken(token, "edit", tx);
     if (claim.status !== "rejected") precondition("claim_not_rejected");
@@ -59,6 +61,7 @@ export const startClaimRevisionDef = defineCallable({ schema: tokenSchema }, asy
       round: claim.round,
       lastChance: nextSubmissionIsLast(claim.round),
       expiresAt: doc.expiresAt.toMillis(),
+      ocrAvailable: ocr,
     };
   });
 });
@@ -128,5 +131,6 @@ export const getClaimForEditDef = defineCallable({ schema: z.object({ draftId: d
     keptFileIds: draft.keptFiles.map((f) => f.fileId),
     remaining: remainingBudget(draft),
     verifiedBy: draft.emailVerifiedBy,
+    ocrAvailable: await ocrAvailable(),
   };
 });
