@@ -9,6 +9,7 @@ import {
   cardsWithAutoValues,
   fingerprintOf,
   isAutoFilled,
+  isOcrBusy,
   koreanDateText,
   markManual,
   markSlow,
@@ -210,5 +211,27 @@ describe("polling, texts, ids", () => {
     const ids = Array.from({ length: 50 }, () => newOcrRequestId("q"));
     for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
     expect(new Set(ids).size).toBe(50);
+  });
+});
+
+describe("reading indicator and field lock (6.9.1)", () => {
+  it("is busy while a photo uploads and while the read for the current photos is in flight", () => {
+    expect(isOcrBusy(card([photo("s1", "1", { status: "uploading" })]), true)).toBe(true);
+    const sent = beginRequest(syncPhotos(card([photo("s1", "1")])), { reqId: "q1", nowMs: 1000, kind: "start" });
+    expect(isOcrBusy(sent, true)).toBe(true);
+  });
+  it("unlocks when the read ends, fails, gets slow, or the feature is off", () => {
+    const sent = beginRequest(syncPhotos(card([photo("s1", "1")])), { reqId: "q1", nowMs: 1000, kind: "start" });
+    expect(isOcrBusy(applyResponse(sent, resp("q1")), true)).toBe(false);
+    expect(isOcrBusy(applyResponse(sent, resp("q1", { status: "unreadable" })), true)).toBe(false);
+    expect(isOcrBusy(applyCallError(sent, "q1"), true)).toBe(false);
+    expect(isOcrBusy(markSlow(sent, 1000), true)).toBe(false);
+    expect(isOcrBusy(sent, false)).toBe(false);
+  });
+  it("is not busy for PDFs, an upload error, or after the photos changed", () => {
+    expect(isOcrBusy(card([photo("p1", "1", { contentType: "application/pdf", status: "uploading" })]), true)).toBe(false);
+    expect(isOcrBusy(card([photo("s1", "1", { status: "error" })]), true)).toBe(false);
+    const sent = beginRequest(syncPhotos(card([photo("s1", "1")])), { reqId: "q1", nowMs: 1000, kind: "start" });
+    expect(isOcrBusy({ ...sent, files: [photo("s2", "2")] }, true)).toBe(false);
   });
 });

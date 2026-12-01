@@ -76,6 +76,19 @@ export function fingerprintOf(r: Pick<UiReceipt, "files">): string {
     .join("|");
 }
 
+/**
+ * The card's date/merchant/amount are being read right now (photo uploading, or a read for the CURRENT photos is in
+ * flight). The screen shows "읽는 중…" and locks those fields. Never true once the read ends: ok/partial/unreadable,
+ * an error, the 45 s "slow" mark, or when the photos change (the next read sets it again).
+ */
+export function isOcrBusy(r: Pick<UiReceipt, "files" | "ocr">, available: boolean): boolean {
+  if (!available) return false;
+  if (r.files.some((f) => f.kind === "new" && f.status === "uploading" && f.contentType.startsWith("image/"))) return true;
+  const fp = fingerprintOf(r);
+  const o = r.ocr;
+  return !!fp && !!o && o.fp === fp && (o.phase === "reading" || o.phase === "pending");
+}
+
 export const slotIdsToRead = (r: Pick<UiReceipt, "files">) => readablePhotos(r).slice(0, MAX_PHOTOS_PER_READ).map((f) => f.slotId!);
 
 // ---------- values ----------

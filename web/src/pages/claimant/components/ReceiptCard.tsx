@@ -22,7 +22,7 @@ import {
   type UiReceipt,
 } from "../lib/formModel";
 import { grayPreviewPixels, releaseCanvas } from "../lib/images";
-import { markManual } from "../lib/ocrState";
+import { isOcrBusy, markManual } from "../lib/ocrState";
 import type { ScannerProps } from "./Scanner";
 
 /**
@@ -110,6 +110,8 @@ export function ReceiptCard(p: Props) {
   const today = pacificDate(new Date());
   const problems = p.showErrors ? receiptProblems(r, today) : [];
   const has = (field: string) => problems.some((x) => x.field === field || x.field.startsWith(field + "."));
+  // 6.9.1: while the photo is being read, the three fields are locked and "읽는 중…" is shown.
+  const busy = isOcrBusy(r, !!p.ocrHint);
   const receiptCents = parseDollarsToCents(r.receiptAmount);
   const claimed = claimedCents(r);
   const isPartial = receiptCents !== null && claimed > 0 && claimed < receiptCents;
@@ -283,10 +285,15 @@ export function ReceiptCard(p: Props) {
           {has("files") && <span className="err">{problems.find((x) => x.field === "files")?.text}</span>}
         </div>
 
-        <div className="receipt-fields">
+        <div className="receipt-fields" aria-busy={busy}>
+          {busy && (
+            <p className="ocr-busy" role="status">
+              <span className="spinner" aria-hidden="true" /> 영수증을 읽는 중…
+            </p>
+          )}
           <div className="field">
             <label htmlFor={`${r.receiptId}-date`}>영수증 날짜</label>
-            <input id={`${r.receiptId}-date`} type="date" max={today} value={r.receiptDate} onChange={(e) => set({ receiptDate: e.target.value })} />
+            <input id={`${r.receiptId}-date`} type="date" max={today} value={r.receiptDate} disabled={busy} onChange={(e) => set({ receiptDate: e.target.value })} />
             {old && <span className="hint warn">1년 넘은 영수증입니다.</span>}
             {has("receiptDate") && <span className="err">{problems.find((x) => x.field === "receiptDate")?.text}</span>}
           </div>
@@ -295,13 +302,13 @@ export function ReceiptCard(p: Props) {
             <input
               id={`${r.receiptId}-merchant`}
               value={r.noMerchant ? "" : r.merchant}
-              disabled={r.noMerchant}
+              disabled={busy || r.noMerchant}
               maxLength={LIMITS.merchantMaxLen}
               placeholder="예: Costco"
               onChange={(e) => set({ merchant: e.target.value })}
             />
             <label className="row" style={{ fontWeight: 400 }}>
-              <input type="checkbox" checked={r.noMerchant} onChange={(e) => set({ noMerchant: e.target.checked })} />
+              <input type="checkbox" checked={r.noMerchant} disabled={busy} onChange={(e) => set({ noMerchant: e.target.checked })} />
               상호 없음
             </label>
             {has("merchant") && <span className="err">{problems.find((x) => x.field === "merchant")?.text}</span>}
@@ -313,6 +320,7 @@ export function ReceiptCard(p: Props) {
               inputMode="decimal"
               placeholder="0.00"
               value={r.receiptAmount}
+              disabled={busy}
               onChange={(e) => set({ receiptAmount: e.target.value })}
             />
             {has("receiptAmount") && <span className="err">{problems.find((x) => x.field === "receiptAmount")?.text}</span>}
