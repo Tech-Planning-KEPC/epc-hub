@@ -526,7 +526,9 @@ function commitActivation(
     { merge: true },
   );
   // Applicant's verified emails become the account's notify emails (9.5 1).
+  // The login mail proven by the initial challenge is marked "login mail" (2.2 Q43) while it is still the login id.
   if (request?.source === "initial") {
+    const loginEmail = request.applicant?.loginEmail && request.applicant.loginEmail === u.loginId ? request.applicant.loginEmail : null;
     for (const email of request.applicant?.emails ?? []) {
       if (x.existingEmails.includes(email)) continue;
       tx.create(notifyEmailsCol(u.accountId).doc(), {
@@ -537,6 +539,7 @@ function commitActivation(
         verifyAttempts: 0,
         addedAt: at,
         verifiedAt: at,
+        ...(email === loginEmail ? { loginMail: true } : {}),
       });
     }
   }

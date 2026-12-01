@@ -1,35 +1,36 @@
 // 참고 후보 계산 작업 (design 6.8, 11 computeReceiptFingerprints). Key = claimId + round; re-running gives the
 // same result (index member ids are claim/file/page/generation). Also keeps fingerprint members' status in
 // line with the claim (released when the file left the current round or the claim was cancelled).
+// Fingerprint versions (6.11 지문 버전 이관): every version in settings/fingerprints.writeVersions is computed
+// and indexed (new, resubmit, cancel, restore all go through syncMembers); every version in searchVersions is
+// searched with its own read budget and the candidates are merged.
 import { FieldPath, type WriteBatch } from "firebase-admin/firestore";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { logger } from "firebase-functions/v2";
 import { REGION } from "../shared/constants";
 import type { Claim, ClaimFile } from "../shared/types";
 import { bucket, db, Timestamp } from "../lib/firebase";
-import {
-  FP_ALGO,
-  FP_CHUNK_BUDGET,
-  FP_CHUNK_PAGE,
-  FP_MAX_DISTANCE,
-  MAX_CANDIDATES,
-  SCAN_MAX_ATTEMPTS,
-  fpChunks,
-  fpMemberIdOf,
-  hamming,
-  refs,
-  thumbPathOf,
-} from "./keys";
-import type { FpMemberDoc, ImageCandidate, ScanDetail } from "./model";
-import { fingerprintFile } from "./fingerprint";
+import { FP_CHUNK_BUDGET, FP_CHUNK_PAGE, MAX_CANDIDATES, SCAN_MAX_ATTEMPTS, fpChunks, fpMemberIdOf, hamming, refs, thumbPathOf } from "./keys";
+import type { FingerprintSet, FpMemberDoc, ImageCandidate, ScanDetail, ScanVersionDetail } from "./model";
+import { FP_VERSIONS, fingerprintFile, type FpSource, type FpVersion, type VersionPlan } from "./fingerprint";
+import { completeVersions, fileVersionFps, fpVersionRefs, maxDistanceOf, readFpSettings } from "./fpVersions";
 
-type FileDoc = ClaimFile & { fingerprintGeneration?: string; fingerprintAlgo?: string; thumbnailPages?: number[] };
+export type FileDoc = ClaimFile & {
+  fingerprintGeneration?: string;
+  fingerprintAlgo?: string;
+  thumbnailPages?: number[];
+  fingerprintSets?: Partial<Record<FpVersion, FingerprintSet>>;
+  imgprocVersion?: string | null;
+  imgprocMode?: "gray" | "color" | null;
+};
+
+type PageFps = Partial<Record<FpVersion, string>>;
 
 interface OwnPage {
   receiptId: string;
   fileId: string;
   page: number;
-  fingerprint: string;
+  fps: PageFps;
 }
 
 async function commitAll(ops: ((b: WriteBatch) => void)[]) {
@@ -53,13 +54,65 @@ async function withRetry<T>(fn: () => Promise<T>, tries = 3): Promise<T> {
   }
 }
 
-/** Fingerprint one archived file at its recorded generation (cached on the file doc per generation). */
-async function ensureFingerprints(claimId: string, f: FileDoc): Promise<{ fps: (string | null)[] }> {
-  if (f.fingerprintAlgo === FP_ALGO && f.fingerprintGeneration === String(f.generation) && Array.isArray(f.fingerprints) && f.fingerprints.length) {
-    return { fps: f.fingerprints.map((x) => x || null) };
+/** Version sets of a file doc that belong to its current generation, with their input source. */
+function currentSets(f: FileDoc): Partial<Record<FpVersion, FingerprintSet>> {
+  // Docs written before generations were recorded count as the current generation.
+  if (f.fingerprintGeneration !== undefined && f.fingerprintGeneration !== String(f.generation)) return {};
+  const out: Partial<Record<FpVersion, FingerprintSet>> = {};
+  const fps = fileVersionFps(f);
+  for (const v of FP_VERSIONS) {
+    if (!fps[v] || !fps[v]!.length) continue;
+    // Legacy docs (dh1 only, no fingerprintSets): computed from the stored copy; PDFs are stored as uploaded.
+    out[v] = { fps: fps[v]!, source: f.fingerprintSets?.[v]?.source ?? (f.contentType === "application/pdf" ? "upload" : "resaved") };
   }
-  const [buf] = await withRetry(() => bucket().file(f.path, { generation: f.generation }).download());
-  const pages = await fingerprintFile(buf, f.contentType);
+  return out;
+}
+
+/** Object metadata written by claimant/files.ts storeCopy for processed photos (imgproc + upload fingerprints). */
+interface StoredMeta {
+  imgprocVersion?: string;
+  imgprocMode?: string;
+  fpDh1?: string;
+  fpDh2?: string;
+}
+
+/**
+ * Fingerprint one archived file at its recorded generation, for the given versions (cached on the file doc per
+ * generation and version). New photos carry their upload-based fingerprints in the stored object's metadata
+ * (source "upload"); legacy photos are fingerprinted from the stored re-saved copy (source "resaved").
+ */
+export async function ensureFingerprints(
+  claimId: string,
+  f: FileDoc,
+  versions: readonly FpVersion[] = FP_VERSIONS,
+): Promise<Partial<Record<FpVersion, (string | null)[]>>> {
+  const have = currentSets(f);
+  const missing = versions.filter((v) => !have[v]);
+  const result = () => Object.fromEntries(versions.filter((v) => have[v]).map((v) => [v, have[v]!.fps.map((x) => x || null)]));
+  if (!missing.length) return result();
+
+  const obj = bucket().file(f.path, { generation: f.generation as any });
+  const [[buf], [meta]] = await Promise.all([withRetry(() => obj.download()), withRetry(() => obj.getMetadata())]);
+  const custom = (meta.metadata ?? {}) as StoredMeta;
+  const isPdf = f.contentType === "application/pdf";
+  const processed = !isPdf && !!custom.imgprocVersion;
+
+  const photoPlan: VersionPlan = {};
+  const sources: Partial<Record<FpVersion, FpSource>> = {};
+  for (const v of missing) {
+    if (isPdf) sources[v] = "upload";
+    else if (processed) {
+      // The upload bytes are gone after submit; only the values computed at submit can be "upload" based.
+      const value = v === "dh1" ? custom.fpDh1 : custom.fpDh2;
+      photoPlan[v] = { value: value && /^[0-9a-f]{16}$/.test(value) ? value : null };
+      sources[v] = "upload";
+    } else {
+      photoPlan[v] = { source: "resaved" };
+      sources[v] = "resaved";
+    }
+  }
+  const pages = await fingerprintFile(buf, f.contentType, { versions: missing, photoPlan });
+
   const thumbPages: number[] = [];
   for (const p of pages) {
     if (!p.thumbnail) continue;
@@ -71,54 +124,60 @@ async function ensureFingerprints(claimId: string, f: FileDoc): Promise<{ fps: (
     );
     thumbPages.push(p.page);
   }
-  const fps = pages.map((p) => p.fingerprint);
-  await refs.file(claimId, f.fileId).set(
-    {
-      fingerprints: fps.map((x) => x ?? ""),
-      fingerprintAlgo: FP_ALGO,
-      fingerprintGeneration: String(f.generation),
-      thumbnailPath: thumbPages.length ? thumbPathOf(claimId, f.fileId, thumbPages[0]) : null,
-      thumbnailPages: thumbPages,
-    },
-    { merge: true },
-  );
-  return { fps };
+  for (const v of missing) have[v] = { fps: pages.map((p) => p.fingerprints[v] ?? ""), source: sources[v]! };
+
+  const update: Record<string, unknown> = {
+    fingerprintSets: have,
+    fingerprintGeneration: String(f.generation),
+    thumbnailPath: thumbPages.length ? thumbPathOf(claimId, f.fileId, thumbPages[0]) : null,
+    thumbnailPages: thumbPages,
+  };
+  // `fingerprints` stays the dh1 list (read by the finance screen and cleanup).
+  if (have.dh1) {
+    update.fingerprints = have.dh1.fps;
+    update.fingerprintAlgo = "dh1";
+  }
+  if (f.imgprocVersion === undefined) {
+    update.imgprocVersion = processed ? custom.imgprocVersion : null;
+    update.imgprocMode = processed && (custom.imgprocMode === "gray" || custom.imgprocMode === "color") ? custom.imgprocMode : null;
+  }
+  await refs.file(claimId, f.fileId).update(update);
+  Object.assign(f, update);
+  return result();
 }
 
-/** Set fingerprint index members of all this claim's files: active for current-round files, else released. */
-async function syncMembers(claimId: string, claim: Claim | undefined, files: FileDoc[], current: Map<string, string>) {
+/**
+ * Set fingerprint index members of all this claim's files, in every written version: active for current-round
+ * files, else released. Member ids are claim/file/page/generation, so re-running gives the same result.
+ */
+async function syncMembers(claimId: string, claim: Claim | undefined, files: FileDoc[], current: Map<string, string>, versions: readonly FpVersion[]) {
   const now = Timestamp.now();
   const ops: ((b: WriteBatch) => void)[] = [];
   const live = !!claim && claim.status !== "cancelled";
   for (const f of files) {
-    if (f.fingerprintAlgo !== FP_ALGO || !Array.isArray(f.fingerprints)) continue;
+    const sets = currentSets(f);
     const receiptId = current.get(f.fileId);
     const active = live && receiptId !== undefined;
-    f.fingerprints.forEach((fp, idx) => {
-      if (!fp) return;
-      const page = idx + 1;
-      const id = fpMemberIdOf(claimId, f.fileId, page, String(f.generation));
-      fpChunks(fp).forEach((chunk, n) => {
-        const ref = refs.fpMember(n, chunk, id);
-        if (active) {
-          const doc: FpMemberDoc = {
-            kind: "fp",
-            claimId,
-            receiptId: receiptId!,
-            fileId: f.fileId,
-            page,
-            generation: String(f.generation),
-            round: claim!.round,
-            fingerprint: fp,
-            status: "active",
-            updatedAt: now,
-          };
-          ops.push((b) => b.set(ref, doc));
-        } else {
-          ops.push((b) => b.set(ref, { status: "released", updatedAt: now }, { merge: true }));
-        }
+    for (const v of versions) {
+      const set = sets[v];
+      if (!set) continue;
+      set.fps.forEach((fp, idx) => {
+        if (!fp) return;
+        const page = idx + 1;
+        const generation = String(f.generation);
+        const id = fpMemberIdOf(claimId, f.fileId, page, generation);
+        const base = { kind: "fp" as const, claimId, fileId: f.fileId, page, generation, fingerprint: fp, version: v, source: set.source };
+        fpChunks(fp).forEach((chunk, n) => {
+          const ref = fpVersionRefs.member(v, n, chunk, id);
+          if (active) {
+            const doc: FpMemberDoc = { ...base, receiptId: receiptId!, round: claim!.round, status: "active", updatedAt: now };
+            ops.push((b) => b.set(ref, doc));
+          } else {
+            ops.push((b) => b.set(ref, { ...base, status: "released", updatedAt: now }, { merge: true }));
+          }
+        });
       });
-    });
+    }
   }
   await commitAll(ops);
 }
@@ -126,26 +185,27 @@ async function syncMembers(claimId: string, claim: Claim | undefined, files: Fil
 const currentFileMap = (claim: Claim | undefined) =>
   new Map((claim?.entries ?? []).flatMap((e) => e.fileIds.map((fid) => [fid, e.receiptId] as [string, string])));
 
-/** Fingerprint-member status sync only (cancel / restore). */
+/** Fingerprint-member status sync only (cancel / restore / backfill), in every written version. */
 export async function syncFingerprintMembers(claimId: string) {
+  const settings = await readFpSettings();
   const claim = (await refs.claim(claimId).get()).data() as Claim | undefined;
   const files = (await refs.files(claimId).get()).docs.map((d) => ({ ...(d.data() as FileDoc), fileId: d.id }));
-  await syncMembers(claimId, claim, files, currentFileMap(claim));
+  await syncMembers(claimId, claim, files, currentFileMap(claim), settings.writeVersions);
 }
 
-/** Read active members of one chunk value, up to the read budget. */
-async function readChunk(n: number, chunk: string): Promise<{ docs: FpMemberDoc[]; truncated: boolean }> {
+/** Read active members of one chunk value of one version, up to the read budget (per version, 6.8). */
+async function readChunk(v: FpVersion, n: number, chunk: string): Promise<{ docs: FpMemberDoc[]; truncated: boolean }> {
   const docs: FpMemberDoc[] = [];
   let last: string | null = null;
   while (docs.length < FP_CHUNK_BUDGET) {
-    let q = refs.fpMembers(n, chunk).where("status", "==", "active").orderBy(FieldPath.documentId()).limit(FP_CHUNK_PAGE);
+    let q = fpVersionRefs.members(v, n, chunk).where("status", "==", "active").orderBy(FieldPath.documentId()).limit(FP_CHUNK_PAGE);
     if (last) q = q.startAfter(last);
     const snap = await q.get();
     snap.docs.forEach((d) => docs.push(d.data() as FpMemberDoc));
     if (snap.size < FP_CHUNK_PAGE) return { docs, truncated: false };
     last = snap.docs[snap.size - 1].id;
   }
-  let q = refs.fpMembers(n, chunk).where("status", "==", "active").orderBy(FieldPath.documentId()).limit(1);
+  let q = fpVersionRefs.members(v, n, chunk).where("status", "==", "active").orderBy(FieldPath.documentId()).limit(1);
   if (last) q = q.startAfter(last);
   return { docs, truncated: !(await q.get()).empty };
 }
@@ -155,54 +215,76 @@ export type ScanOutcome = { skipped: true } | { skipped: false; status: "done" |
 export async function runDuplicateScan(claimId: string, round: number): Promise<ScanOutcome> {
   const claim = (await refs.claim(claimId).get()).data() as Claim | undefined;
   if (!claim || claim.round !== round || claim.status === "cancelled") return { skipped: true };
+  const settings = await readFpSettings();
+  const complete = await completeVersions(settings);
 
   const current = currentFileMap(claim);
   const fileSnaps = await refs.files(claimId).get();
   const files = fileSnaps.docs.map((d) => ({ ...(d.data() as FileDoc), fileId: d.id }));
   const byId = new Map(files.map((f) => [f.fileId, f]));
 
-  // 1. Fingerprints for the current round's files (at their recorded generation).
+  // 1. Fingerprints (every written version) for the current round's files, at their recorded generation.
   const own: OwnPage[] = [];
   let pagesTotal = 0;
   for (const e of claim.entries) {
     for (const fid of e.fileIds) {
       const f = byId.get(fid);
       if (!f) throw new Error(`file doc missing: ${fid}`);
-      const { fps } = await ensureFingerprints(claimId, f);
-      const fresh = (await refs.file(claimId, fid).get()).data() as FileDoc;
-      byId.set(fid, { ...fresh, fileId: fid });
-      pagesTotal += fps.length;
-      fps.forEach((fp, i) => fp && own.push({ receiptId: e.receiptId, fileId: fid, page: i + 1, fingerprint: fp }));
+      const byVersion = await ensureFingerprints(claimId, f, settings.writeVersions);
+      const pageCount = Math.max(0, ...Object.values(byVersion).map((l) => l?.length ?? 0));
+      pagesTotal += pageCount;
+      for (let i = 0; i < pageCount; i++) {
+        const fps: PageFps = {};
+        for (const v of settings.writeVersions) {
+          const fp = byVersion[v]?.[i];
+          if (fp) fps[v] = fp;
+        }
+        own.push({ receiptId: e.receiptId, fileId: fid, page: i + 1, fps });
+      }
     }
   }
 
-  // 2. Index members (idempotent) + release members of files no longer in the round.
-  await syncMembers(claimId, claim, [...byId.values()], current);
+  // 2. Index members (idempotent, every written version) + release members of files no longer in the round.
+  await syncMembers(claimId, claim, [...byId.values()], current, settings.writeVersions);
 
-  // 3. Candidate search over the 4 chunks, active members only, re-filtered by full distance.
+  // 3. Candidate search per searched version over its 4 chunks, active members only, re-filtered by the full
+  //    distance of the SAME version. Candidates of all versions are merged per page pair.
   const chunkCache = new Map<string, Promise<{ docs: FpMemberDoc[]; truncated: boolean }>>();
   const best = new Map<string, Omit<ImageCandidate, "foundAt">>();
-  let chunksTruncated = 0;
-  let membersRead = 0;
+  const perVersion: Partial<Record<FpVersion, ScanVersionDetail>> = {};
+  for (const v of settings.searchVersions) {
+    perVersion[v] = { pagesFingerprinted: 0, chunksRead: 0, chunksTruncated: 0, membersRead: 0, indexComplete: complete.has(v) };
+  }
+  let pagesCovered = 0;
   for (const p of own) {
-    const chunks = fpChunks(p.fingerprint);
-    for (let n = 0; n < 4; n++) {
-      const key = `${n}_${chunks[n]}`;
-      if (!chunkCache.has(key)) {
-        const pr = readChunk(n, chunks[n]);
-        chunkCache.set(key, pr);
-        const r = await pr;
-        membersRead += r.docs.length;
-        if (r.truncated) chunksTruncated++;
-      }
-      const { docs } = await chunkCache.get(key)!;
-      for (const m of docs) {
-        if (m.claimId === claimId) continue;
-        const distance = hamming(p.fingerprint, m.fingerprint);
-        if (distance > FP_MAX_DISTANCE) continue;
-        const k = `${p.fileId}_${p.page}|${m.claimId}_${m.fileId}_${m.page}`;
-        const prev = best.get(k);
-        if (!prev || prev.distance > distance) {
+    if (settings.searchVersions.some((v) => p.fps[v] && complete.has(v))) pagesCovered++;
+    for (const v of settings.searchVersions) {
+      const fp = p.fps[v];
+      if (!fp) continue;
+      const stat = perVersion[v]!;
+      stat.pagesFingerprinted++;
+      const limit = maxDistanceOf(v);
+      const chunks = fpChunks(fp);
+      for (let n = 0; n < 4; n++) {
+        const key = `${v}_${n}_${chunks[n]}`;
+        if (!chunkCache.has(key)) {
+          const pr = readChunk(v, n, chunks[n]);
+          chunkCache.set(key, pr);
+          const r = await pr;
+          stat.chunksRead++;
+          stat.membersRead += r.docs.length;
+          if (r.truncated) stat.chunksTruncated++;
+        }
+        const { docs } = await chunkCache.get(key)!;
+        for (const m of docs) {
+          if (m.claimId === claimId) continue;
+          if (m.version && m.version !== v) continue;
+          const distance = hamming(fp, m.fingerprint);
+          if (distance > limit) continue;
+          const k = `${p.fileId}_${p.page}|${m.claimId}_${m.fileId}_${m.page}`;
+          const prev = best.get(k);
+          const distances = { ...(prev?.distances ?? {}) };
+          if (distances[v] === undefined || distances[v]! > distance) distances[v] = distance;
           best.set(k, {
             claimId: m.claimId,
             receiptId: m.receiptId,
@@ -211,7 +293,8 @@ export async function runDuplicateScan(claimId: string, round: number): Promise<
             ownReceiptId: p.receiptId,
             ownFileId: p.fileId,
             ownPage: p.page,
-            distance,
+            distance: Math.min(...Object.values(distances).map(Number)),
+            distances,
           });
         }
       }
@@ -236,17 +319,22 @@ export async function runDuplicateScan(claimId: string, round: number): Promise<
   }
   for (const k of Object.keys(image)) image[k] = image[k].sort((a, b) => a.distance - b.distance).slice(0, MAX_CANDIDATES);
 
-  const status: "done" | "partial" = chunksTruncated > 0 || own.length < pagesTotal ? "partial" : "done";
+  const stats = Object.values(perVersion);
+  const chunksTruncated = stats.reduce((s, x) => s + x.chunksTruncated, 0);
+  // Partial: a read budget was hit, or some page was not searched in an index known to be complete
+  // (unfingerprinted page, or only versions whose reconciliation has not matched yet).
+  const status: "done" | "partial" = chunksTruncated > 0 || pagesCovered < pagesTotal ? "partial" : "done";
   const detail: ScanDetail = {
     round,
     status,
     pagesTotal,
-    pagesFingerprinted: own.length,
+    pagesFingerprinted: own.filter((p) => settings.searchVersions.some((v) => p.fps[v])).length,
     chunksRead: chunkCache.size,
     chunksTruncated,
-    membersRead,
+    membersRead: stats.reduce((s, x) => s + x.membersRead, 0),
     error: null,
     at: now,
+    versions: perVersion,
   };
 
   // 5. Results: own review doc (this round) and reverse links on the candidates' review docs (확인 뒤 새 후보).
@@ -264,6 +352,7 @@ export async function runDuplicateScan(claimId: string, round: number): Promise<
         ownFileId: c.fileId,
         ownPage: c.page,
         distance: c.distance,
+        distances: c.distances,
         foundAt: now,
       };
       const key = `${claimId}_${c.ownFileId}_${c.ownPage}__${c.fileId}_${c.page}`;

@@ -5,6 +5,7 @@ import { db, Timestamp } from "../lib/firebase";
 import { invalid } from "../lib/errors";
 import { sha256Hex } from "../lib/links";
 import type { ReceiptForReservation } from "../duplicates/reserve";
+import { colorKeepOf } from "./form";
 import { checkFileBytes, downloadPinned, pinUpload, storeCopy, storedFileName, type StoredCopy } from "./files";
 import type { FileRef, NormalizedForm } from "./form";
 import type { FileFact } from "./decisions";
@@ -25,6 +26,9 @@ export interface NewFile {
   copy: StoredCopy;
   uploadPath: string;
   uploadGeneration: string;
+  /** 6.11 processing applied to the archived copy (null for PDFs). */
+  imgprocVersion: string | null;
+  imgprocMode: string | null;
 }
 
 async function mapLimit<T, R>(items: T[], n: number, fn: (t: T, i: number) => Promise<R>): Promise<R[]> {
@@ -52,10 +56,10 @@ export async function prepareNewFiles(args: {
   form: NormalizedForm;
   slots: Map<string, SlotDoc & { slotId: string }>;
 }): Promise<{ files: Map<string, NewFile>; copies: StoredCopy[] }> {
-  const work: { slotId: string; receiptNo: number; fileNo: number }[] = [];
+  const work: { slotId: string; receiptNo: number; fileNo: number; colorKeep: boolean }[] = [];
   args.form.receipts.forEach((r, ri) =>
     r.files.forEach((f, fi) => {
-      if ("slotId" in f) work.push({ slotId: f.slotId, receiptNo: ri + 1, fileNo: fi + 1 });
+      if ("slotId" in f) work.push({ slotId: f.slotId, receiptNo: ri + 1, fileNo: fi + 1, colorKeep: colorKeepOf(f) });
     }),
   );
   for (const w of work) {
@@ -67,7 +71,7 @@ export async function prepareNewFiles(args: {
     const slot = args.slots.get(w.slotId)!;
     const pin = await pinUpload(slot);
     const original = await downloadPinned(slot.path, pin);
-    const checked = await checkFileBytes(original, w.slotId);
+    const checked = await checkFileBytes(original, w.slotId, { colorKeep: w.colorKeep });
     const fileId = fileIdFor(args.draftId, w.slotId);
     const fileName = storedFileName(w.receiptNo, w.fileNo, checked.contentType);
     const copy = await storeCopy({ claimId: args.claimId, fileId, lockId: args.lockId, fileName, checked });
@@ -83,6 +87,8 @@ export async function prepareNewFiles(args: {
       copy,
       uploadPath: slot.path,
       uploadGeneration: pin.generation,
+      imgprocVersion: checked.imgprocVersion,
+      imgprocMode: checked.imgprocMode,
     });
   });
   return { files, copies };
@@ -203,6 +209,8 @@ export function newFileDoc(f: NewFile, round: number) {
     pages: f.pages,
     originalSha256: f.originalSha256,
     storedSha256: f.storedSha256,
+    imgprocVersion: f.imgprocVersion ?? null,
+    imgprocMode: f.imgprocMode ?? null,
     fingerprints: [],
     thumbnailPath: null,
     addedInRound: round,

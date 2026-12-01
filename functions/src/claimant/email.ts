@@ -36,6 +36,8 @@ export const sendClaimantEmailCodeDef = defineCallable(
     // Read once outside to know the address for the per-address limit; re-checked inside the tx.
     const pre = (await draftRef(draftId).get()).data();
     if (!pre || pre.uid !== uid) precondition("draft_not_found");
+    // 6.9.8: a draft being cleaned is refused before any rate-limit counter is charged (re-checked in the tx).
+    if (pre.status === "cleaning") precondition("draft_expired");
     const to = targetEmail(pre, email);
     const key = emailKeyOf(to);
     // 10.3: 주소 1시간 5번, IP 1시간 20번, 익명 세션 1시간 5번, 전체 하루 500번.

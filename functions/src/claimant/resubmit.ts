@@ -29,16 +29,13 @@ import {
   type ExistingFile,
   type NewFile,
 } from "./pipeline";
+import { commitWithRecovery, type CommitMode, type CommitOutcome } from "./recovery";
 import { decisionRef, isExempt, overLimit, readRejectLimits, readSubmitQuota, submissionSignatures, writeRejection } from "./decisions";
 import { assertRevisionCurrent } from "./revision";
 import { deleteUploads, finishOutcome, SUBMIT_OPTIONS, type SubmitResult } from "./submit";
 import type { DraftDoc } from "./types";
 
-type TxOutcome =
-  | { kind: "accepted"; claimId: string; claimNo: string; round: number }
-  | { kind: "duplicate"; conflicts: ReservationConflict[] }
-  | { kind: "limit" }
-  | { kind: "error"; reason: string; details?: Record<string, unknown> };
+type TxOutcome = CommitOutcome;
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
@@ -122,8 +119,10 @@ export const resubmitClaimDef = defineCallable(
       ({ files: newFiles, copies } = await prepareNewFiles({ draftId, claimId, lockId: lock.lockId, form, slots: lock.slots }));
       const existing = await readExisting(claimId, existingRefs(form));
       const sigs = submissionSignatures(draftId, lock.version, form, fileFacts(form, newFiles, existing));
-      out = await db.runTransaction((tx) =>
-        resubmitTx(tx, { uid, ip, draftId, claimId, lockId: lock.lockId, version: lock.version, form, newFiles, sigs }),
+      // 6.9.7 복구 순서 (same as submitClaim): decision record first, then only with the lock intact commit again.
+      out = await commitWithRecovery(
+        { uid, draftId, kinds: ["revision"], key: sigs.key, lockId: lock.lockId, version: lock.version },
+        (tx, mode) => resubmitTx(tx, { uid, ip, draftId, claimId, lockId: lock.lockId, version: lock.version, form, newFiles, sigs, mode }),
       );
     } catch (e) {
       await releaseLock(draftId, lock.lockId);
@@ -169,6 +168,8 @@ async function resubmitTx(
     form: NormalizedForm;
     newFiles: Map<string, NewFile>;
     sigs: { key: string; restSig: string };
+    /** "required" = recovery re-commit (6.9.7): optional parts are left out. There are none yet. */
+    mode: CommitMode;
   },
 ): Promise<TxOutcome> {
   const { form, draftId, claimId } = a;

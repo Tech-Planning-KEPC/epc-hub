@@ -99,3 +99,12 @@ export const ALLOWED_UPLOAD_TYPES = [
 export const OPS_EMAIL_DEFAULT = "tech-planning@kepc.org";
 export const MAIL_ALLOWED_DOMAIN = "kepc.org";
 export const MAIL_FROM_NAME_DEFAULT = "임마누엘장로교회 지출청구";
+
+// Login ids (design 2.2, 9.2, 9.13). The default (temporary) login id of an account is
+// `tech-planning+{account code}@kepc.org`; the initial password is the account code.
+export const LOGIN_ID_TEMP_PREFIX = "tech-planning+";
+export const LOGIN_ID_TEMP_DOMAIN = "kepc.org";
+export const defaultLoginIdFor = (accountId: string) => `${LOGIN_ID_TEMP_PREFIX}${accountId}@${LOGIN_ID_TEMP_DOMAIN}`;
+/** settings/registration.mode (9.2 운영 차단). Missing or unknown value = registration stopped. */
+export const REGISTRATION_MODES = ["enforce", "dev_open"] as const;
+export type RegistrationMode = (typeof REGISTRATION_MODES)[number];

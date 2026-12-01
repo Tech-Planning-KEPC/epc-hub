@@ -1,6 +1,8 @@
 // First admin install (design.md 9.1, 17.3 A11). Creates users/admin as `pending_approval` and prints a one-time
 // registration link to THIS terminal (no mail). The admin opens it, sets a password and enrolls TOTP (9.11 2-1).
 // Refused if any active admin exists. Running it again before the link is used replaces the link.
+// The account and its login id reservation (default tech-planning+admin@kepc.org, design 9.13) are created in ONE
+// transaction; a rerun checks that the same account still holds the same reservation (restores it if missing).
 //
 // Usage (Node 22.18+ runs .ts directly; or `npx tsx scripts/bootstrap-admin.ts ...`):
 //   npm run build -w functions
@@ -25,6 +27,7 @@ async function main() {
     holderName: typeof args.name === "string" ? args.name : undefined,
     accountId: typeof args.account === "string" ? args.account : undefined,
   });
+  process.stdout.write(`Login id (full address, typed on the login screen): ${r.loginId}\n`);
   printLinkBox(`First admin "${r.accountId}" on ${project}: registration link`, r.link, r.expiresAt);
 }
 

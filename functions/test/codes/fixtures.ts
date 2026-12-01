@@ -10,6 +10,7 @@ export async function fakeEnsure(tx: Transaction, spec: PositionAccountSpec) {
   const snap = await tx.get(ref);
   return {
     exists: snap.exists,
+    loginIdConflict: false,
     commit(t: Transaction) {
       if (snap.exists) return;
       t.create(ref, {

@@ -42,12 +42,15 @@ export function releaseLockInTx(tx: Transaction, draftId: string, extra: Record<
   tx.update(draftRef(draftId), { lock: null, ...extra });
 }
 
-/** Release our own lock right away after a rejection so the claimant can fix and retry (6.5). */
+/**
+ * Release our own lock right away after a rejection so the claimant can fix and retry (6.5).
+ * Never writes to a draft that is being cleaned or already deleted (6.9.8 step 2).
+ */
 export async function releaseLock(draftId: string, lockId: string): Promise<void> {
   await db
     .runTransaction(async (tx) => {
       const d = (await tx.get(draftRef(draftId))).data();
-      if (d?.lock?.lockId === lockId) releaseLockInTx(tx, draftId);
+      if (d && d.status !== "cleaning" && d.lock?.lockId === lockId) releaseLockInTx(tx, draftId);
     })
     .catch(() => undefined);
 }

@@ -1,6 +1,7 @@
 // Module-local document shapes for 6.8 reservation docs and the finance review doc (design 5.9, 6.8).
 import type { Timestamp } from "firebase-admin/firestore";
 import type { Actor } from "../shared/types";
+import type { FpSource, FpVersion } from "./fingerprint";
 
 export interface FileHashDoc {
   claimId: string;
@@ -64,6 +65,16 @@ export interface FpMemberDoc {
   fingerprint: string;
   status: "active" | "released";
   updatedAt: Timestamp;
+  /** Index version (6.11 지문 버전 이관). Missing on members written before versions were recorded (= dh1). */
+  version?: FpVersion;
+  /** Where the fingerprint input came from: the upload bytes, or the re-saved archive copy (backfill). */
+  source?: FpSource;
+}
+
+/** Per-file fingerprints of one version (claims/{id}/files/{fileId}.fingerprintSets[version]). */
+export interface FingerprintSet {
+  fps: string[]; // per page; "" = page not fingerprinted
+  source: FpSource;
 }
 
 export interface ImageCandidate {
@@ -75,7 +86,10 @@ export interface ImageCandidate {
   ownReceiptId: string;
   ownFileId: string;
   ownPage: number;
+  /** Smallest distance over the versions that matched (distances of different versions are separate measures). */
   distance: number;
+  /** Versions whose index found this pair, with their own distance (병행 기간: 두 버전 후보를 합침). */
+  distances?: Partial<Record<FpVersion, number>>;
   foundAt: Timestamp;
 }
 
@@ -104,6 +118,16 @@ export interface ScanDetail {
   membersRead: number;
   error: string | null;
   at: Timestamp;
+  /** Per searched version: read range and whether its index is known complete (6.11 대조 전 부분 결과). */
+  versions?: Partial<Record<FpVersion, ScanVersionDetail>>;
+}
+
+export interface ScanVersionDetail {
+  pagesFingerprinted: number;
+  chunksRead: number;
+  chunksTruncated: number;
+  membersRead: number;
+  indexComplete: boolean;
 }
 
 export interface ReviewDoc {

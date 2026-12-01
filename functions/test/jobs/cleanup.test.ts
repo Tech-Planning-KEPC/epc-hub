@@ -1,11 +1,14 @@
 // cleanupJobs (design 7.4, 6.5/6.6 보관 사본, 6.8 보관과 정리, 10.4).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DocumentReference } from "firebase-admin/firestore";
 import { bucket, db, Timestamp } from "../../src/lib/firebase";
 import {
   CLEANUP_TASKS,
   cleanStrayCopies,
   cleanupCancelledDuplicates,
+  cleanupDraftOrphansMonthly,
   cleanupExpiredDrafts,
+  LOCK_MARGIN_MS,
   cleanupExpiredRecords,
   cleanupOldMail,
   retentionCandidates,
@@ -18,13 +21,16 @@ const put = (path: string) => bucket().file(path).save(Buffer.from(path), { resu
 const exists = async (path: string) => (await bucket().file(path).exists())[0];
 const has = async (path: string) => (await db.doc(path).get()).exists;
 
-async function seedDraft(id: string, o: { expiresAt: Timestamp; lock?: { lockId: string; expiresAt: Timestamp } | null; kind?: string; claimId?: string; uid?: string }) {
+async function seedDraft(
+  id: string,
+  o: { expiresAt: Timestamp; lock?: { lockId: string; expiresAt: Timestamp } | null; kind?: string; claimId?: string; uid?: string; status?: string },
+) {
   await db.doc(`drafts/${id}`).set({
     kind: o.kind ?? "new",
     uid: o.uid ?? "anon-1",
     claimId: o.claimId ?? "c1",
     baseRound: null,
-    status: "open",
+    status: o.status ?? "open",
     version: 3,
     lock: o.lock ?? null,
     createdAt: Timestamp.fromMillis(o.expiresAt.toMillis() - 2 * DAY),
@@ -152,14 +158,14 @@ describe("cleanupJobs", () => {
   it("deletes docs past expiresAt in submitDecisions / claimantLimits / verifiedDevices / rateLimits only", async () => {
     const past = Timestamp.fromMillis(Date.now() - 1000);
     const future = Timestamp.fromMillis(Date.now() + DAY);
-    for (const col of ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits"]) {
+    for (const col of ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits", "draftRequests"]) {
       await db.doc(`${col}/old`).set({ expiresAt: past });
       await db.doc(`${col}/new`).set({ expiresAt: future });
     }
     await db.doc("drafts/untouched").set({ expiresAt: Timestamp.fromMillis(Date.now() + DAY) });
     const r = await cleanupExpiredRecords({ nowMs: Date.now(), today: "x" });
-    expect(r).toEqual({ submitDecisions: 1, claimantLimits: 1, verifiedDevices: 1, rateLimits: 1 });
-    for (const col of ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits"]) {
+    expect(r).toEqual({ submitDecisions: 1, claimantLimits: 1, verifiedDevices: 1, rateLimits: 1, draftRequests: 1 });
+    for (const col of ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits", "draftRequests"]) {
       expect(await has(`${col}/old`)).toBe(false);
       expect(await has(`${col}/new`)).toBe(true);
     }
@@ -237,6 +243,127 @@ describe("cleanupJobs", () => {
     expect(r.errors).toEqual({});
     const run = (await db.doc(`jobRuns/${r.runId}`).get()).data()!;
     expect(run.status).toBe("done");
-    expect(Object.keys(run.counts).sort()).toEqual(["cancelledDuplicates", "expiredDrafts", "expiredRecords", "oldMail", "retentionCandidates"]);
+    expect(Object.keys(run.counts).sort()).toEqual([
+      "cancelledDuplicates",
+      "draftOrphans",
+      "expiredDrafts",
+      "expiredRecords",
+      "oldMail",
+      "retentionCandidates",
+    ]);
+  });
+});
+
+describe("draft cleaning (6.9.8)", () => {
+  beforeEach(async () => {
+    await resetEmulators();
+    await clearStorage();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("skips a draft whose lock expired less than LOCK_MARGIN_MS ago, without switching it to cleaning", async () => {
+    const now = Date.now();
+    await seedDraft("dm", { expiresAt: Timestamp.fromMillis(now - DAY), lock: { lockId: "l_m", expiresAt: Timestamp.fromMillis(now - LOCK_MARGIN_MS + 60_000) } });
+    await put("uploads/anon-1/dm/s1");
+    const r = await cleanupExpiredDrafts({ nowMs: now, today: "x" });
+    expect(r).toMatchObject({ expired: 1, skippedLocked: 1, deleted: 0, uploadsDeleted: 0 });
+    expect((await db.doc("drafts/dm").get()).data()!.status).toBe("open");
+    expect(await exists("uploads/anon-1/dm/s1")).toBe(true);
+    // Past the margin: cleaned.
+    const later = await cleanupExpiredDrafts({ nowMs: now + 2 * 60_000, today: "x" });
+    expect(later).toMatchObject({ deleted: 1, uploadsDeleted: 1 });
+  });
+
+  it("switches to cleaning, deletes uploads, every subcollection (nested too), then the parent last", async () => {
+    const now = Date.now();
+    await seedDraft("dc", { expiresAt: Timestamp.fromMillis(now - 1000), status: "submitted" });
+    await db.doc("drafts/dc/ocr/run1").set({ status: "done" });
+    await db.doc("drafts/dc/ocr/_consent").set({ on: true });
+    await db.doc("drafts/dc/ocr/run1/retries/r1").set({ at: 1 });
+    await put("uploads/anon-1/dc/s1");
+    await db.doc("claims/c1/files/f2").set({ fileId: "f2", path: "claims/c1/files/f2/l_commit", generation: "1" });
+    await put("claims/c1/files/f2/l_commit");
+
+    // Observe the order: when subcollections are listed the draft is already "cleaning" and uploads are gone.
+    const real = DocumentReference.prototype.listCollections;
+    const seen: { status?: string; upload?: boolean }[] = [];
+    vi.spyOn(DocumentReference.prototype, "listCollections").mockImplementation(async function (this: DocumentReference) {
+      if (this.path === "drafts/dc") seen.push({ status: (await this.get()).get("status"), upload: await exists("uploads/anon-1/dc/s1") });
+      return real.call(this);
+    });
+
+    const r = await cleanupExpiredDrafts({ nowMs: now, today: "x" });
+    expect(r).toMatchObject({ deleted: 1, uploadsDeleted: 1, slotsDeleted: 1, subDocsDeleted: 3, failed: 0 });
+    expect(seen[0]).toEqual({ status: "cleaning", upload: false });
+    for (const p of ["drafts/dc", "drafts/dc/slots/s1", "drafts/dc/ocr/run1", "drafts/dc/ocr/_consent", "drafts/dc/ocr/run1/retries/r1"]) {
+      expect(await has(p)).toBe(false);
+    }
+    expect(await exists("claims/c1/files/f2/l_commit")).toBe(true); // committed claim file kept
+  });
+
+  it("an upload that lands while cleaning (started before it) is caught by the final re-list", async () => {
+    const now = Date.now();
+    await seedDraft("dl", { expiresAt: Timestamp.fromMillis(now - 1000) });
+    const real = DocumentReference.prototype.listCollections;
+    vi.spyOn(DocumentReference.prototype, "listCollections").mockImplementation(async function (this: DocumentReference) {
+      if (this.path === "drafts/dl") await put("uploads/anon-1/dl/late");
+      return real.call(this);
+    });
+    const r = await cleanupExpiredDrafts({ nowMs: now, today: "x" });
+    expect(r).toMatchObject({ deleted: 1, uploadsDeleted: 1, failed: 0 });
+    expect(await exists("uploads/anon-1/dl/late")).toBe(false);
+  });
+
+  it("resumes a draft left in cleaning by an interrupted run, with the same protections", async () => {
+    const now = Date.now();
+    await seedDraft("dr", { expiresAt: Timestamp.fromMillis(now - 1000), status: "cleaning" });
+    await put("uploads/anon-1/dr/s1");
+    await put("claims/c1/files/f9/l_stray");
+    await db.doc("claims/c1/files/f2").set({ fileId: "f2", path: "claims/c1/files/f2/l_commit", generation: "1" });
+    await put("claims/c1/files/f2/l_commit");
+    // A live draft of the same claim holding a lock: its copy stays.
+    await seedDraft("dlive", { expiresAt: Timestamp.fromMillis(now + DAY), lock: { lockId: "l_live", expiresAt: Timestamp.fromMillis(now + 600_000) } });
+    await put("claims/c1/files/f3/l_live");
+    const r = await cleanupExpiredDrafts({ nowMs: now, today: "x" });
+    expect(r).toMatchObject({ deleted: 1, uploadsDeleted: 1, slotsDeleted: 1, strayCopiesDeleted: 1 });
+    expect(await has("drafts/dr")).toBe(false);
+    expect(await exists("claims/c1/files/f2/l_commit")).toBe(true);
+    expect(await exists("claims/c1/files/f3/l_live")).toBe(true);
+    expect(await exists("claims/c1/files/f9/l_stray")).toBe(false);
+  });
+
+  it("a failure mid-way leaves the draft in cleaning; the next run finishes it", async () => {
+    const now = Date.now();
+    await seedDraft("df", { expiresAt: Timestamp.fromMillis(now - 1000) });
+    await put("uploads/anon-1/df/s1");
+    const spy = vi.spyOn(DocumentReference.prototype, "listCollections").mockRejectedValueOnce(Object.assign(new Error("unavailable"), { code: 14 }));
+    await expect(cleanupExpiredDrafts({ nowMs: now, today: "x" })).rejects.toThrow(/could not be cleaned/);
+    expect((await db.doc("drafts/df").get()).data()!.status).toBe("cleaning");
+    spy.mockRestore();
+    const r = await cleanupExpiredDrafts({ nowMs: now, today: "x" });
+    expect(r).toMatchObject({ deleted: 1, slotsDeleted: 1 });
+    expect(await has("drafts/df/slots/s1")).toBe(false);
+  });
+
+  it("monthly sweep deletes slots/ocr docs whose parent draft is gone, once per month", async () => {
+    await db.doc("drafts/alive").set({ status: "open", uid: "a" });
+    await db.doc("drafts/alive/slots/s1").set({ x: 1 });
+    await db.doc("drafts/alive/ocr/k1").set({ x: 1 });
+    await db.doc("drafts/gone/slots/s1").set({ x: 1 });
+    await db.doc("drafts/gone/ocr/k1").set({ x: 1 });
+    await db.doc("drafts/gone/ocr/k1/retries/r1").set({ x: 1 });
+    await db.doc("elsewhere/p/slots/s1").set({ x: 1 }); // not under drafts: untouched
+    const r = await cleanupDraftOrphansMonthly(ctxAt());
+    expect(r).toMatchObject({ skipped: false, slots: 1, ocr: 1 });
+    expect(await has("drafts/gone/slots/s1")).toBe(false);
+    expect(await has("drafts/gone/ocr/k1")).toBe(false);
+    expect(await has("drafts/gone/ocr/k1/retries/r1")).toBe(false);
+    expect(await has("drafts/alive/slots/s1")).toBe(true);
+    expect(await has("drafts/alive/ocr/k1")).toBe(true);
+    expect(await has("elsewhere/p/slots/s1")).toBe(true);
+    await db.doc("drafts/gone2/slots/s1").set({ x: 1 });
+    expect(await cleanupDraftOrphansMonthly(ctxAt())).toMatchObject({ skipped: true });
+    expect(await has("drafts/gone2/slots/s1")).toBe(true);
+    expect(await cleanupDraftOrphansMonthly(ctxAt(NOW + 31 * DAY))).toMatchObject({ skipped: false, slots: 1 });
   });
 });

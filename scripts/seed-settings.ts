@@ -7,6 +7,10 @@
 // Options:
 //   --app-base-url <url>  value for settings/app.appBaseUrl (default: empty = functions use
 //                         APP_BASE_URL or https://<project>.web.app)
+//   --registration-mode <dev_open|enforce>
+//                         settings/registration.mode (9.2 운영 차단). Default: dev_open on the emulator and on
+//                         projects named *-dev / demo-*; any other project needs the flag (production: enforce).
+//                         Without it settings/registration is not created and registration stays STOPPED.
 //   --dry-run             print what would be created, write nothing
 //
 // Writes, each ONLY if the document does not exist (never overwrites live values):
@@ -14,6 +18,7 @@
 //   roles/finance    { activeAccounts: 0, openWork: 0 }   (6.7 재정부 역할의 직렬화)
 //   settings/admins  { active: [] }                       (9.9 마지막 관리자 보호; bootstrap-admin adds the first)
 //                    An existing doc whose `active` is not an array is repaired to []; a real list is never touched.
+//   settings/registration { mode }                        (9.2; missing = registration stopped)
 //   settings/mail    { version: 0, active: null, pending: null, previous: null }  (7.2; the operator fills
 //                    `active` at G3 with scripts/init-mail-sender.ts; the admin flow needs a working sender)
 // Real projects use Application Default Credentials (`gcloud auth application-default login`).
@@ -31,20 +36,29 @@ export const SETTINGS_APP_DEFAULTS = {
   appBaseUrl: "",
 };
 
-export function initialDocs(appBaseUrl = ""): Record<string, Record<string, unknown>> {
+export type RegistrationModeArg = "dev_open" | "enforce";
+
+export function initialDocs(appBaseUrl = "", registrationMode?: RegistrationModeArg): Record<string, Record<string, unknown>> {
   return {
     "settings/app": { ...SETTINGS_APP_DEFAULTS, appBaseUrl },
     "roles/finance": { activeAccounts: 0, openWork: 0 },
     "settings/admins": { active: [] },
     "settings/mail": { version: 0, active: null, pending: null, previous: null },
+    ...(registrationMode ? { "settings/registration": { mode: registrationMode } } : {}),
   };
+}
+
+/** Default registration mode for a project: dev_open only for the emulator / dev / demo projects. */
+export function defaultRegistrationMode(project: string, emulator: boolean): RegistrationModeArg | undefined {
+  if (emulator || /^demo-/.test(project) || /-dev$/.test(project)) return "dev_open";
+  return undefined;
 }
 
 /** Exact-shape docs: written without createdAt so readers see exactly the documented fields. */
 const EXACT_SHAPE = new Set(["settings/admins", "settings/mail"]);
 
-export async function seedSettings(db: Firestore, opts: { appBaseUrl?: string; dryRun?: boolean } = {}) {
-  const docs = initialDocs(opts.appBaseUrl ?? "");
+export async function seedSettings(db: Firestore, opts: { appBaseUrl?: string; dryRun?: boolean; registrationMode?: RegistrationModeArg } = {}) {
+  const docs = initialDocs(opts.appBaseUrl ?? "", opts.registrationMode);
   const created: string[] = [];
   const kept: string[] = [];
   const repaired: string[] = [];
@@ -79,7 +93,12 @@ async function main() {
   const args = process.argv.slice(2);
   const db = initAdmin(args);
   const dryRun = args.includes("--dry-run");
-  const r = await seedSettings(db, { appBaseUrl: argValue(args, "--app-base-url"), dryRun });
+  const modeArg = argValue(args, "--registration-mode");
+  if (modeArg && modeArg !== "dev_open" && modeArg !== "enforce") throw new Error("--registration-mode must be dev_open or enforce");
+  const project = argValue(args, "--project") ?? process.env.GOOGLE_CLOUD_PROJECT ?? process.env.GCLOUD_PROJECT ?? "";
+  const registrationMode = (modeArg as RegistrationModeArg | undefined) ?? defaultRegistrationMode(project, !!process.env.FIRESTORE_EMULATOR_HOST);
+  if (!registrationMode) console.warn("settings/registration not seeded (pass --registration-mode enforce|dev_open); registration stays stopped until it is set.");
+  const r = await seedSettings(db, { appBaseUrl: argValue(args, "--app-base-url"), dryRun, registrationMode });
   console.log(`${dryRun ? "[dry run] " : ""}created: ${r.created.join(", ") || "(none)"}; repaired: ${r.repaired.join(", ") || "(none)"}; already present: ${r.kept.join(", ") || "(none)"}`);
 }
 

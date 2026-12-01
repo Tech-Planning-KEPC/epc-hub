@@ -1,6 +1,8 @@
-// cleanupJobs tasks (design.md 7.4, 6.5, 6.6 영수증 처리, 6.8 보관과 정리, 10.4 보관 기간).
+// cleanupJobs tasks (design.md 7.4, 6.5, 6.6 영수증 처리, 6.8 보관과 정리, 6.9.8 초안 정리와 업로드, 10.4 보관 기간).
+import { fpMemberRefsOfFile } from "../duplicates/fpVersions";
 import type { DocumentReference, DocumentSnapshot, QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { logger } from "firebase-functions/v2";
+import { FieldPath } from "firebase-admin/firestore";
 import { bucket, db, Timestamp } from "../lib/firebase";
 import { fpChunks, fpMemberIdOf, memberIdOf, metaKeyOf, refs as dupRefs } from "../duplicates/keys";
 import { syncFingerprintMembers } from "../duplicates/scan";
@@ -80,7 +82,7 @@ export async function cleanStrayCopies(claimId: string, nowMs: number): Promise<
   return deleted;
 }
 
-// ---------- expired drafts (all kinds) with their slots and uploads ----------
+// ---------- expired drafts (all kinds) with their subcollections and uploads (6.9.8 초안 정리와 업로드) ----------
 
 export interface DraftCleanupCounts {
   expired: number;
@@ -88,34 +90,94 @@ export interface DraftCleanupCounts {
   skippedLocked: number;
   uploadsDeleted: number;
   slotsDeleted: number;
+  /** Docs of other draft subcollections (ocr runs, usage, consent, ...). */
+  subDocsDeleted: number;
   strayCopiesDeleted: number;
   failed: number;
 }
 
+/** Subcollection docs are deleted in batches of this size (Firestore allows 500 writes per batch). */
+const SUB_BATCH = 400;
+
+/**
+ * Step 1: the transition transaction. Re-reads expiry and the submit lock; a live lock, or one that expired less than
+ * LOCK_MARGIN_MS ago, means "skip this time". Otherwise the draft becomes "cleaning" (a draft already cleaning resumes).
+ */
+async function markCleaning(ref: DocumentReference, nowMs: number): Promise<"cleaning" | "gone" | "notExpired" | "locked"> {
+  return db.runTransaction(async (tx) => {
+    const cur = (await tx.get(ref)).data() as (DraftLike & { status?: string }) | undefined;
+    if (!cur) return "gone";
+    if (cur.status === "cleaning") return "cleaning";
+    if ((cur.expiresAt?.toMillis() ?? 0) > nowMs) return "notExpired";
+    if (lockLive(cur.lock, nowMs)) return "locked";
+    tx.update(ref, { status: "cleaning", cleaningFrom: cur.status ?? null, cleaningStartedAt: Timestamp.fromMillis(nowMs) });
+    return "cleaning";
+  });
+}
+
+async function deleteUploadsUnder(prefix: string): Promise<{ deleted: number; left: number }> {
+  const [objects] = await bucket().getFiles({ prefix });
+  let deleted = 0;
+  for (const o of objects) if (await deleteObject(o.name, o.metadata.generation)) deleted++;
+  return { deleted, left: objects.length - deleted };
+}
+
+/** Delete every doc of one subcollection (and anything nested under those docs) in batches. */
+async function deleteCollectionDocs(col: FirebaseFirestore.CollectionReference): Promise<number> {
+  let n = 0;
+  for (;;) {
+    const page = await col.limit(SUB_BATCH).get();
+    if (page.empty) return n;
+    for (const d of page.docs) {
+      const nested = await d.ref.listCollections();
+      for (const c of nested) n += await deleteCollectionDocs(c);
+    }
+    const b = db.batch();
+    page.docs.forEach((d) => b.delete(d.ref));
+    await b.commit();
+    n += page.size;
+    if (page.size < SUB_BATCH) return n;
+  }
+}
+
+/**
+ * Steps 2-5 for one expired draft. Every step is safe to resume: the next run finds the draft in "cleaning" and
+ * continues with the same protections (live locks and committed claim files / archived copies are never deleted).
+ */
 async function cleanDraft(snap: QueryDocumentSnapshot, nowMs: number, out: DraftCleanupCounts) {
   const draftId = snap.id;
-  const d = snap.data() as DraftLike;
-  if (lockLive(d.lock, nowMs)) {
+  const state = await markCleaning(snap.ref, nowMs);
+  if (state === "locked") {
     out.skippedLocked++;
     return;
   }
+  if (state !== "cleaning") return;
+  // From here on every claimant path and the Storage rules refuse this draft.
+  const d = snap.data() as DraftLike;
   // Stray copies first: the draft (and its claim id) must still exist if this run stops half way.
   if (d.claimId && d.kind !== "cancel") out.strayCopiesDeleted += await cleanStrayCopies(d.claimId, nowMs);
-  if (d.uid) {
-    const [uploads] = await bucket().getFiles({ prefix: `uploads/${d.uid}/${draftId}/` });
-    for (const u of uploads) if (await deleteObject(u.name, u.metadata.generation)) out.uploadsDeleted++;
+  const prefix = d.uid ? `uploads/${d.uid}/${draftId}/` : null;
+  if (prefix) out.uploadsDeleted += (await deleteUploadsUnder(prefix)).deleted;
+
+  // Subcollections (slots, ocr, ...): Firestore keeps them when the parent is deleted, so they go first.
+  for (const col of await snap.ref.listCollections()) {
+    const n = await deleteCollectionDocs(col);
+    if (col.id === "slots") out.slotsDeleted += n;
+    else out.subDocsDeleted += n;
   }
-  const slots = await snap.ref.collection("slots").get();
-  for (let i = 0; i < slots.size; i += 400) {
-    const b = db.batch();
-    slots.docs.slice(i, i + 400).forEach((s) => b.delete(s.ref));
-    await b.commit();
+
+  // Final check right before finishing: an upload that started before "cleaning" may have landed meanwhile.
+  if (prefix) {
+    const again = await deleteUploadsUnder(prefix);
+    out.uploadsDeleted += again.deleted;
+    const [left] = await bucket().getFiles({ prefix, maxResults: 1 });
+    if (left.length) throw new Error("uploads_left"); // resumed by the next run
   }
-  out.slotsDeleted += slots.size;
+
+  // Parent last.
   const deleted = await db.runTransaction(async (tx) => {
-    const cur = (await tx.get(snap.ref)).data() as DraftLike | undefined;
-    if (!cur) return false;
-    if ((cur.expiresAt?.toMillis() ?? 0) > nowMs || lockLive(cur.lock, nowMs)) return false;
+    const cur = (await tx.get(snap.ref)).data() as { status?: string } | undefined;
+    if (!cur || cur.status !== "cleaning") return false;
     tx.delete(snap.ref);
     return true;
   });
@@ -123,7 +185,16 @@ async function cleanDraft(snap: QueryDocumentSnapshot, nowMs: number, out: Draft
 }
 
 export async function cleanupExpiredDrafts(ctx: JobCtx): Promise<DraftCleanupCounts> {
-  const out: DraftCleanupCounts = { expired: 0, deleted: 0, skippedLocked: 0, uploadsDeleted: 0, slotsDeleted: 0, strayCopiesDeleted: 0, failed: 0 };
+  const out: DraftCleanupCounts = {
+    expired: 0,
+    deleted: 0,
+    skippedLocked: 0,
+    uploadsDeleted: 0,
+    slotsDeleted: 0,
+    subDocsDeleted: 0,
+    strayCopiesDeleted: 0,
+    failed: 0,
+  };
   let cursor: QueryDocumentSnapshot | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
     let q = db.collection("drafts").where("expiresAt", "<=", Timestamp.fromMillis(ctx.nowMs)).orderBy("expiresAt").limit(PAGE);
@@ -141,9 +212,59 @@ export async function cleanupExpiredDrafts(ctx: JobCtx): Promise<DraftCleanupCou
   return out;
 }
 
+// ---------- monthly orphan sweep (6.9.8): draft subcollection docs whose parent draft is gone ----------
+
+/** Draft subcollections the sweep looks at (collection-group names used only under drafts/{id}). */
+export const DRAFT_SUBCOLLECTIONS = ["slots", "ocr"] as const;
+
+const orphanMarkerRef = (month: string) => db.doc(`jobMarkers/draft_orphans:${month}`);
+
+/** Delete docs of drafts/{id}/{slots|ocr} whose parent draft no longer exists. Re-checks the parent before each delete. */
+export async function sweepDraftOrphans(): Promise<Record<string, number>> {
+  const out: Record<string, number> = { scanned: 0 };
+  for (const name of DRAFT_SUBCOLLECTIONS) {
+    let deleted = 0;
+    let cursor: QueryDocumentSnapshot | undefined;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let q = db.collectionGroup(name).orderBy(FieldPath.documentId()).limit(PAGE * 2);
+      if (cursor) q = q.startAfter(cursor);
+      const snap = await q.get();
+      if (snap.empty) break;
+      cursor = snap.docs[snap.size - 1];
+      out.scanned += snap.size;
+      // Only drafts/{draftId}/{name}/{docId}.
+      const mine = snap.docs.filter((d) => d.ref.parent.parent?.parent.id === "drafts" && !d.ref.parent.parent.parent.parent);
+      const parents = [...new Map(mine.map((d) => [d.ref.parent.parent!.path, d.ref.parent.parent!])).values()];
+      const parentSnaps = parents.length ? await db.getAll(...parents) : [];
+      const missing = new Set(parentSnaps.filter((p) => !p.exists).map((p) => p.ref.path));
+      for (const d of mine) {
+        const parent = d.ref.parent.parent!;
+        if (!missing.has(parent.path)) continue;
+        if ((await parent.get()).exists) continue; // second guard
+        await db.recursiveDelete(d.ref);
+        deleted++;
+      }
+      if (snap.size < PAGE * 2) break;
+    }
+    out[name] = deleted;
+  }
+  return out;
+}
+
+/** Runs from the daily cleanup once per Pacific month (a missed day is picked up the next day). */
+export async function cleanupDraftOrphansMonthly(ctx: JobCtx) {
+  const month = ctx.today.slice(0, 7);
+  const marker = orphanMarkerRef(month);
+  if ((await marker.get()).exists) return { skipped: true, month };
+  const counts = await sweepDraftOrphans();
+  await marker.set({ kind: "draft_orphans", month, counts, at: Timestamp.now() });
+  return { skipped: false, month, ...counts };
+}
+
 // ---------- docs past expiresAt ----------
 
-export const EXPIRING_COLLECTIONS = ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits"] as const;
+// draftRequests: createDraft's idempotency keys (8.1 첫 화면), expiring with their draft.
+export const EXPIRING_COLLECTIONS = ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits", "draftRequests"] as const;
 
 /** Delete docs whose expiresAt has passed; each delete is conditioned on the doc being unchanged since read. */
 async function deleteWithPrecondition(docs: QueryDocumentSnapshot[]): Promise<number> {
@@ -241,11 +362,8 @@ export async function purgeCancelledClaimReservations(claimId: string, closedAtM
   for (const s of fileSnaps.docs) {
     const f = s.data() as ClaimFile;
     if (f.originalSha256) add(dupRefs.fileHash(f.originalSha256), "hash");
-    (f.fingerprints ?? []).forEach((fp, idx) => {
-      if (!fp) return;
-      const id = fpMemberIdOf(claimId, s.id, idx + 1, String(f.generation));
-      fpChunks(fp).forEach((chunk, n) => add(dupRefs.fpMember(n, chunk, id), "fp"));
-    });
+    // Every fingerprint version (dh1 and dh2, 6.11) of this file.
+    for (const ref of fpMemberRefsOfFile(claimId, s.id, f as any)) add(ref, "fp");
   }
 
   const list = [...targets.values()];
@@ -330,6 +448,7 @@ export async function retentionCandidates(ctx: JobCtx) {
 
 export const CLEANUP_TASKS: Task[] = [
   { name: "expiredDrafts", run: cleanupExpiredDrafts },
+  { name: "draftOrphans", run: cleanupDraftOrphansMonthly },
   { name: "expiredRecords", run: cleanupExpiredRecords },
   { name: "oldMail", run: cleanupOldMail },
   { name: "cancelledDuplicates", run: cleanupCancelledDuplicates },

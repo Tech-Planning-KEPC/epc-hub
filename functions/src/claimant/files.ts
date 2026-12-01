@@ -1,14 +1,20 @@
-// Receipt file checks and copying (design.md 6.5 step 4, 10.3 파일 검증).
+// Receipt file checks and copying (design.md 6.5 step 4, 10.3 파일 검증, 6.11 영수증 이미지 처리).
 // Each upload is read at a pinned object generation, its real type is sniffed from the bytes, images are decoded
-// and re-encoded to JPEG (hidden content removed, size/pixel limits, decode timeout), PDFs are opened and their
-// pages counted. The result is written to a per-execution path with ifGenerationMatch=0 so a late copy from
-// another run can never overwrite a committed file.
+// (size/pixel limits, decode timeout) and processed ONCE into the archive copy (6.11: rotate, greyscale,
+// contrast, size caps, mild sharpen, JPEG q70; [컬러로 보관] keeps colour, q80), PDFs are opened and their pages
+// counted and stored as uploaded. At the same time the image fingerprints dh1/dh2 are computed from the upload
+// bytes (6.11 지문 버전 이관) — the upload is not kept, so this is the only moment they can be. The processing
+// version/mode and these fingerprints travel with the stored object's metadata (read by duplicates/scan.ts).
+// The result is written to a per-execution path with ifGenerationMatch=0 so a late copy from another run can
+// never overwrite a committed file.
 import sharp, { type Metadata } from "sharp";
 import { PDFDocument } from "pdf-lib";
 import { LIMITS } from "../shared/constants";
 import { bucket } from "../lib/firebase";
 import { precondition } from "../lib/errors";
 import { sha256Hex } from "../lib/links";
+import { IMGPROC_VERSION, SHARP_OPTS, processPhoto, type ImgprocMode } from "../duplicates/imgproc";
+import { uploadFingerprints, type FpVersion } from "../duplicates/fingerprint";
 import type { SlotDoc } from "./types";
 
 const IMAGE_TIMEOUT_SECONDS = 20;
@@ -34,6 +40,16 @@ export interface CheckedFile {
   pages: number;
   originalSha256: string;
   storedSha256: string;
+  /** 6.11: processing version and mode for photos; null for PDFs (stored as uploaded). */
+  imgprocVersion: string | null;
+  imgprocMode: ImgprocMode | null;
+  /** Photo fingerprints computed from the upload bytes (source "upload"); null for PDFs or when not computable. */
+  uploadFingerprints: Record<FpVersion, string | null> | null;
+}
+
+export interface CheckOptions {
+  /** [컬러로 보관]: keep colour (6.11 steps 2-3 skipped). Ignored for PDFs. */
+  colorKeep?: boolean;
 }
 
 const fileError = (reason: string, slotId: string): never => precondition(reason, undefined, { slotId });
@@ -55,7 +71,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => never): Prom
 }
 
 /** Validate bytes and produce the stored version. Pure (no I/O) so it is unit-testable. */
-export async function checkFileBytes(original: Buffer, slotId: string): Promise<CheckedFile> {
+export async function checkFileBytes(original: Buffer, slotId: string, opts: CheckOptions = {}): Promise<CheckedFile> {
   if (original.length === 0) fileError("file_empty", slotId);
   if (original.length > LIMITS.bytesPerFile) fileError("file_too_large", slotId);
   const type = sniffType(original);
@@ -78,13 +94,22 @@ export async function checkFileBytes(original: Buffer, slotId: string): Promise<
     if (pages < 1) fileError("pdf_unreadable", slotId);
     if (pages > LIMITS.pdfMaxPages) fileError("pdf_too_many_pages", slotId);
     // PDFs are stored as uploaded; only images are re-encoded (10.3).
-    return { contentType: "application/pdf", bytes: original, pages, originalSha256, storedSha256: originalSha256 };
+    return {
+      contentType: "application/pdf",
+      bytes: original,
+      pages,
+      originalSha256,
+      storedSha256: originalSha256,
+      imgprocVersion: null,
+      imgprocMode: null,
+      uploadFingerprints: null,
+    };
   }
 
   if (type === "image/heic") fileError("heic_unsupported", slotId);
   let meta: Metadata;
   try {
-    meta = await sharp(original, { limitInputPixels: LIMITS.imageMaxPixels, failOn: "error" }).metadata();
+    meta = await sharp(original, SHARP_OPTS).metadata();
   } catch {
     return fileError("image_unreadable", slotId);
   }
@@ -92,18 +117,40 @@ export async function checkFileBytes(original: Buffer, slotId: string): Promise<
   const h = meta.height ?? 0;
   if (!w || !h) fileError("image_unreadable", slotId);
   if (w > LIMITS.imageMaxSide || h > LIMITS.imageMaxSide || w * h > LIMITS.imageMaxPixels) fileError("image_too_large", slotId);
-  let bytes: Buffer;
+  let processed: Awaited<ReturnType<typeof processPhoto>>;
   try {
-    bytes = await sharp(original, { limitInputPixels: LIMITS.imageMaxPixels, failOn: "error" })
-      .rotate() // apply EXIF orientation, then all metadata is dropped (sharp default)
-      .jpeg({ quality: 85 })
-      .timeout({ seconds: IMAGE_TIMEOUT_SECONDS })
-      .toBuffer();
+    // Output carries no metadata (EXIF/XMP/ICC dropped: sharp default without withMetadata()).
+    processed = await withTimeout(processPhoto(original, !!opts.colorKeep), IMAGE_TIMEOUT_SECONDS * 3 * 1000, () =>
+      fileError("file_timeout", slotId),
+    );
   } catch (e: any) {
+    if (e?.details?.reason) throw e;
     if (/timeout/i.test(String(e?.message))) fileError("file_timeout", slotId);
     return fileError("image_unreadable", slotId);
   }
-  return { contentType: "image/jpeg", bytes, pages: 1, originalSha256, storedSha256: sha256Hex(bytes) };
+  // Fingerprints never block a submit: a failure leaves that version empty (the scan then reports "partial").
+  const fps = await uploadFingerprints(original, processed.dh2Input).catch(() => ({ dh1: null, dh2: null }));
+  return {
+    contentType: "image/jpeg",
+    bytes: processed.bytes,
+    pages: 1,
+    originalSha256,
+    storedSha256: sha256Hex(processed.bytes),
+    imgprocVersion: IMGPROC_VERSION,
+    imgprocMode: processed.mode,
+    uploadFingerprints: fps,
+  };
+}
+
+/** Custom object metadata of a stored copy (read back by duplicates/scan.ts ensureFingerprints). */
+export function storedObjectMetadata(lockId: string, c: CheckedFile): Record<string, string> {
+  const m: Record<string, string> = { lockId };
+  if (c.imgprocVersion) m.imgprocVersion = c.imgprocVersion;
+  if (c.imgprocMode) m.imgprocMode = c.imgprocMode;
+  if (c.uploadFingerprints?.dh1) m.fpDh1 = c.uploadFingerprints.dh1;
+  if (c.uploadFingerprints?.dh2) m.fpDh2 = c.uploadFingerprints.dh2;
+  if (c.uploadFingerprints) m.fpSource = "upload";
+  return m;
 }
 
 export interface PinnedUpload {
@@ -160,7 +207,7 @@ export async function storeCopy(args: {
     metadata: {
       contentDisposition: `attachment; filename="${args.fileName}"`,
       cacheControl: "private, max-age=0, no-store",
-      metadata: { lockId: args.lockId },
+      metadata: storedObjectMetadata(args.lockId, args.checked),
     },
   });
   const [meta] = await f.getMetadata();

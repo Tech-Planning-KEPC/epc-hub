@@ -15,7 +15,7 @@ import { draftRef, newDraftDoc } from "../../src/claimant/drafts";
 import { authOps } from "../../src/accounts/authOps";
 import { reexpandNoRecipientEvents } from "../../src/mail/contract";
 import { resetEmulators, seedActiveAccount, addVerifiedNotifyEmail } from "../helpers";
-import { authAccount, expectReason, lastMail, mailsOfType, noAuthReq, rid, seedOrg, signLink, staffReq, user } from "./util";
+import { authAccount, expectReason, L, lastMail, mailsOfType, noAuthReq, reserveLoginId, rid, seedOrg, signLink, staffReq, user } from "./util";
 
 let adminUid: string;
 let chairUid: string;
@@ -33,8 +33,12 @@ describe("password reset, notify emails, login email, cleanup", () => {
   it("reset: same answer for unknown ids; chair approves to a verified email; deleting that email kills the link", async () => {
     const oldUid = await seedActiveAccount("lead-a", "dept", "10.1");
     await addVerifiedNotifyEmail("lead-a", "kim@example.com");
-    expect(await requestPasswordResetDef.handler(noAuthReq({ accountId: "no-such-id" }))).toEqual({ received: true });
-    expect(await requestPasswordResetDef.handler(noAuthReq({ accountId: "LEAD-A" }))).toEqual({ received: true });
+    await reserveLoginId("lead-a");
+    expect(await requestPasswordResetDef.handler(noAuthReq({ loginId: "no-such-id@kepc.org" }))).toEqual({ received: true });
+    // The bare account code is not a login id (2.2): nothing happens, same answer.
+    expect(await requestPasswordResetDef.handler(noAuthReq({ loginId: "lead-a" }))).toEqual({ received: true });
+    expect(await mailsOfType("password_reset_request")).toHaveLength(0);
+    expect(await requestPasswordResetDef.handler(noAuthReq({ loginId: L("LEAD-A").toUpperCase() }))).toEqual({ received: true });
     expect((await lastMail("password_reset_request")).to).toEqual([{ kind: "account", accountId: "ev-chair", holderRound: 1 }]);
     const list = await listRegistrationRequestsDef.handler(staffReq({}, chairUid));
     const req = list.requests[0];
@@ -60,7 +64,8 @@ describe("password reset, notify emails, login email, cleanup", () => {
     await addVerifiedNotifyEmail("lead-a", "kim@example.com");
     const emails = await db.collection("users/lead-a/notifyEmails").get();
     const sent = await adminSendPasswordResetLinkDef.handler(staffReq({ accountId: "lead-a", method: "대면", emailId: emails.docs[0].id }, adminUid, { totp: true }));
-    await requestPasswordResetDef.handler(noAuthReq({ accountId: "lead-a" })); // a pending one stays
+    await reserveLoginId("lead-a");
+    await requestPasswordResetDef.handler(noAuthReq({ loginId: L("lead-a") })); // a pending one stays
     expect(await expireStaleRegistrations()).toBe(0);
     const later = Date.now() + (RESET_LINK_HOURS * 3600_000 + RESET_EXPIRE_GRACE_MS) + 60_000;
     expect(await expireStaleRegistrations(later)).toBe(1);
@@ -84,6 +89,7 @@ describe("password reset, notify emails, login email, cleanup", () => {
 
   it("no verified email: admin enters a recovery address, code first, then the link", async () => {
     await seedActiveAccount("lead-a", "dept", "10.1");
+    await reserveLoginId("lead-a");
     await expectReason(
       adminSendPasswordResetLinkDef.handler(staffReq({ accountId: "lead-a", method: "대면", recoveryEmail: "kim@example.com" }, chairUid)),
       "wrong_account_type",
@@ -91,8 +97,8 @@ describe("password reset, notify emails, login email, cleanup", () => {
     await adminSendPasswordResetLinkDef.handler(staffReq({ accountId: "lead-a", method: "대면", recoveryEmail: "kim@example.com" }, adminUid, { totp: true }));
     expect(await mailsOfType("password_reset_link")).toHaveLength(0);
     const code = (await lastMail("notify_email_code")).data.code;
-    await expectReason(verifyRecoveryCodeDef.handler(noAuthReq({ accountId: "lead-a", code: "000000" === code ? "111111" : "000000" })), "code_invalid");
-    await verifyRecoveryCodeDef.handler(noAuthReq({ accountId: "lead-a", code }));
+    await expectReason(verifyRecoveryCodeDef.handler(noAuthReq({ loginId: L("lead-a"), code: "000000" === code ? "111111" : "000000" })), "code_invalid");
+    await verifyRecoveryCodeDef.handler(noAuthReq({ loginId: L("lead-a"), code }));
     const token = signLink((await lastMail("password_reset_link")).data.link);
     // The recovery address is not stored as a notify email.
     expect((await db.collection("users/lead-a/notifyEmails").get()).size).toBe(0);
@@ -126,15 +132,18 @@ describe("password reset, notify emails, login email, cleanup", () => {
 
   it("getLoginEmail: stable fake for unknown/unlinked ids, real address for active ones, minimum response time", async () => {
     const uid = await seedActiveAccount("lead-a", "dept", "10.1");
+    await reserveLoginId("lead-a");
     const t0 = Date.now();
-    const a = await getLoginEmailDef.handler(noAuthReq({ accountId: "ghost-account" }));
+    const a = await getLoginEmailDef.handler(noAuthReq({ loginId: "ghost-account@kepc.org" }));
     expect(Date.now() - t0).toBeGreaterThanOrEqual(LOGIN_EMAIL_MIN_MS - 5);
-    const b = await getLoginEmailDef.handler(noAuthReq({ accountId: "ghost-account" }));
+    const b = await getLoginEmailDef.handler(noAuthReq({ loginId: "GHOST-account@kepc.org" }));
     expect(a.email).toBe(b.email);
     expect(a.email).toMatch(/^[0-9a-f]{28}@accounts\.invalid$/);
-    expect((await getLoginEmailDef.handler(noAuthReq({ accountId: "Lead-A" }))).email).toBe(`${uid}@accounts.invalid`);
+    expect((await getLoginEmailDef.handler(noAuthReq({ loginId: L("Lead-A") }))).email).toBe(`${uid}@accounts.invalid`);
+    // Full address only: the account code alone is an unknown id.
+    expect((await getLoginEmailDef.handler(noAuthReq({ loginId: "lead-a" }))).email).not.toBe(`${uid}@accounts.invalid`);
     await db.doc("users/lead-a").update({ status: "resetting", authUid: null });
-    expect((await getLoginEmailDef.handler(noAuthReq({ accountId: "lead-a" }))).email).toMatch(/^[0-9a-f]{28}@accounts\.invalid$/);
+    expect((await getLoginEmailDef.handler(noAuthReq({ loginId: L("lead-a") }))).email).toMatch(/^[0-9a-f]{28}@accounts\.invalid$/);
   });
 
   it("cleanupAuthAccounts: expired op -> reclaiming -> delete stray Auth users; retired logins disabled; email mismatch quarantined", async () => {

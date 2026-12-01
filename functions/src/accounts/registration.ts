@@ -27,6 +27,8 @@ import {
 } from "./model";
 import { assertCanDecideTx, canDecideSync, resolveApproverTx } from "./approvers";
 import { RECOVERY_MINUTES, RESET_LINK_HOURS } from "./passwordReset";
+import { initialChallengeRef, readPolicyTx, readReservationTx, voidLoginProofs } from "./loginIds";
+import { challengeStillValid, type InitialChallengeDoc } from "./login";
 
 export const REGISTRATION_LINK_HOURS = 72;
 export const REGISTRATION_EXPIRE_DAYS = 7;
@@ -36,19 +38,31 @@ interface RegisterToken {
   a: string;
   r: number;
   n: number;
+  /** initial-login challenge id, login id version and registration grant number (9.2 확인 증명의 수명). */
+  c: string;
+  v: number;
+  g: number;
 }
 
 function readRegisterToken(token: string): RegisterToken {
-  const p = verifyToken<{ p: string; exp: number; a: string; r: number; n: number }>(token, "register");
-  if (!p || typeof p.a !== "string") denied("register_token_invalid");
-  return { a: p.a, r: Number(p.r), n: Number(p.n) };
+  const p = verifyToken<{ p: string; exp: number; a: string; r: number; n: number; c: string; v: number; g: number }>(token, "register");
+  if (!p || typeof p.a !== "string" || typeof p.c !== "string") denied("register_token_invalid");
+  return { a: p.a, r: Number(p.r), n: Number(p.n), c: p.c, v: Number(p.v), g: Number(p.g) };
 }
 
-/** The register token must still match the account: unregistered, same holder round and request number. */
-function assertTokenCurrent(u: UserDoc | null, t: RegisterToken): asserts u is UserDoc {
-  if (!u || u.status !== "unregistered" || u.holderRound !== t.r || (u.registrationRequestNo ?? 0) !== t.n) {
-    denied("register_token_invalid");
-  }
+/**
+ * The register token must still be backed by its USED challenge, which must still be the account's current one,
+ * with holder round, request number, login id version and grant unchanged, the reservation two-way, and the
+ * registration policy / mailbox handover valid NOW (stage 4 of 4). Reads only; returns the user and challenge.
+ */
+async function assertRegisterTokenTx(tx: Transaction, t: RegisterToken): Promise<{ u: UserDoc; c: InitialChallengeDoc }> {
+  const c = (await tx.get(initialChallengeRef(t.c))).data() as InitialChallengeDoc | undefined;
+  const u = await getUserTx(tx, t.a);
+  const res = c ? await readReservationTx(tx, c.loginId) : null;
+  const mode = await readPolicyTx(tx);
+  if (!c || c.status !== "used" || c.accountId !== t.a || !res || !challengeStillValid(c, t.c, u, res, mode)) denied("register_token_invalid");
+  if (c.holderRound !== t.r || c.registrationRequestNo !== t.n || c.loginIdVersion !== t.v || c.registrationGrantNo !== t.g) denied("register_token_invalid");
+  return { u: u as UserDoc, c };
 }
 
 const checkId = (t: RegisterToken, email: string) => sha256Hex(`${t.a}|${t.r}|${t.n}|${email}`).slice(0, 40);
@@ -81,8 +95,8 @@ export const sendRegistrationEmailCodeDef = defineCallable(
     const id = checkId(t, email);
     const code = randomDigits(6);
     await db.runTransaction(async (tx) => {
-      const u = await getUserTx(tx, t.a);
-      assertTokenCurrent(u, t);
+      const { c } = await assertRegisterTokenTx(tx, t);
+      if (email === c.loginId) precondition("login_email_already_verified", "로그인 메일은 이미 확인되었습니다.");
       tx.set(regEmailCheckRef(id), {
         accountId: t.a,
         holderRound: t.r,
@@ -142,21 +156,25 @@ export const submitRegistrationDef = defineCallable(
       token: z.string().max(4096),
       name: nameSchema,
       phone: phoneSchema,
-      emails: z.array(z.string().max(254)).min(1).max(LIMITS.maxNotifyEmails),
+      /** Extra personal addresses, each verified with a code; the login mail comes from the server record. */
+      emails: z.array(z.string().max(254)).max(LIMITS.maxNotifyEmails).default([]),
     }),
   },
   async (data, req) => {
     requireAnonymous(req);
     const t = readRegisterToken(data.token);
-    const emails = [...new Set(data.emails.map((e) => normalizeEmail(e)))];
-    if (emails.some((e) => !e)) invalid("invalid_email");
-    const list = emails as string[];
+    const typed = [...new Set(data.emails.map((e) => normalizeEmail(e)))];
+    if (typed.some((e) => !e)) invalid("invalid_email");
     const requestId = db.collection("registrationRequests").doc().id;
     await db.runTransaction(async (tx) => {
-      const u = await getUserTx(tx, t.a);
-      assertTokenCurrent(u, t);
-      const checks = await Promise.all(list.map((e) => tx.get(regEmailCheckRef(checkId(t, e)))));
-      if (checks.some((c) => c.get("verified") !== true)) precondition("email_not_verified", "확인하지 않은 이메일이 있습니다.");
+      const { u, c } = await assertRegisterTokenTx(tx, t);
+      // 9.2: the verified login mail is taken ONLY from the server's challenge record, never from the screen.
+      const loginEmail = c.loginId;
+      const personal = (typed as string[]).filter((e) => e !== loginEmail);
+      const list = [loginEmail, ...personal];
+      if (list.length > LIMITS.maxNotifyEmails) invalid("email_limit", "알림 이메일은 5개까지 등록할 수 있습니다.");
+      const checks = await Promise.all(personal.map((e) => tx.get(regEmailCheckRef(checkId(t, e)))));
+      if (checks.some((x) => x.get("verified") !== true)) precondition("email_not_verified", "확인하지 않은 이메일이 있습니다.");
       const approver = await resolveApproverTx(tx, u);
       const requestNo = (u.registrationRequestNo ?? 0) + 1;
       tx.update(userRef(u.accountId), {
@@ -164,6 +182,7 @@ export const submitRegistrationDef = defineCallable(
         registrationRequestNo: requestNo,
         holderName: data.name,
         holderPhone: data.phone,
+        currentRegistrationRequestId: requestId,
       });
       const doc: Omit<RegistrationRequestDoc, "createdAt" | "updatedAt"> & Record<string, unknown> = {
         kind: "registration",
@@ -179,7 +198,9 @@ export const submitRegistrationDef = defineCallable(
         requestNo,
         linkNo: 0,
         status: "pending",
-        applicant: { name: data.name, phone: data.phone, emails: list },
+        applicant: { name: data.name, phone: data.phone, emails: list, loginEmail },
+        initialChallengeId: t.c,
+        loginIdVersion: c.loginIdVersion,
         decision: null,
         delivery: null,
         escalatedAt: null,
@@ -196,7 +217,7 @@ export const submitRegistrationDef = defineCallable(
         action: "registration.submit",
         actor: "claimant",
         target: `users/${u.accountId}`,
-        details: { requestId, holderRound: u.holderRound, name: data.name },
+        details: { requestId, holderRound: u.holderRound, name: data.name, loginIdVersion: c.loginIdVersion },
       });
     });
     return { requestId, status: "pending_approval" };
@@ -260,7 +281,10 @@ export const decideRegistrationDef = defineCallable(
       tx.update(userRef(r.accountId), {
         status: back,
         registrationRequestNo: (u.registrationRequestNo ?? 0) + 1,
+        currentRegistrationRequestId: null,
         ...(back === "unregistered" ? { holderName: null, holderPhone: null } : {}),
+        // 9.2: a rejection also voids the initial-login challenge the request was built on.
+        ...voidLoginProofs(tx, u, { checks: false }),
       });
       tx.update(requestRef(data.requestId), {
         status: "rejected",
@@ -459,6 +483,7 @@ function expireRequestWrites(tx: Transaction, id: string, r: RegistrationRequest
     tx.update(userRef(u.accountId), {
       status: back,
       registrationRequestNo: (u.registrationRequestNo ?? 0) + 1,
+      currentRegistrationRequestId: null,
       ...(back === "unregistered" ? { holderName: null, holderPhone: null } : {}),
     });
   }

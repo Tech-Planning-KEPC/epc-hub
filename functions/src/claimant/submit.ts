@@ -27,6 +27,7 @@ import {
   reservationReceipts,
   type NewFile,
 } from "./pipeline";
+import { commitWithRecovery, type CommitMode, type CommitOutcome } from "./recovery";
 import { decisionRef, isExempt, overLimit, readRejectLimits, readSubmitQuota, submissionSignatures, writeRejection } from "./decisions";
 
 export const SUBMIT_OPTIONS = { memory: "1GiB" as const, timeoutSeconds: 300 };
@@ -36,11 +37,7 @@ export type SubmitResult =
   | { ok: false; reason: "duplicate"; conflicts: ReservationConflict[] }
   | { ok: false; reason: "duplicate_limit" };
 
-type TxOutcome =
-  | { kind: "accepted"; claimId: string; claimNo: string; round: number }
-  | { kind: "duplicate"; conflicts: ReservationConflict[] }
-  | { kind: "limit" }
-  | { kind: "error"; reason: string; details?: Record<string, unknown> };
+type TxOutcome = CommitOutcome;
 
 /** Claim number from counters/claims-{year} (Pacific year), e.g. 2026-0042. Read part. */
 export async function readCounter(tx: Transaction) {
@@ -94,8 +91,10 @@ export const submitClaimDef = defineCallable(
       ({ files: newFiles, copies } = await prepareNewFiles({ draftId, claimId, lockId: lock.lockId, form, slots: lock.slots }));
       const facts = fileFacts(form, newFiles, new Map());
       const sigs = submissionSignatures(draftId, lock.version, form, facts);
-      out = await db.runTransaction((tx) =>
-        submitTx(tx, { uid, ip, draftId, claimId, lockId: lock.lockId, version: lock.version, form, newFiles, sigs }),
+      // 6.9.7 복구 순서: a technical error in the commit is recovered from this key's decision record first.
+      out = await commitWithRecovery(
+        { uid, draftId, kinds: ["new"], key: sigs.key, lockId: lock.lockId, version: lock.version },
+        (tx, mode) => submitTx(tx, { uid, ip, draftId, claimId, lockId: lock.lockId, version: lock.version, form, newFiles, sigs, mode }),
       );
     } catch (e) {
       // Copies are left for the cleanup job: if the commit actually happened, they are the committed files.
@@ -130,6 +129,8 @@ async function submitTx(
     form: NormalizedForm;
     newFiles: Map<string, NewFile>;
     sigs: { key: string; restSig: string };
+    /** "required" = recovery re-commit (6.9.7): optional parts are left out. There are none yet. */
+    mode: CommitMode;
   },
 ): Promise<TxOutcome> {
   const { form, draftId, claimId } = a;

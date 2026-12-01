@@ -53,9 +53,16 @@ describe("runDuplicateScan", () => {
     const [exists] = await bucket().file("thumbnails/A/fa/1.jpg").exists();
     expect(exists).toBe(true);
     const am = await fpMembersOf("A");
-    expect(am).toHaveLength(4);
-    expect(am.map((m) => m.path.split("/")[1]).sort()).toEqual(fpChunks(fa.fingerprints[0]).map((c, i) => `${FP_ALGO}_${i}_${c}`).sort());
-    expect(am[0].path.endsWith(`/A_fa_1_${fa.generation}`)).toBe(true);
+    // Two fingerprint versions in parallel (6.11): 4 chunk members each.
+    expect(am).toHaveLength(8);
+    const dh2 = fa.fingerprintSets.dh2.fps[0];
+    expect(fa.fingerprintSets.dh1).toEqual({ fps: fa.fingerprints, source: "resaved" });
+    expect(dh2).toMatch(/^[0-9a-f]{16}$/);
+    expect(am.map((m) => m.path.split("/")[1]).sort()).toEqual(
+      [...fpChunks(fa.fingerprints[0]).map((c, i) => `${FP_ALGO}_${i}_${c}`), ...fpChunks(dh2).map((c, i) => `dh2_${i}_${c}`)].sort(),
+    );
+    expect(am.every((m) => m.path.endsWith(`/A_fa_1_${fa.generation}`))).toBe(true);
+    expect(am.filter((m) => m.version === "dh2").every((m) => m.source === "resaved" && m.fingerprint === dh2)).toBe(true);
     expect((await db.doc("claims/A").get()).data()!.duplicateScan.status).toBe("done");
 
     await claimWithImages("B", [
@@ -71,7 +78,7 @@ describe("runDuplicateScan", () => {
     expect(Object.values(aRev.reverse).map((c: any) => [c.claimId, c.fileId, c.ownFileId])).toEqual([["B", "fb", "fa"]]);
 
     await runDuplicateScan("B", 1);
-    expect(await fpMembersOf("B")).toHaveLength(8);
+    expect(await fpMembersOf("B")).toHaveLength(16);
 
     // A cancelled -> its members are released and no longer found
     await db.doc("claims/A").update({ status: "cancelled" });

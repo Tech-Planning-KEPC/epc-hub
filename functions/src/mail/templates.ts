@@ -381,6 +381,34 @@ const T: Record<MailType, Template> = {
     subject: "시험 알림",
     blocks: [{ p: `${str(c.data.accountId)} 계정의 시험 알림입니다. 이 메일을 받으셨다면 알림 설정이 잘 되어 있습니다.` }],
   }),
+  // Security code mails (7.1 보안용 확인 메일): fixed address, code only, no links.
+  initial_login_code: (c) => ({
+    subject: "처음 로그인 확인 코드",
+    blocks: [
+      { p: `${str(c.data.label || c.data.accountId)} 계정의 처음 로그인(담당자 등록)을 위해 이 로그인 메일을 확인하는 코드입니다.` },
+      { p: `확인 코드: ${str(c.data.code)}` },
+      { p: `${str(c.data.minutes || 15)}분 안에 입력해 주세요. 본인이 로그인하지 않았다면 이 코드를 아무에게도 알려 주지 말고 관리자에게 알려 주세요.` },
+    ],
+  }),
+  login_email_recheck_code: (c) => ({
+    subject: "로그인 메일 확인 코드",
+    blocks: [
+      { p: `${str(c.data.accountId)} 계정의 새 로그인 메일을 확인하는 코드입니다. 확인하면 이 주소로 알림을 받습니다.` },
+      { p: `확인 코드: ${str(c.data.code)}` },
+      { p: `${str(c.data.minutes || 15)}분 안에 입력해 주세요. 본인이 요청하지 않았다면 이 메일을 무시하셔도 됩니다.` },
+    ],
+  }),
+  registration_cancelled: (c) => ({
+    subject: `담당자 등록 신청이 취소되었습니다: ${str(c.data.label || c.data.accountId)}`,
+    blocks: [
+      {
+        p:
+          c.data.audience === "approver"
+            ? `${str(c.data.label || c.data.accountId)} 계정의 로그인 아이디가 바뀌어, 진행 중이던 담당자 등록 신청(과 보낸 등록 완료 링크)이 취소되었습니다. 새 담당자는 새 로그인 아이디로 처음 로그인부터 다시 등록해야 합니다.`
+            : `${str(c.data.label || c.data.accountId)} 계정의 로그인 아이디가 바뀌어 다시 등록해야 합니다. 새 로그인 아이디로 처음 로그인부터 다시 해 주세요. 새 로그인 아이디는 관리자에게 확인해 주세요.`,
+      },
+    ],
+  }),
   initial_login_expired: (c) => ({
     subject: "초기 로그인 기한이 지난 계정",
     blocks: [

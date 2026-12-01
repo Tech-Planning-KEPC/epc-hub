@@ -18,13 +18,13 @@ import {
 import { completeRegistrationDef } from "../../src/accounts/credentialFns";
 import { reexpandNoRecipientEvents } from "../../src/mail/contract";
 import { resetEmulators, seedActiveAccount, staffToken, fakeRequest } from "../helpers";
-import { anonReq, authAccount, expectReason, lastMail, mailsOfType, noAuthReq, rid, seedOrg, seedUnregistered, signLink, staffReq, user } from "./util";
+import { anonReq, authAccount, expectReason, initialLoginWithCode, L, lastMail, mailsOfType, noAuthReq, reserveLoginId, rid, seedOrg, seedUnregistered, setPolicy, signLink, staffReq, user } from "./util";
 
 const LEADER = "new-life";
 const CHAIR = "evangelism-chair";
 
 async function applyFor(accountId: string, emails = ["hong@example.com"], ip = "198.51.100.1") {
-  const login = await initialLoginDef.handler(noAuthReq({ accountId: accountId.toUpperCase(), password: accountId }, ip));
+  const login = await initialLoginWithCode(L(accountId).toUpperCase(), accountId, ip);
   for (const email of emails) {
     await sendRegistrationEmailCodeDef.handler(anonReq({ token: login.token, email }));
     const code = (await lastMail("notify_email_code")).data.code;
@@ -40,21 +40,31 @@ describe("registration flow", () => {
     await resetEmulators();
     await seedOrg({ code: "10", chairId: CHAIR }, [{ code: "10.1", leaderId: LEADER }, { code: "10.2", leaderId: "training" }]);
     chairUid = await seedActiveAccount(CHAIR, "chair", "10");
+    await reserveLoginId(CHAIR);
     await seedActiveAccount("training", "dept", "10.2");
     await seedUnregistered(LEADER, "dept", "10.1");
+    await setPolicy("dev_open");
     vi.mocked(reexpandNoRecipientEvents).mockClear();
   });
 
-  it("initial login: id-equal password only, counts failures, locks at 5, same error for everything", async () => {
-    await expectReason(initialLoginDef.handler(noAuthReq({ accountId: "nobody-here", password: "nobody-here" })), "invalid_login");
-    for (let i = 0; i < 5; i++) await expectReason(initialLoginDef.handler(noAuthReq({ accountId: LEADER, password: "wrong" }, `10.0.0.${i}`)), "invalid_login");
+  it("initial login: account-code password only, counts failures, locks at 5, same answer for everything", async () => {
+    const shape = (r: any) => ({ keys: Object.keys(r).sort(), idLen: r.challengeId.length, message: r.message });
+    const ghost = await initialLoginDef.handler(noAuthReq({ loginId: "nobody@kepc.org", password: "nobody" }));
+    for (let i = 0; i < 5; i++) {
+      const r = await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: "wrong" }, `10.0.0.${i}`));
+      expect(shape(r)).toEqual(shape(ghost));
+    }
     expect((await user(LEADER)).initialLoginFailures).toBe(5);
-    await expectReason(initialLoginDef.handler(noAuthReq({ accountId: LEADER, password: LEADER }, "10.0.1.1")), "invalid_login");
+    // (per-account limit is 5 an hour; clear it to show the lock itself)
+    await Promise.all((await db.collection("rateLimits").get()).docs.map((d) => d.ref.delete()));
+    await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }, "10.0.1.1"));
+    expect(await mailsOfType("initial_login_code")).toHaveLength(0);
   });
 
-  it("initial login refused after the 14-day window", async () => {
+  it("initial login refused after the 14-day window (no code mail)", async () => {
     await db.doc(`users/${LEADER}`).update({ initialLoginUntil: new Date(Date.now() - 1000) });
-    await expectReason(initialLoginDef.handler(noAuthReq({ accountId: LEADER, password: LEADER })), "invalid_login");
+    await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
+    expect(await mailsOfType("initial_login_code")).toHaveLength(0);
   });
 
   it("submit -> chair approves -> link completes with a new login; redirect is auto-cleared", async () => {
@@ -87,13 +97,15 @@ describe("registration flow", () => {
     expect((await authAccount(u.authUid)).status).toBe("active");
     // The new login works with requireStaff and getLoginEmail returns its internal address.
     await expect(requireStaff(fakeRequest({}, staffToken(u.authUid)))).resolves.toMatchObject({ accountId: LEADER });
-    const le = await getLoginEmailDef.handler(noAuthReq({ accountId: LEADER }));
+    const le = await getLoginEmailDef.handler(noAuthReq({ loginId: L(LEADER) }));
     expect(le.email).toBe(`${u.authUid}@accounts.invalid`);
-    // Applicant emails became verified notify emails, and no_recipient events were re-expanded.
+    // Applicant emails (login mail + personal) became verified notify emails, the login mail marked as such,
+    // and no_recipient events were re-expanded.
     const emails = await db.collection(`users/${LEADER}/notifyEmails`).get();
-    expect(emails.docs.map((d) => [d.get("email"), d.get("status")]).sort()).toEqual([
-      ["hong2@example.com", "verified"],
-      ["hong@example.com", "verified"],
+    expect(emails.docs.map((d) => [d.get("email"), d.get("status"), d.get("loginMail") === true]).sort()).toEqual([
+      ["hong2@example.com", "verified", false],
+      ["hong@example.com", "verified", false],
+      [L(LEADER), "verified", true],
     ]);
     expect(reexpandNoRecipientEvents).toHaveBeenCalledWith(LEADER);
     // Holder round record and redirect auto-clear (Q16).
@@ -128,7 +140,8 @@ describe("registration flow", () => {
     const o = await user("other-dept");
     expect(o.status).toBe("unregistered");
     expect(o.holderName).toBeNull();
-    expect((await lastMail("registration_rejected")).to).toEqual([{ kind: "address", email: "x@example.com" }]);
+    // Rejection goes to every address the applicant verified (the login mail and the personal one).
+    expect((await mailsOfType("registration_rejected")).map((m) => m.to[0].email).sort()).toEqual([L("other-dept"), "x@example.com"].sort());
     // The old register token no longer works (request number moved).
     await expectReason(submitRegistrationDef.handler(anonReq({ token: r2.token, name: "누구", phone: "4085550000", emails: ["x@example.com"] })), "register_token_invalid");
   });
@@ -147,7 +160,7 @@ describe("registration flow", () => {
   });
 
   it("unverified applicant email cannot be submitted; register token is not a Firebase session", async () => {
-    const login = await initialLoginDef.handler(noAuthReq({ accountId: LEADER, password: LEADER }));
+    const login = await initialLoginWithCode(L(LEADER), LEADER);
     await expectReason(
       submitRegistrationDef.handler(anonReq({ token: login.token, name: "홍길동", phone: "4085551234", emails: ["nope@example.com"] })),
       "email_not_verified",

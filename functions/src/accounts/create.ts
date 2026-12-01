@@ -37,6 +37,7 @@ export async function ensureAccounts(specs: PositionAccountSpec[], session: Staf
           return;
         }
         if (preps[j].exists) r.existing.push(s.accountId);
+        else if (preps[j].loginIdConflict) r.conflicts.push({ accountId: s.accountId, reason: "login_id_taken" });
         else {
           preps[j].commit(tx, actor);
           r.created.push(s.accountId);

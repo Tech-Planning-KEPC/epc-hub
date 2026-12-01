@@ -30,6 +30,20 @@ beforeEach(async () => {
       uid, draftId, maxBytes: 1 * MB, allowedTypes: ["image/jpeg", "application/pdf"],
       expiresAt: new Date(Date.now() + 2 * 3600 * 1000), status: "open", ...extra,
     });
+    const draft = (uid: string, extra: object = {}) => ({
+      uid, kind: "new", status: "open", expiresAt: new Date(Date.now() + 48 * 3600 * 1000), ...extra,
+    });
+    await db.doc("drafts/d1").set(draft("anonA"));
+    await db.doc("drafts/d2").set(draft("anonA"));
+    // Parent-draft cases (6.9.8): each has an otherwise valid slot s1.
+    await db.doc("drafts/dCleaning").set(draft("anonA", { status: "cleaning" }));
+    await db.doc("drafts/dSubmitted").set(draft("anonA", { status: "submitted" }));
+    await db.doc("drafts/dVoid").set(draft("anonA", { status: "void" }));
+    await db.doc("drafts/dExpired").set(draft("anonA", { expiresAt: new Date(Date.now() - 1000) }));
+    await db.doc("drafts/dOtherOwner").set(draft("anonB"));
+    for (const id of ["dCleaning", "dSubmitted", "dVoid", "dExpired", "dOtherOwner", "dMissing"]) {
+      await db.doc(`drafts/${id}/slots/s1`).set(slot(id, "anonA"));
+    }
     await db.doc("drafts/d1/slots/s1").set(slot("d1", "anonA"));
     await db.doc("drafts/d1/slots/s2").set(slot("d1", "anonA"));
     await db.doc("drafts/d1/slots/expired").set(slot("d1", "anonA", { expiresAt: new Date(Date.now() - 1000) }));
@@ -79,6 +93,21 @@ describe("upload slots", () => {
     // Another anonymous user cannot use anonA's path or slot.
     await assertFails(put(anonStorage("anonB"), "uploads/anonA/d1/s1"));
     await assertFails(put(anonStorage("anonB"), "uploads/anonB/d1/s1"));
+  });
+
+  it("parent draft must exist, be open, unexpired, and owned by the uploader (6.9.8)", async () => {
+    for (const id of ["dCleaning", "dSubmitted", "dVoid", "dExpired", "dOtherOwner", "dMissing"]) {
+      await assertFails(put(anonStorage(), `uploads/anonA/${id}/s1`));
+    }
+    await assertSucceeds(put(anonStorage(), "uploads/anonA/d1/s1"));
+  });
+
+  it("a draft switched to cleaning refuses further uploads into still-open slots", async () => {
+    await assertSucceeds(put(anonStorage(), "uploads/anonA/d1/s1"));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc("drafts/d1").update({ status: "cleaning" });
+    });
+    await assertFails(put(anonStorage(), "uploads/anonA/d1/s2"));
   });
 
   it("only anonymous sessions may upload", async () => {

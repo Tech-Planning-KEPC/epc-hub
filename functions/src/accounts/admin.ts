@@ -11,6 +11,7 @@ import { newAccountDoc } from "./contract";
 import { ensureAccounts, specsFromFirestore } from "./create";
 import { getUserTx, labelFor, notifyEmailsCol, requireAccountId, requestRef, userRef, type RegistrationRequestDoc, type UserDoc } from "./model";
 import { REAUTH_SECONDS } from "./registration";
+import { defaultLoginId, handoverValid, isTemporaryLoginId, loginIdRef, readReservationTx, reservationDoc, reservationFreeFor, voidLoginProofs } from "./loginIds";
 import { listEmails } from "./profile";
 
 const ms = (t: Timestamp | null | undefined) => (t ? t.toMillis() : null);
@@ -33,6 +34,21 @@ export function accountSummary(u: UserDoc) {
     resettingFor: u.resettingFor ?? null,
     hasLogin: !!u.authUid,
     lastLoginAt: ms(u.lastLoginAt as Timestamp | null | undefined),
+    loginId: u.loginId ?? null,
+    loginIdVersion: u.loginIdVersion ?? 0,
+    loginIdTemporary: isTemporaryLoginId(u),
+    registrationGrantNo: u.registrationGrantNo ?? 0,
+    handover: u.mailboxHandover
+      ? {
+          valid: handoverValid(u),
+          kind: u.mailboxHandover.kind,
+          loginId: u.mailboxHandover.loginId,
+          holderRound: u.mailboxHandover.holderRound,
+          loginIdVersion: u.mailboxHandover.loginIdVersion,
+          confirmedBy: u.mailboxHandover.confirmedBy?.accountId ?? null,
+          confirmedAt: ms(u.mailboxHandover.confirmedAt as Timestamp | null | undefined),
+        }
+      : null,
   };
 }
 
@@ -54,9 +70,13 @@ export const adminCreateAccountDef = defineCallable(
     await db.runTransaction(async (tx) => {
       await recheckStaffInTx(tx, s);
       const [snap, settings] = await Promise.all([tx.get(userRef(id)), tx.get(db.doc("settings/app"))]);
+      const loginId = defaultLoginId(id);
+      const res = await readReservationTx(tx, loginId);
       if (snap.exists) precondition("account_exists", "이미 있는 아이디입니다.");
+      if (!reservationFreeFor(res, id)) precondition("login_id_taken", "기본 로그인 아이디를 다른 계정이 쓰고 있습니다.");
       const days = Number(settings.get("initialLoginDays") ?? LIMITS.initialLoginDays) || LIMITS.initialLoginDays;
       tx.create(userRef(id), newAccountDoc({ accountId: id, accountType: data.accountType, scopeCode: null, label: labelFor(data.accountType, id) }, days, s.accountId));
+      tx.set(loginIdRef(loginId), reservationDoc(id, loginId));
       writeAudit(tx, { action: "account.create", actor: { accountId: s.accountId, authUid: s.uid }, target: `users/${id}`, details: { accountType: data.accountType } });
     });
     return { accountId: id };
@@ -140,6 +160,11 @@ export const adminReissueRegistrationDef = defineCallable({ schema: z.object({ a
       registrationRequestNo: (u.registrationRequestNo ?? 0) + 1,
       holderName: null,
       holderPhone: null,
+      // 9.3: new grant number; the current initial challenge and the mailbox handover die with the old grant.
+      registrationGrantNo: (u.registrationGrantNo ?? 0) + 1,
+      mailboxHandover: null,
+      currentRegistrationRequestId: null,
+      ...voidLoginProofs(tx, u, { checks: false }),
     });
     for (const d of open) tx.update(requestRef(d.id), { status: "superseded", updatedAt: FieldValue.serverTimestamp() });
     writeAudit(tx, { action: "account.reissue_registration", actor: { accountId: s.accountId, authUid: s.uid }, target: `users/${id}`, details: { voidedRequests: open.length } });

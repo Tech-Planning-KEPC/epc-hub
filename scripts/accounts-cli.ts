@@ -1,4 +1,4 @@
-// Shared helpers for the accounts operator scripts (bootstrap-admin, recover-admin, create-accounts).
+// Shared helpers for the accounts operator scripts (bootstrap-admin, recover-admin, create-accounts, migrate-login-ids).
 // The scripts run the SAME code as the Cloud Functions: they load the compiled functions (functions/lib), so
 // build first:  npm run build -w functions
 import { existsSync, readFileSync } from "node:fs";

@@ -19,10 +19,13 @@ const addressSchema = z.object({
 });
 
 export const fileRefSchema = z.union([
-  z.object({ slotId: z.string().regex(/^s_[A-Za-z0-9_-]{8,30}$/) }),
+  // colorKeep = [컬러로 보관] for a new photo (6.11; default false = greyscale archive). Ignored for PDFs.
+  z.object({ slotId: z.string().regex(/^s_[A-Za-z0-9_-]{8,30}$/), colorKeep: z.boolean().optional() }),
   z.object({ fileId: z.string().regex(/^f_[A-Za-z0-9_-]{8,60}$/) }),
 ]);
 export type FileRef = z.infer<typeof fileRefSchema>;
+/** [컬러로 보관] of a file reference (only new uploads can choose; existing files keep their archive copy). */
+export const colorKeepOf = (f: FileRef) => "slotId" in f && f.colorKeep === true;
 
 export const receiptInputSchema = z.object({
   receiptId: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/),

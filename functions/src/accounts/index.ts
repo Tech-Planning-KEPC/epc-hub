@@ -1,5 +1,7 @@
 // accounts module: export every Cloud Function of this module from here (names per design.md ch.11).
-import { getMyAccountDef, getLoginEmailDef, initialLoginDef } from "./login";
+import { getMyAccountDef, getLoginEmailDef, initialLoginDef, verifyInitialLoginDef } from "./login";
+import { startLoginEmailCheckDef, verifyLoginEmailCheckDef } from "./loginMail";
+import { adminBulkChangeLoginIdsDef, adminChangeLoginIdDef, adminConfirmMailboxHandoverDef } from "./loginIdAdmin";
 import {
   decideRegistrationDef,
   listRegistrationRequestsDef,
@@ -47,6 +49,7 @@ import {
 export const getMyAccount = getMyAccountDef.fn;
 export const getLoginEmail = getLoginEmailDef.fn;
 export const initialLogin = initialLoginDef.fn;
+export const verifyInitialLogin = verifyInitialLoginDef.fn;
 export { beforeSignIn } from "./login";
 
 // registration (9.5)
@@ -80,6 +83,13 @@ export const removeNotifyEmail = removeNotifyEmailDef.fn;
 export const sendTestNotification = sendTestNotificationDef.fn;
 export const adminListNotifyEmails = adminListNotifyEmailsDef.fn;
 export const adminRemoveNotifyEmail = adminRemoveNotifyEmailDef.fn;
+
+// login ids and login mail (9.2, 9.13)
+export const startLoginEmailCheck = startLoginEmailCheckDef.fn;
+export const verifyLoginEmailCheck = verifyLoginEmailCheckDef.fn;
+export const adminConfirmMailboxHandover = adminConfirmMailboxHandoverDef.fn;
+export const adminChangeLoginId = adminChangeLoginIdDef.fn;
+export const adminBulkChangeLoginIds = adminBulkChangeLoginIdsDef.fn;
 
 // admin account management
 export const adminBulkCreateAccounts = adminBulkCreateAccountsDef.fn;

@@ -5,6 +5,7 @@ import { db } from "../lib/firebase";
 import type { MailSettings } from "./config";
 import type { AddressSource } from "./recipients";
 import { stillVerified } from "./recipients";
+import { securityCodeCancelReason } from "../accounts/securityMail";
 
 export interface JobDoc {
   eventId: string;
@@ -30,7 +31,13 @@ export interface SendContext {
 }
 
 /** Mail types whose event data carries a one-time code; the code is scrubbed once the event is done (10.x). */
-export const CODE_TYPES: ReadonlySet<string> = new Set(["claimant_email_code", "notify_email_code"]);
+export const CODE_TYPES: ReadonlySet<string> = new Set([
+  "claimant_email_code",
+  "notify_email_code",
+  // accounts security codes (7.1 보안용 확인 메일, 9.2, 9.13)
+  "initial_login_code",
+  "login_email_recheck_code",
+]);
 
 /**
  * Claims still waiting on a department's (unregistered) leader account: dept_review assigned to it (6.3).
@@ -91,6 +98,10 @@ export async function cancelReason(job: JobDoc, ctx: SendContext): Promise<strin
     case "notify_email_code":
       // The code is removed from the event once it is done; a later retry must not send an empty code.
       return d.code ? null : "code_scrubbed";
+    case "initial_login_code":
+    case "login_email_recheck_code":
+      // Fixed address, request still current / pending / unexpired, same login id version and holder round (7.1).
+      return securityCodeCancelReason(event.type, d, job.address);
     case "deposit_links_resend": {
       const items = Array.isArray(d.items) ? (d.items as { claimId?: unknown }[]) : [];
       const ids = [...new Set(items.map((i) => i?.claimId).filter((x): x is string => typeof x === "string" && !!x))];

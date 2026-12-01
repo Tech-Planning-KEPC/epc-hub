@@ -1,24 +1,55 @@
 #!/usr/bin/env node
-// One-time Google Cloud setup for a Firebase project of this app (design 17.3 A9/A13, P1).
-// Uses the Firebase CLI login (firebase login as the project owner, tech-planning@kepc.org). Idempotent.
+// One-time Google Cloud setup for a Firebase project of this app (design 17.3 A9/A13, P1; 6.9.6; 6.9.8).
+// Uses the Firebase CLI login (firebase login as the project owner). Every step is idempotent and prints what changed.
 //
-//   node scripts/infra/setup-project.cjs <projectId> <webAppId>
+// Usage:
+//   node scripts/infra/setup-project.cjs <projectId> <webAppId>          base setup (before the first deploy)
+//   node scripts/infra/setup-project.cjs <projectId> --vertex            Vertex AI API + data caching off (re-read to verify)
+//   node scripts/infra/setup-project.cjs <projectId> --bind-eventarc     after each deploy: per-service run.invoker for
+//                                                                         event triggers (Eventarc) to their trigger SA only
+//   node scripts/infra/setup-project.cjs <projectId> <webAppId> --all    base + --vertex + --bind-eventarc
+//   node scripts/infra/setup-project.cjs <projectId> --remove-project-wide [--dry-run]
+//        migration step ④ of 6.9.6: remove ONLY our service accounts from the project-level roles/run.invoker and
+//        roles/iam.serviceAccountTokenCreator bindings (other members stay). Run only after step ③ was verified.
 //
-// Does: enable required APIs; create runtime service accounts (epc-fn-runtime, epc-fn-mail-send, epc-fn-mail-admin)
-// and grant roles (7.2 권한 분리); create the empty GMAIL_APP_PASSWORD secret; Storage CORS for the app origins;
+// Base setup does: enable required APIs; create the runtime service accounts (epc-fn-runtime, epc-fn-mail-send,
+// epc-fn-mail-admin, epc-fn-ocr) and grant roles (7.2 권한 분리, 6.9.6); epc-fn-runtime gets tokenCreator on its OWN
+// service account only (V4 signed URLs); epc-fn-ocr gets only a custom predict role + log writing; create the empty
+// GMAIL_APP_PASSWORD secret; Storage CORS; merge the uploads/ 7-day delete lifecycle rule into the default bucket;
 // a reCAPTCHA Enterprise key registered with App Check (prints the site key for web/.env.<mode>).
+// It no longer grants project-wide roles/run.invoker or project-wide roles/iam.serviceAccountTokenCreator.
+// Scheduled functions and onRequest `invoker` (ocrInfer) are managed by the Firebase CLI at deploy; not touched here.
 // Does NOT: set LINK_SIGNING_KEY or GMAIL_APP_PASSWORD values (a person does that in a terminal, 17.6).
+"use strict";
 const path = require("node:path");
 const { execSync } = require("node:child_process");
-const L = path.join(execSync("npm root -g").toString().trim(), "firebase-tools/lib/");
-const fbAuth = require(L + "auth");
-const scopes = require(L + "scopes");
+const H = require("./iam-helpers.cjs");
 
-const [P, APP_ID] = process.argv.slice(2);
-if (!P || !APP_ID) {
-  console.error("usage: node scripts/infra/setup-project.cjs <projectId> <webAppId>");
+const { positional, flags } = H.parseArgs(process.argv.slice(2));
+const [P, APP_ID] = positional;
+const KNOWN = new Set(["vertex", "bind-eventarc", "all", "remove-project-wide", "dry-run"]);
+const unknown = [...flags].filter((f) => !KNOWN.has(f));
+const doRemove = flags.has("remove-project-wide");
+const doAll = flags.has("all");
+const doVertex = doAll || flags.has("vertex");
+const doEventarc = doAll || flags.has("bind-eventarc");
+const doBase = doAll || (!doRemove && !flags.has("vertex") && !flags.has("bind-eventarc"));
+const dryRun = flags.has("dry-run");
+if (!P || unknown.length || (doBase && !APP_ID) || (doRemove && (doAll || doVertex || doEventarc)) || (dryRun && !doRemove)) {
+  console.error(
+    [
+      "usage:",
+      "  node scripts/infra/setup-project.cjs <projectId> <webAppId> [--all]",
+      "  node scripts/infra/setup-project.cjs <projectId> [--vertex] [--bind-eventarc]",
+      "  node scripts/infra/setup-project.cjs <projectId> --remove-project-wide [--dry-run]",
+      unknown.length ? `unknown flag(s): ${unknown.map((f) => "--" + f).join(" ")}` : "",
+    ].join("\n"),
+  );
   process.exit(1);
 }
+
+const REGION = "us-west1"; // functions/src/shared/constants.ts REGION
+const VERTEX_CONTROL_HOST = "us-central1-aiplatform.googleapis.com"; // cacheConfig is a project-level resource
 const APIS = [
   "cloudfunctions.googleapis.com", "run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.googleapis.com",
   "eventarc.googleapis.com", "pubsub.googleapis.com", "secretmanager.googleapis.com", "cloudscheduler.googleapis.com",
@@ -26,73 +57,97 @@ const APIS = [
   "identitytoolkit.googleapis.com", "firebasehosting.googleapis.com", "firebaserules.googleapis.com", "compute.googleapis.com",
   "firestore.googleapis.com", "firebasestorage.googleapis.com", "storage.googleapis.com",
 ];
+// Runtime accounts of the existing functions (Firestore, Storage, secrets per 7.2).
 const SAS = { "epc-fn-runtime": "EPC functions runtime", "epc-fn-mail-send": "EPC mail sending functions", "epc-fn-mail-admin": "EPC mail sender settings functions" };
-const sa = (n) => `serviceAccount:${n}@${P}.iam.gserviceaccount.com`;
-const BASE = ["roles/datastore.user", "roles/storage.objectAdmin", "roles/logging.logWriter", "roles/monitoring.metricWriter", "roles/eventarc.eventReceiver", "roles/run.invoker"];
+// ocrInfer runtime (6.9.6): predict-only custom role + log writing. No Firestore, Storage or secrets.
+const OCR_SA = "epc-fn-ocr";
+const OCR_SA_DISPLAY = "EPC receipt reading model caller";
+const OCR_ROLE_ID = "epcOcrPredict";
+const OCR_ROLE_PERMS = ["aiplatform.endpoints.predict"];
+const ALL_OUR_SAS = [...Object.keys(SAS), OCR_SA];
 
-let H;
-async function api(url, init = {}) {
-  const r = await fetch(url, { ...init, headers: { ...H, ...(init.headers || {}) } });
-  const t = await r.text();
-  const d = t ? JSON.parse(t) : {};
-  if (!r.ok && !(r.status === 409)) throw new Error(`${init.method || "GET"} ${url}: ${r.status} ${t.slice(0, 300)}`);
-  return d;
+const email = (n) => `${n}@${P}.iam.gserviceaccount.com`;
+const sa = (n) => `serviceAccount:${email(n)}`;
+// No roles/run.invoker here any more (6.9.6): invoker is per service, managed by the CLI or --bind-eventarc.
+const BASE = ["roles/datastore.user", "roles/storage.objectAdmin", "roles/logging.logWriter", "roles/monitoring.metricWriter", "roles/eventarc.eventReceiver"];
+const PROJECT_WIDE_REMOVE_ROLES = ["roles/run.invoker", "roles/iam.serviceAccountTokenCreator"];
+const BUCKET = `${P}.firebasestorage.app`;
+const UPLOADS_LIFECYCLE_RULE = { action: { type: "Delete" }, condition: { age: 7, matchesPrefix: ["uploads/"] } };
+
+const CRM = `https://cloudresourcemanager.googleapis.com/v1/projects/${P}`;
+const projectPolicy = { get: { url: `${CRM}:getIamPolicy`, method: "POST", body: { options: { requestedPolicyVersion: 3 } } }, set: { url: `${CRM}:setIamPolicy`, method: "POST" } };
+
+let api;
+const report = (label, changes) => console.log(changes.length ? `${label}:\n  ${changes.join("\n  ")}` : `${label}: no change`);
+
+async function addPolicy(label, policy, add) {
+  const changes = await H.updatePolicy(api, { ...policy, mutate: (cur) => H.mergeBindings(cur, add) });
+  report(label, changes);
 }
-async function addBindings(getUrl, setUrl, add, getIsPost) {
-  const pol = await api(getUrl, getIsPost ? { method: "POST", body: JSON.stringify({ options: { requestedPolicyVersion: 3 } }) } : {});
-  pol.bindings ??= [];
-  for (const [role, members] of Object.entries(add)) {
-    let b = pol.bindings.find((x) => x.role === role && !x.condition);
-    if (!b) pol.bindings.push((b = { role, members: [] }));
-    for (const m of members) if (!b.members.includes(m)) b.members.push(m);
-  }
-  await api(setUrl, { method: "POST", body: JSON.stringify({ policy: pol }) });
+
+async function ensureServiceAccount(id, displayName) {
+  const r = await api(`https://iam.googleapis.com/v1/projects/${P}/serviceAccounts`, { method: "POST", body: JSON.stringify({ accountId: id, serviceAccount: { displayName } }), allow: [409] });
+  console.log(`service account ${id}: ${r.__status === 409 ? "exists" : "created"}`);
 }
 
-(async () => {
-  const acct = fbAuth.getGlobalDefaultAccount();
-  const tok = (await fbAuth.getAccessToken(acct.tokens.refresh_token, [scopes.CLOUD_PLATFORM])).access_token;
-  H = { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "x-goog-user-project": P };
+async function ensureCustomRole() {
+  const name = `projects/${P}/roles/${OCR_ROLE_ID}`;
+  const body = { roleId: OCR_ROLE_ID, role: { title: "EPC OCR predict only", description: "Vertex AI predict for ocrInfer (design 6.9.6)", includedPermissions: OCR_ROLE_PERMS, stage: "GA" } };
+  const r = await api(`https://iam.googleapis.com/v1/projects/${P}/roles`, { method: "POST", body: JSON.stringify(body), allow: [409] });
+  if (r.__status !== 409) return console.log(`custom role ${OCR_ROLE_ID}: created`);
+  const cur = await api(`https://iam.googleapis.com/v1/${name}`);
+  if (cur.deleted) throw new Error(`custom role ${name} is deleted; undelete it (gcloud iam roles undelete ${OCR_ROLE_ID} --project=${P}) and re-run`);
+  const have = [...(cur.includedPermissions || [])].sort();
+  if (JSON.stringify(have) === JSON.stringify([...OCR_ROLE_PERMS].sort())) return console.log(`custom role ${OCR_ROLE_ID}: no change`);
+  await api(`https://iam.googleapis.com/v1/${name}?updateMask=includedPermissions`, { method: "PATCH", body: JSON.stringify({ includedPermissions: OCR_ROLE_PERMS, etag: cur.etag }) });
+  console.log(`custom role ${OCR_ROLE_ID}: permissions set to ${OCR_ROLE_PERMS.join(",")} (was ${have.join(",") || "none"})`);
+}
 
+async function base() {
   await api(`https://serviceusage.googleapis.com/v1/projects/${P}/services:batchEnable`, { method: "POST", body: JSON.stringify({ serviceIds: APIS }) });
   console.log("APIs enable requested");
 
-  for (const [id, dn] of Object.entries(SAS)) {
-    await api(`https://iam.googleapis.com/v1/projects/${P}/serviceAccounts`, { method: "POST", body: JSON.stringify({ accountId: id, serviceAccount: { displayName: dn } }) });
-  }
-  console.log("service accounts ok");
+  for (const [id, dn] of Object.entries(SAS)) await ensureServiceAccount(id, dn);
+  await ensureServiceAccount(OCR_SA, OCR_SA_DISPLAY);
+  await ensureCustomRole();
 
-  const project = {};
-  for (const n of Object.keys(SAS)) for (const r of BASE) (project[r] ??= []).push(sa(n));
-  (project["roles/firebaseauth.admin"] ??= []).push(sa("epc-fn-runtime"));
-  (project["roles/iam.serviceAccountTokenCreator"] ??= []).push(sa("epc-fn-runtime")); // V4 signed URLs (signBlob)
-  // storage.rules reads drafts/{id}/slots/{id} with firestore.get(): the Storage service agent needs this role
+  const add = {};
+  for (const n of Object.keys(SAS)) for (const r of BASE) (add[r] ??= []).push(sa(n));
+  (add["roles/firebaseauth.admin"] ??= []).push(sa("epc-fn-runtime"));
+  (add["roles/logging.logWriter"] ??= []).push(sa(OCR_SA));
+  (add[`projects/${P}/roles/${OCR_ROLE_ID}`] ??= []).push(sa(OCR_SA));
+  // storage.rules reads Firestore docs with firestore.get(): the Storage service agent needs this role
   // (Firebase "cross-service rules"; design 10.3 upload slots).
-  const proj = await api(`https://cloudresourcemanager.googleapis.com/v1/projects/${P}`);
-  (project["roles/firebaserules.firestoreServiceAgent"] ??= []).push(`serviceAccount:service-${proj.projectNumber}@gcp-sa-firebasestorage.iam.gserviceaccount.com`);
-  await addBindings(`https://cloudresourcemanager.googleapis.com/v1/projects/${P}:getIamPolicy`, `https://cloudresourcemanager.googleapis.com/v1/projects/${P}:setIamPolicy`, project, true);
-  console.log("project roles ok");
+  const proj = await api(CRM);
+  (add["roles/firebaserules.firestoreServiceAgent"] ??= []).push(`serviceAccount:service-${proj.projectNumber}@gcp-sa-firebasestorage.iam.gserviceaccount.com`);
+  await addPolicy("project roles", projectPolicy, add);
 
-  await api(`https://secretmanager.googleapis.com/v1/projects/${P}/secrets?secretId=GMAIL_APP_PASSWORD`, { method: "POST", body: JSON.stringify({ replication: { automatic: {} } }) });
+  // V4 signed URLs (signBlob) check the permission on the signing account itself: grant on its own SA resource only.
+  const rt = `https://iam.googleapis.com/v1/projects/${P}/serviceAccounts/${email("epc-fn-runtime")}`;
+  await addPolicy("epc-fn-runtime self tokenCreator", { get: { url: `${rt}:getIamPolicy`, method: "POST" }, set: { url: `${rt}:setIamPolicy`, method: "POST" } }, { "roles/iam.serviceAccountTokenCreator": [sa("epc-fn-runtime")] });
+
+  await api(`https://secretmanager.googleapis.com/v1/projects/${P}/secrets?secretId=GMAIL_APP_PASSWORD`, { method: "POST", body: JSON.stringify({ replication: { automatic: {} } }), allow: [409] });
   const secretRoles = {
     GMAIL_APP_PASSWORD: { "roles/secretmanager.secretAccessor": [sa("epc-fn-mail-send")], "roles/secretmanager.secretVersionAdder": [sa("epc-fn-mail-admin")] },
-    LINK_SIGNING_KEY: { "roles/secretmanager.secretAccessor": Object.keys(SAS).map(sa) },
+    LINK_SIGNING_KEY: { "roles/secretmanager.secretAccessor": Object.keys(SAS).map(sa) }, // not epc-fn-ocr
   };
-  for (const [s, add] of Object.entries(secretRoles)) {
+  for (const [s, add2] of Object.entries(secretRoles)) {
+    const u = `https://secretmanager.googleapis.com/v1/projects/${P}/secrets/${s}`;
     try {
-      await addBindings(`https://secretmanager.googleapis.com/v1/projects/${P}/secrets/${s}:getIamPolicy`, `https://secretmanager.googleapis.com/v1/projects/${P}/secrets/${s}:setIamPolicy`, add, false);
-      console.log(`secret ${s} roles ok`);
+      await addPolicy(`secret ${s} roles`, { get: { url: `${u}:getIamPolicy`, method: "GET" }, set: { url: `${u}:setIamPolicy`, method: "POST" } }, add2);
     } catch (e) {
       console.log(`secret ${s}: skipped (${String(e.message).slice(0, 120)}) — create it first (firebase functions:secrets:set ${s}) and re-run`);
     }
   }
 
   const origins = [`https://${P}.web.app`, `https://${P}.firebaseapp.com`];
-  await api(`https://storage.googleapis.com/storage/v1/b/${P}.firebasestorage.app?fields=cors`, {
+  await api(`https://storage.googleapis.com/storage/v1/b/${BUCKET}?fields=cors`, {
     method: "PATCH",
     body: JSON.stringify({ cors: [{ origin: origins, method: ["GET", "HEAD"], responseHeader: ["Content-Type", "Content-Range", "Range", "Content-Disposition"], maxAgeSeconds: 3600 }] }),
   });
   console.log("storage CORS ok");
+
+  await lifecycle();
 
   const keys = await api(`https://recaptchaenterprise.googleapis.com/v1/projects/${P}/keys`);
   let key = (keys.keys || []).find((k) => k.displayName === "EPC Claims web (App Check)");
@@ -108,6 +163,81 @@ async function addBindings(getUrl, setUrl, add, getIsPost) {
     body: JSON.stringify({ siteKey, tokenTtl: "3600s" }),
   });
   console.log(`App Check reCAPTCHA Enterprise site key: ${siteKey}  (put in web/.env.<mode> as VITE_RECAPTCHA_SITE_KEY)`);
+}
+
+// 6.9.8: merge (never replace) the uploads/ 7-day delete rule into the default bucket, then re-read to verify.
+async function lifecycle() {
+  const u = `https://storage.googleapis.com/storage/v1/b/${BUCKET}`;
+  const cur = await api(`${u}?fields=lifecycle`);
+  const { lifecycle: next, changed } = H.mergeLifecycleRule(cur.lifecycle, UPLOADS_LIFECYCLE_RULE);
+  if (changed) await api(`${u}?fields=lifecycle`, { method: "PATCH", body: JSON.stringify({ lifecycle: next }) });
+  const after = await api(`${u}?fields=lifecycle`);
+  if (!H.hasLifecycleRule(after.lifecycle, UPLOADS_LIFECYCLE_RULE)) throw new Error("bucket lifecycle verify failed: uploads/ rule missing after update");
+  const before = (cur.lifecycle && cur.lifecycle.rule) || [];
+  const now = (after.lifecycle && after.lifecycle.rule) || [];
+  if (now.length < before.length) throw new Error(`bucket lifecycle verify failed: rule count dropped ${before.length} -> ${now.length}`);
+  console.log(`bucket lifecycle: ${changed ? "uploads/ 7-day delete rule added" : "no change"} (verified, ${now.length} rule(s))`);
+}
+
+// 6.9.6 / 17 A9: Vertex AI API and project data caching off.
+async function vertex() {
+  const op = await api(`https://serviceusage.googleapis.com/v1/projects/${P}/services/aiplatform.googleapis.com:enable`, { method: "POST", body: "{}" });
+  if (op.name && !op.done) await H.waitOperation(api, `https://serviceusage.googleapis.com/v1/${op.name}`);
+  console.log("aiplatform.googleapis.com enabled");
+
+  const cc = `https://${VERTEX_CONTROL_HOST}/v1/projects/${P}/cacheConfig`;
+  const cur = await api(cc, { allow: [404] }); // treated as not disabled when unset
+  if (cur.disableCache === true) {
+    console.log("Vertex AI cacheConfig: no change (disableCache true)");
+  } else {
+    const lro = await api(cc, { method: "PATCH", body: JSON.stringify({ name: `projects/${P}/cacheConfig`, disableCache: true }) });
+    if (lro.name && !lro.done) await H.waitOperation(api, `https://${VERTEX_CONTROL_HOST}/v1/${lro.name}`);
+    else if (lro.error) throw new Error(`cacheConfig update failed: ${JSON.stringify(lro.error).slice(0, 300)}`);
+    const after = await api(cc);
+    if (after.disableCache !== true) throw new Error("Vertex AI cacheConfig verify failed: disableCache is not true");
+    console.log("Vertex AI cacheConfig: disableCache set to true (verified)");
+  }
+}
+
+// 6.9.6 call-type table, Firestore triggers row: after deploy, grant run.invoker on each event-triggered function's
+// Cloud Run service to that trigger's actual service account only.
+async function bindEventarc() {
+  const fns = [];
+  let pageToken = "";
+  do {
+    const r = await api(`https://cloudfunctions.googleapis.com/v2/projects/${P}/locations/${REGION}/functions?pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`);
+    fns.push(...(r.functions || []));
+    pageToken = r.nextPageToken || "";
+  } while (pageToken);
+  const { targets, skipped } = H.eventarcTargets(fns);
+  console.log(`functions in ${REGION}: ${fns.length}, event-triggered: ${targets.length + skipped.length}`);
+  for (const s of skipped) console.log(`  WARN ${s.name}: skipped (${s.reason}) — check the trigger and re-run`);
+  for (const t of targets) {
+    const u = `https://run.googleapis.com/v2/${t.service}`;
+    await addPolicy(`run.invoker ${t.name}`, { get: { url: `${u}:getIamPolicy`, method: "GET" }, set: { url: `${u}:setIamPolicy`, method: "POST" } }, { "roles/run.invoker": [t.member] });
+  }
+  if (skipped.length) process.exitCode = 2;
+}
+
+// 6.9.6 migration step ④: remove only our accounts from project-wide run.invoker / tokenCreator bindings.
+async function removeProjectWide() {
+  const members = ALL_OUR_SAS.map(sa);
+  const changes = await H.updatePolicy(api, { ...projectPolicy, dryRun, mutate: (cur) => H.removeMembers(cur, PROJECT_WIDE_REMOVE_ROLES, members) });
+  report(`project-wide bindings${dryRun ? " (dry run, nothing changed)" : ""}`, changes);
+}
+
+(async () => {
+  const L = path.join(execSync("npm root -g").toString().trim(), "firebase-tools/lib/");
+  const fbAuth = require(L + "auth");
+  const scopes = require(L + "scopes");
+  const acct = fbAuth.getGlobalDefaultAccount();
+  const tok = (await fbAuth.getAccessToken(acct.tokens.refresh_token, [scopes.CLOUD_PLATFORM])).access_token;
+  api = H.makeApi(fetch, { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "x-goog-user-project": P });
+
+  if (doRemove) return removeProjectWide();
+  if (doBase) await base();
+  if (doVertex) await vertex();
+  if (doEventarc) await bindEventarc();
 })().catch((e) => {
   console.error(e.message);
   process.exit(1);

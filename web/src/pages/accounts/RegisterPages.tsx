@@ -15,6 +15,8 @@ interface RegisterInfo {
   accountId: string;
   label: string;
   accountType: string;
+  /** The login mail verified with the initial-login code (server record). */
+  loginEmail: string;
   expiresAt: number;
 }
 
@@ -33,7 +35,7 @@ export function RegisterPage() {
   const [info] = useState<RegisterInfo | null>(() => {
     try {
       const r = JSON.parse(sessionStorage.getItem(REGISTER_TOKEN_KEY) ?? "null") as RegisterInfo | null;
-      return r && r.expiresAt > Date.now() ? r : null;
+      return r && r.expiresAt > Date.now() && r.loginEmail ? r : null;
     } catch {
       return null;
     }
@@ -41,7 +43,7 @@ export function RegisterPage() {
   const [ready, setReady] = useState(false);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const [rows, setRows] = useState<EmailRow[]>([emptyRow()]);
+  const [rows, setRows] = useState<EmailRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState(false);
@@ -92,6 +94,7 @@ export function RegisterPage() {
     setBusy(true);
     setErr(null);
     try {
+      // The login mail is added by the server from its own record; only extra personal addresses are sent.
       await call("submitRegistration", { token: info!.token, name, phone, emails: rows.filter((r) => r.verified).map((r) => r.email) });
       sessionStorage.removeItem(REGISTER_TOKEN_KEY);
       await signOut(auth).catch(() => undefined);
@@ -117,14 +120,15 @@ export function RegisterPage() {
     );
   }
 
-  const verifiedCount = rows.filter((r) => r.verified).length;
+  // The login mail counts toward the 5 addresses (9.5).
+  const maxPersonal = LIMITS.maxNotifyEmails - 1;
   return (
     <main className="page narrow">
       <h1>담당자 등록 신청</h1>
       <StaffKakaoNotice url={window.location.origin + PATHS.initialLogin} />
       <div className="card">
         <p style={{ margin: 0 }}>
-          <b>{info.label}</b> ({ACCOUNT_TYPE_TEXT[info.accountType] ?? info.accountType} 계정, 아이디 <code>{info.accountId}</code>)
+          <b>{info.label}</b> ({ACCOUNT_TYPE_TEXT[info.accountType] ?? info.accountType} 계정, 로그인 아이디 <code>{info.loginEmail}</code>)
         </p>
         <p className="muted" style={{ marginBottom: 0 }}>
           이 계정은 사람이 아니라 직책 계정입니다. 등록하면 이 직책으로 오는 알림(전임자 때 처리된 청구의 참조 메일 포함)을 받게 됩니다.
@@ -139,8 +143,14 @@ export function RegisterPage() {
           <label htmlFor="rg-phone">전화번호</label>
           <input id="rg-phone" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} autoComplete="tel" />
         </div>
-        <h3>알림 받을 이메일 (1~{LIMITS.maxNotifyEmails}개)</h3>
-        <p className="muted">결재 요청 같은 알림이 이 주소로 갑니다. 주소마다 6자리 확인 코드로 확인해 주세요. 로그인 아이디와는 다릅니다.</p>
+        <h3>알림 받을 이메일 (최대 {LIMITS.maxNotifyEmails}개)</h3>
+        <p className="muted">결재 요청 같은 알림이 이 주소로 갑니다. 방금 코드로 확인한 로그인 메일이 이미 들어 있습니다. 개인 이메일을 더 넣으려면 주소마다 6자리 확인 코드로 확인해 주세요.</p>
+        <div className="field">
+          <div className="row">
+            <input value={info.loginEmail} disabled style={{ flex: 1, minWidth: 200 }} aria-label="로그인 메일" />
+            <span className="badge ok">로그인 메일 · 확인됨</span>
+          </div>
+        </div>
         {rows.map((r, i) => (
           <div key={i} className="field">
             <div className="row">
@@ -162,13 +172,13 @@ export function RegisterPage() {
             {r.err && <span className="err">{r.err}</span>}
           </div>
         ))}
-        {rows.length < LIMITS.maxNotifyEmails && (
+        {rows.length < maxPersonal && (
           <button type="button" className="btn ghost" onClick={() => setRows((rs) => [...rs, emptyRow()])}>
-            + 이메일 추가
+            + 개인 이메일 추가 (선택)
           </button>
         )}
         <ErrorLine msg={err} />
-        <button className="btn primary big" style={{ width: "100%", marginTop: "0.75rem" }} disabled={!ready || busy || !name.trim() || phone.trim().length < 7 || verifiedCount === 0}>
+        <button className="btn primary big" style={{ width: "100%", marginTop: "0.75rem" }} disabled={!ready || busy || !name.trim() || phone.trim().length < 7}>
           등록 신청
         </button>
       </form>
@@ -275,7 +285,7 @@ export function PasswordForgotPage() {
     setBusy(true);
     setErr(null);
     try {
-      await call("requestPasswordReset", { accountId: id });
+      await call("requestPasswordReset", { loginId: id.trim().toLowerCase() });
       setSent(true);
     } catch (ex) {
       setErr(messageOf(ex));
@@ -288,7 +298,7 @@ export function PasswordForgotPage() {
     setBusy(true);
     setErr2(null);
     try {
-      await call("verifyRecoveryCode", { accountId: rid, code });
+      await call("verifyRecoveryCode", { loginId: rid.trim().toLowerCase(), code });
       setCodeOk(true);
     } catch (ex) {
       setErr2(messageOf(ex));
@@ -310,8 +320,8 @@ export function PasswordForgotPage() {
         <form className="card" onSubmit={request}>
           <p className="muted">보안을 위해 알림 이메일로 바로 링크를 보내지 않습니다. 승인자(부장 계정은 위원장, 그 외는 관리자)가 본인 확인 후 링크를 보냅니다.</p>
           <div className="field">
-            <label htmlFor="pf-id">아이디</label>
-            <input id="pf-id" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={id} onChange={(e) => setId(e.target.value)} />
+            <label htmlFor="pf-id">로그인 아이디(이메일)</label>
+            <input id="pf-id" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={id} onChange={(e) => setId(e.target.value)} />
           </div>
           <ErrorLine msg={err} />
           <button className="btn primary big" style={{ width: "100%" }} disabled={busy || !id.trim()}>재설정 요청</button>
@@ -326,8 +336,8 @@ export function PasswordForgotPage() {
         <form className="card" onSubmit={verify}>
           <p className="muted">알림 이메일이 없어 관리자가 복구용 주소를 입력한 경우에만 씁니다. 그 주소로 온 6자리 코드를 넣으세요.</p>
           <div className="field">
-            <label htmlFor="rc-id">아이디</label>
-            <input id="rc-id" autoCapitalize="none" value={rid} onChange={(e) => setRid(e.target.value)} />
+            <label htmlFor="rc-id">로그인 아이디(이메일)</label>
+            <input id="rc-id" inputMode="email" autoCapitalize="none" value={rid} onChange={(e) => setRid(e.target.value)} />
           </div>
           <div className="field">
             <label htmlFor="rc-code">6자리 코드</label>

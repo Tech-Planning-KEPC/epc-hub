@@ -1,8 +1,13 @@
 // E2E position accounts (seeded by setup/seed-accounts.ts). Committee 2 / department 2.1 come from seed/account-codes.csv.
 export const LOGIN_EMAIL_DOMAIN = "accounts.invalid";
 
+/** Default (temporary) login id: tech-planning+{account code}@kepc.org (design 2.2). Login is by the full address. */
+export const loginIdOf = (accountId: string) => `tech-planning+${accountId}@kepc.org`;
+
 export interface E2EAccount {
   accountId: string;
+  /** Login id typed on the login screen (full address, design 2.2). */
+  loginId: string;
   uid: string;
   password: string;
   accountType: "dept" | "chair" | "finance";
@@ -15,6 +20,7 @@ export interface E2EAccount {
 export const ACCOUNTS = {
   leader: {
     accountId: "sunday-worship",
+    loginId: loginIdOf("sunday-worship"),
     uid: "e2e-uid-sunday-worship",
     password: "Leader-pass-2026!",
     accountType: "dept",
@@ -25,6 +31,7 @@ export const ACCOUNTS = {
   },
   chair: {
     accountId: "worship-chair",
+    loginId: loginIdOf("worship-chair"),
     uid: "e2e-uid-worship-chair",
     password: "Chair-pass-2026!",
     accountType: "chair",
@@ -35,6 +42,7 @@ export const ACCOUNTS = {
   },
   finance: {
     accountId: "finance",
+    loginId: loginIdOf("finance"),
     uid: "e2e-uid-finance",
     password: "Finance-pass-2026!",
     accountType: "finance",

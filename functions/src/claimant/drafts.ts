@@ -8,8 +8,8 @@ import { defineCallable } from "../lib/callable";
 import { clientIp, requireAnonymous } from "../lib/session";
 import { denied, notFound, precondition } from "../lib/errors";
 import { hitLimits } from "../lib/rateLimit";
-import { randomId } from "../lib/links";
-import type { DraftDoc, DraftKind } from "./types";
+import { randomId, sha256Hex } from "../lib/links";
+import type { DraftDoc, DraftKind, DraftRequestDoc } from "./types";
 
 export const draftRef = (draftId: string) => db.doc(`drafts/${draftId}`) as DocumentReference<DraftDoc>;
 export const slotsCol = (draftId: string) => db.collection(`drafts/${draftId}/slots`);
@@ -47,11 +47,15 @@ export function newDraftDoc(kind: DraftKind, uid: string, claimId: string, extra
   };
 }
 
-/** Validate ownership and expiry of a draft snapshot. Submitted drafts pass (callers decide). */
+/**
+ * Validate ownership and expiry of a draft snapshot. Submitted drafts pass (callers decide).
+ * A draft being cleaned (6.9.8 step 2) is refused on every path, including the re-call of a submitted draft.
+ */
 export function checkDraft(snap: DocumentSnapshot<DraftDoc>, uid: string, kinds?: DraftKind[]): DraftDoc {
   const d = snap.data();
   if (!d) notFound("draft_not_found");
   if (d.uid !== uid) denied("draft_not_owned");
+  if (d.status === "cleaning") precondition("draft_expired");
   if (d.status === "void") precondition("draft_replaced");
   if (d.status === "open" && d.expiresAt.toMillis() <= Date.now()) precondition("draft_expired");
   if (kinds && !kinds.includes(d.kind)) precondition("draft_wrong_kind");
@@ -76,15 +80,47 @@ export function requireVerified(d: DraftDoc): { email: string; emailKey: string 
   return { email: d.email, emailKey: d.emailKey };
 }
 
+export const prepareRequestIdSchema = z.string().regex(/^p_[A-Za-z0-9_-]{10,40}$/);
+export const draftRequestRef = (uid: string, prepareRequestId: string) =>
+  db.doc(`draftRequests/${sha256Hex(`${uid}:${prepareRequestId}`).slice(0, 48)}`) as DocumentReference<DraftRequestDoc>;
+
+/** A draft the same request may be handed again: same owner, a new-claim draft, still open and unexpired. */
+const reusable = (d: DraftDoc | undefined, uid: string, nowMs: number) =>
+  !!d && d.uid === uid && d.kind === "new" && d.status === "open" && d.expiresAt.toMillis() > nowMs;
+
 // createDraft: 작성 화면을 열면 서버가 초안을 만든다 (48시간). The claim id is allocated now so storage paths are stable.
-export const createDraftDef = defineCallable({ schema: z.object({}).passthrough() }, async (_data, req) => {
-  const { uid } = requireAnonymous(req);
-  await hitLimits([
-    { key: `createDraft:uid:${uid}`, max: 30, windowSeconds: 3600 },
-    { key: `createDraft:ip:${clientIp(req)}`, max: 200, windowSeconds: 3600 },
-  ]);
-  const draftId = `d_${randomId(16)}`;
-  const doc = newDraftDoc("new", uid, `c_${randomId(15)}`);
-  await draftRef(draftId).create(doc);
-  return { draftId, expiresAt: doc.expiresAt.toMillis() };
-});
+// 8.1 첫 화면: the screen sends the prepare-request id it made when it opened. The request doc and the draft are
+// created in one transaction, so a retry (or two concurrent calls) with the same anonymous UID + request id returns
+// the same draft instead of creating a second one.
+export const createDraftDef = defineCallable(
+  { schema: z.object({ prepareRequestId: prepareRequestIdSchema.optional() }).passthrough() },
+  async ({ prepareRequestId }, req) => {
+    const { uid } = requireAnonymous(req);
+    await hitLimits([
+      { key: `createDraft:uid:${uid}`, max: 30, windowSeconds: 3600 },
+      { key: `createDraft:ip:${clientIp(req)}`, max: 200, windowSeconds: 3600 },
+    ]);
+    if (!prepareRequestId) {
+      const draftId = `d_${randomId(16)}`;
+      const doc = newDraftDoc("new", uid, `c_${randomId(15)}`);
+      await draftRef(draftId).create(doc);
+      return { draftId, expiresAt: doc.expiresAt.toMillis(), reused: false };
+    }
+    const reqRef = draftRequestRef(uid, prepareRequestId);
+    return db.runTransaction(async (tx) => {
+      const nowMs = Date.now();
+      const prior = (await tx.get(reqRef)).data();
+      if (prior && prior.uid === uid) {
+        const d = (await tx.get(draftRef(prior.draftId))).data();
+        if (reusable(d, uid, nowMs)) return { draftId: prior.draftId, expiresAt: d!.expiresAt.toMillis(), reused: true };
+      }
+      // No draft for this request yet (or it expired / was submitted): make one and point the request at it.
+      const draftId = `d_${randomId(16)}`;
+      const doc = newDraftDoc("new", uid, `c_${randomId(15)}`);
+      tx.create(draftRef(draftId), doc);
+      const r: DraftRequestDoc = { uid, draftId, createdAt: doc.createdAt, expiresAt: doc.expiresAt };
+      tx.set(reqRef, r);
+      return { draftId, expiresAt: doc.expiresAt.toMillis(), reused: false };
+    });
+  },
+);

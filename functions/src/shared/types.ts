@@ -229,6 +229,11 @@ export interface ClaimFile {
   fingerprintAlgo?: string;
   fingerprintGeneration?: string;
   thumbnailPages?: number[];
+  /** 6.11: photo processing version ("imgproc-v1") and mode; null for PDFs and files stored before 6.11. */
+  imgprocVersion?: string | null;
+  imgprocMode?: "gray" | "color" | null;
+  /** 6.11 지문 버전 이관: per-version page fingerprints ("" = page not fingerprinted) and their input source. */
+  fingerprintSets?: Partial<Record<"dh1" | "dh2", { fps: string[]; source: "upload" | "resaved" }>>;
   addedInRound: number;
   uploadedAt: Ts;
 }

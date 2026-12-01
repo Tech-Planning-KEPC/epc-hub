@@ -27,7 +27,11 @@ export interface DraftDoc {
   uid: string;
   claimId: string;
   baseRound: number | null;
-  status: "open" | "submitted" | "void";
+  /**
+   * "cleaning" (6.9.8): set by cleanupJobs once the draft expired and no submit lock is live (incl. margin). From then
+   * on every claimant path rejects the draft, Storage rules refuse new uploads, and the parent doc is deleted last.
+   */
+  status: "open" | "submitted" | "void" | "cleaning";
   version: number;
 
   /** Revision/cancel drafts: the claim's claimant email (cannot change, 6.6). */
@@ -54,6 +58,20 @@ export interface DraftDoc {
   submittedAt: Timestamp | null;
   /** Revision drafts: the round created by resubmitClaim (idempotent re-call returns it). */
   resultRound: number | null;
+  createdAt: Timestamp;
+  expiresAt: Timestamp;
+  /** Set together with status "cleaning": the status it had before (kept for diagnosis) and when cleaning began. */
+  cleaningFrom?: "open" | "submitted" | "void";
+  cleaningStartedAt?: Timestamp;
+}
+
+/**
+ * draftRequests/{sha256(uid:prepareRequestId)} (8.1 첫 화면): createDraft's idempotency key. Written in the same
+ * transaction as the draft, so the same anonymous UID + request id always maps to one draft. Server only.
+ */
+export interface DraftRequestDoc {
+  uid: string;
+  draftId: string;
   createdAt: Timestamp;
   expiresAt: Timestamp;
 }

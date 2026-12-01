@@ -25,6 +25,7 @@ import {
 } from "./model";
 import { checkRevoke, commitRevoke, disableRetiredLogin, disableRetiredLoginsOf, readRoleCounters } from "./revoke";
 import { REAUTH_SECONDS } from "./registration";
+import { voidLoginProofs } from "./loginIds";
 
 const reasonSchema = z.string().max(200);
 const requireReason = (r: string) => {
@@ -125,6 +126,12 @@ async function resetStep3(s: StaffSession | "system", id: string, reason: string
       initialLoginUntil: Timestamp.fromMillis(Date.now() + days * 86400_000),
       initialLoginFailures: 0,
       operatorRecoveryId: null,
+      // 9.2/9.4: a new holder round needs a new grant, a new handover and a fresh login-mail proof.
+      registrationGrantNo: (u.registrationGrantNo ?? 0) + 1,
+      mailboxHandover: null,
+      currentRegistrationRequestId: null,
+      loginMailRemovedVersion: null,
+      ...voidLoginProofs(tx, u),
     });
     writeAudit(tx, {
       action: "account.reset",
@@ -272,7 +279,7 @@ export const adminReactivateAccountDef = defineCallable(
       if (u.status !== "disabled") precondition("not_disabled", "정지된 계정이 아닙니다.");
       if (emails.empty) precondition("no_verified_email", "확인된 알림 이메일이 없습니다. 계정을 리셋해 새로 등록해 주세요.");
       const requestNo = (u.registrationRequestNo ?? 0) + 1;
-      tx.update(userRef(id), { status: "pending_approval", registrationRequestNo: requestNo });
+      tx.update(userRef(id), { status: "pending_approval", registrationRequestNo: requestNo, currentRegistrationRequestId: requestId });
       tx.create(requestRef(requestId), {
         kind: "registration",
         source: "reactivation",

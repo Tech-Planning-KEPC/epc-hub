@@ -13,6 +13,9 @@ rules_version = '2';
 //       expiresAt:    Timestamp  // slot expiry (issue time + 2h); upload must start before it
 //       status:       "open" | … // only "open" accepts an upload; the server may set "used"/"expired"
 //     }
+//   Parent draft (6.9.8 step 3): drafts/{draftId} = { uid, status, expiresAt, ... } must be status "open",
+//   owned by the same anonymous UID, and unexpired. A draft being cleaned ("cleaning"), submitted, void, or
+//   missing refuses new uploads. Each evaluation reads at most two documents (slot + parent draft).
 //   Rules: create only (no overwrite/update, no read, no delete); sign_in_provider == "anonymous";
 //   0 < size <= maxBytes; contentType in allowedTypes; request.time < expiresAt.
 //   The 30-files / 60 MB per-draft budget is enforced by the server when issuing slots.
@@ -24,6 +27,17 @@ service firebase.storage {
 
     function slotDoc(draftId, slotId) {
       return firestore.get(/databases/(default)/documents/drafts/$(draftId)/slots/$(slotId));
+    }
+
+    function draftDoc(draftId) {
+      return firestore.get(/databases/(default)/documents/drafts/$(draftId));
+    }
+
+    function draftOpen(draft, anonUid) {
+      return draft != null
+        && draft.data.uid == anonUid
+        && draft.data.status == 'open'
+        && request.time < draft.data.expiresAt;
     }
 
     function slotUploadOk(slot, anonUid, draftId) {
@@ -43,7 +57,8 @@ service firebase.storage {
         && request.auth != null
         && request.auth.uid == anonUid
         && request.auth.token.firebase.sign_in_provider == 'anonymous'
-        && slotUploadOk(slotDoc(draftId, slotId), anonUid, draftId);
+        && slotUploadOk(slotDoc(draftId, slotId), anonUid, draftId)
+        && draftOpen(draftDoc(draftId), anonUid);
     }
 
     match /{allPaths=**} {

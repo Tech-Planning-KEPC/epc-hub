@@ -12,6 +12,8 @@
 //   --account <id>     admin account to recover (default "admin")
 //   --base-url <url>   web app base URL (default https://<project>.web.app)
 // Running it again makes the previous link invalid.
+// The admin keeps its CURRENT login id (an id changed by an admin is never reverted); a missing loginIds reservation
+// is restored (refused on conflict); only an old account without any login id gets the default (design 9.13).
 import { baseUrlFor, loadFunctionsModule, operatorOf, parseArgs, printLinkBox, resolveProject } from "./accounts-cli.ts";
 
 async function main() {
@@ -27,6 +29,7 @@ async function main() {
     accountId: typeof args.account === "string" ? args.account : "admin",
     reason,
   });
+  process.stdout.write(`Login id (full address, typed on the login screen): ${r.loginId}\n`);
   printLinkBox(`Operator recovery of "${r.accountId}" on ${project}: registration link`, r.link, r.expiresAt);
 }
 

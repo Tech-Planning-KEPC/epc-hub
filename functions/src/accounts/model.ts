@@ -31,6 +31,32 @@ export interface UserDoc extends UserAccount {
   resettingFor?: "reset" | "quarantine" | null;
   /** Current operator recovery / bootstrap record; a rerun replaces it so older links die (9.12). */
   operatorRecoveryId?: string | null;
+  // ---- login id and login mail (2.2, 5.4, 9.2, 9.13) ----
+  /** Login id = the position's mail address, normalized (lowercase). Reserved in loginIds/{sha256}. */
+  loginId?: string | null;
+  /** +1 on every login id change; challenges, checks and handovers are bound to it. */
+  loginIdVersion?: number;
+  /** Written by the server: temporary at creation (default address), assigned once an admin sets a real one. */
+  loginIdKind?: "temporary" | "assigned";
+  /** +1 on create, reset and reissue (9.3). */
+  registrationGrantNo?: number;
+  currentInitialChallengeId?: string | null;
+  mailboxHandover?: MailboxHandover | null;
+  currentLoginEmailCheckId?: string | null;
+  /** Current open registration request (set by submitRegistration / reactivation). */
+  currentRegistrationRequestId?: string | null;
+  /** loginIdVersion at which the holder removed the "login mail" notify entry (no automatic re-add, no nagging). */
+  loginMailRemovedVersion?: number | null;
+}
+
+export interface MailboxHandover {
+  holderRound: number;
+  loginIdVersion: number;
+  registrationGrantNo: number;
+  loginId: string;
+  kind: "org_mailbox" | "personal";
+  confirmedBy: Actor;
+  confirmedAt: Timestamp;
 }
 
 export type RequestKind = "registration" | "password_reset";
@@ -65,7 +91,11 @@ export interface RegistrationRequestDoc {
   /** password_reset: bumped whenever a new reset link is sent; the link carries it. */
   linkNo: number;
   status: RequestStatus;
-  applicant: { name: string; phone: string; emails: string[] } | null;
+  /** emails: every verified address (login mail first). loginEmail: the login mail proven by the initial challenge. */
+  applicant: { name: string; phone: string; emails: string[]; loginEmail?: string | null } | null;
+  /** initial registrations: the initial-login challenge and login id version the request was submitted with. */
+  initialChallengeId?: string | null;
+  loginIdVersion?: number | null;
   decision: RequestDecision | null;
   delivery: RequestDelivery | null;
   escalatedAt: Timestamp | null;

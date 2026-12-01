@@ -1,8 +1,12 @@
 // /claim/new — the claim form (design.md 8.1 작성 화면). Steps: email check → form → review → done.
-import { useEffect, useState } from "react";
+// 8.1 첫 화면 표시: the email field shows at once; anonymous sign-in + createDraft run in the background (with a
+// prepare-request id made once per screen) and only the send-code button waits for them. The codes list loads
+// separately and never blocks the email step. The public-device switch is an optional line under the email field
+// and never changes the step.
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { call, ApiError } from "../../lib/api";
-import { ensureAnonymous, StaffSessionError } from "./lib/anon";
+import { createDraftPreparer, ensureAnonymous, newPrepareRequestId, type DraftPreparer, type PrepPhase } from "./lib/anon";
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
 import { emptyForm, textOnly, toServerForm, type UiFile, type UiForm } from "./lib/formModel";
 import { clearClaimantInfo, clearFormText, loadClaimantInfo, loadFormText, saveClaimantInfo, saveFormText, wipeAll } from "./lib/local";
@@ -19,8 +23,11 @@ type Step = "email" | "blocked" | "form" | "review" | "done";
 
 export default function ClaimNewPage() {
   const [draftId, setDraftId] = useState<string | null>(null);
+  const [prep, setPrep] = useState<PrepPhase>("preparing");
   const [codes, setCodes] = useState<PubCommittee[]>([]);
-  const [initError, setInitError] = useState<"staff" | "other" | null>(null);
+  const [codesState, setCodesState] = useState<"loading" | "ok" | "error">("loading");
+  const requestId = useRef(newPrepareRequestId());
+  const preparer = useRef<DraftPreparer | null>(null);
   const [publicDevice, setPublicDevice] = useState(false);
   const [step, setStep] = useState<Step>("email");
   const [email, setEmail] = useState("");
@@ -33,28 +40,45 @@ export default function ClaimNewPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [done, setDone] = useState<{ claimNo: string } | null>(null);
 
+  // Anonymous session + draft. The same prepare-request id is reused for every attempt (one draft per screen).
   useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
+    const p = createDraftPreparer({
+      requestId: requestId.current,
+      prepare: async (prepareRequestId) => {
         await ensureAnonymous();
-        const [d, c] = await Promise.all([call<{ draftId: string }>("createDraft", {}), loadPublicCodes()]);
-        if (!alive) return;
-        setDraftId(d.draftId);
-        setCodes(c);
-      } catch (e) {
-        if (alive) setInitError(e instanceof StaffSessionError ? "staff" : "other");
-      }
-    })();
+        const d = await call<{ draftId: string }>("createDraft", { prepareRequestId });
+        return d.draftId;
+      },
+      onState: (st) => {
+        setPrep(st.phase);
+        if (st.draftId) setDraftId(st.draftId);
+      },
+    });
+    preparer.current = p;
+    p.start();
     const info = loadClaimantInfo<UiForm["claimant"]>();
     if (info) {
       setRememberInfo(true);
       setForm((f) => ({ ...f, claimant: { ...f.claimant, ...info } }));
     }
     return () => {
-      alive = false;
+      p.dispose();
+      preparer.current = null;
     };
   }, []);
+
+  // The codes list is loaded on its own; it is only needed from the classification step.
+  function loadCodes() {
+    setCodesState("loading");
+    loadPublicCodes().then(
+      (c) => {
+        setCodes(c);
+        setCodesState("ok");
+      },
+      () => setCodesState("error"),
+    );
+  }
+  useEffect(loadCodes, []);
 
   // 작성 중인 글 내용만 기기에 임시 저장 (7일). 공용 기기 모드에서는 아무것도 저장하지 않는다.
   useEffect(() => {
@@ -117,27 +141,47 @@ export default function ClaimNewPage() {
 
   const openFile = (f: UiFile) => f.previewUrl && window.open(f.previewUrl, "_blank", "noopener");
 
+  // 이 기기 설정 (optional): switching it never changes the step.
+  const deviceSettings = (
+    <div className="public-toggle">
+      <div className="muted">이 기기 설정 (선택)</div>
+      <label className="row">
+        <input type="checkbox" checked={publicDevice} onChange={(e) => togglePublic(e.target.checked)} />
+        공용 기기에서 작성 중
+      </label>
+      <div className="muted">켜면 이 기기에 작성 내용을 남기지 않습니다. 켜지 않아도 작성할 수 있습니다.</div>
+    </div>
+  );
+
   return (
     <main className="page narrow claimant-page">
       <h1>지출 청구서 작성</h1>
       <KakaoNotice />
-      {initError === "staff" && <StaffNotice />}
-      {initError === "other" && (
-        <div className="card error">
-          지금은 시작할 수 없습니다. 잠시 뒤 다시 시도해 주세요. (교회 와이파이에서 여러 명이 동시에 열면 잠깐 막힐 수 있습니다.)
-          <div><button className="btn" onClick={() => window.location.reload()}>다시 시도</button></div>
-        </div>
-      )}
-      {step !== "done" && (
-        <label className="row public-toggle">
-          <input type="checkbox" checked={publicDevice} onChange={(e) => togglePublic(e.target.checked)} />
-          공용 기기에서 작성 중 (이 기기에 아무것도 저장하지 않음)
-        </label>
-      )}
+      {prep === "staff" && <StaffNotice />}
 
-      {draftId && step === "email" && <EmailVerify draftId={draftId} publicDevice={publicDevice} onVerified={onVerified} />}
+      {step === "email" && prep !== "staff" && (
+        <EmailVerify
+          draftId={draftId}
+          publicDevice={publicDevice}
+          onVerified={onVerified}
+          settings={deviceSettings}
+          status={<PrepStatus phase={prep} onRetry={() => preparer.current?.start()} />}
+        />
+      )}
       {draftId && step === "blocked" && <BlockedNotice draftId={draftId} />}
       {notice && step === "form" && <div className="card warn">{notice}</div>}
+      {step === "form" && codesState !== "ok" && (
+        <div className="card" role="status" aria-live="polite">
+          {codesState === "loading" ? (
+            "분류 목록을 불러오는 중입니다…"
+          ) : (
+            <>
+              분류 목록을 불러오지 못했습니다.{" "}
+              <button className="btn" onClick={loadCodes}>다시 시도</button>
+            </>
+          )}
+        </div>
+      )}
       {draftId && step === "form" && (
         <ClaimForm
           draftId={draftId}
@@ -161,6 +205,7 @@ export default function ClaimNewPage() {
       {step === "review" && (
         <ReviewPanel form={form} codes={codes} busy={busy} submitLabel="제출하기" onBack={() => setStep("form")} onSubmit={submit} error={submitError} />
       )}
+      {step !== "email" && step !== "done" && deviceSettings}
       {step === "done" && done && (
         <div className="card stack done-card">
           <h2 style={{ margin: 0 }}>제출했습니다</h2>
@@ -173,5 +218,29 @@ export default function ClaimNewPage() {
         </div>
       )}
     </main>
+  );
+}
+
+/** Preparation status (8.1): announced to screen readers; no cause is asserted. */
+function PrepStatus({ phase, onRetry }: { phase: PrepPhase; onRetry: () => void }) {
+  const text =
+    phase === "preparing"
+      ? "작성 준비 중입니다…"
+      : phase === "slow"
+        ? "준비에 시간이 걸리고 있습니다. 잠시만 기다려 주세요."
+        : phase === "stalled"
+          ? "준비가 아직 끝나지 않았습니다. [다시 시도]를 눌러 주세요."
+          : phase === "error"
+            ? "준비하지 못했습니다. [다시 시도]를 눌러 주세요. (교회 와이파이에서 여러 명이 동시에 열면 잠깐 막힐 수 있습니다.)"
+            : "";
+  return (
+    <div role="status" aria-live="polite" className="muted">
+      {text && <p style={{ margin: 0 }}>{text}</p>}
+      {(phase === "stalled" || phase === "error") && (
+        <button className="btn" onClick={onRetry}>
+          다시 시도
+        </button>
+      )}
+    </div>
   );
 }

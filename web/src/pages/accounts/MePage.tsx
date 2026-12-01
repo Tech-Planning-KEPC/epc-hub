@@ -1,6 +1,6 @@
 // /me: 내 정보 (9.6), 알림 이메일 (9.8, 최대 5개, 코드 확인), 비밀번호 변경 (9.11, 새 로그인 계정).
 import { useEffect, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { signOut } from "firebase/auth";
 import { LIMITS } from "@shared/constants";
 import { PATHS } from "@shared/urls";
@@ -17,20 +17,28 @@ interface MyEmail {
   status: "pending" | "verified";
   addedAt: number | null;
   verifiedAt: number | null;
+  loginMail?: boolean;
 }
 
-function Profile() {
+interface MeInfo {
+  holderPhone: string | null;
+  holderName: string | null;
+  loginId: string | null;
+  loginMailVerified?: boolean;
+  loginMailPrompt?: boolean;
+}
+
+function Profile({ me }: { me: MeInfo | null }) {
   const { account, refresh } = useSession();
   const [name, setName] = useState(account?.holderName ?? "");
   const [phone, setPhone] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
-    void call<{ holderPhone: string | null; holderName: string | null }>("getMyAccount").then((a) => {
-      setPhone(a.holderPhone ?? "");
-      setName(a.holderName ?? "");
-    });
-  }, []);
+    if (!me) return;
+    setPhone(me.holderPhone ?? "");
+    setName(me.holderName ?? "");
+  }, [me]);
   async function save(e: FormEvent) {
     e.preventDefault();
     setErr(null);
@@ -48,8 +56,13 @@ function Profile() {
     <form className="card" onSubmit={save}>
       <h2 style={{ marginTop: 0 }}>내 정보</h2>
       <p className="muted">
-        {account.label} · {ACCOUNT_TYPE_TEXT[account.accountType]} 계정 · 아이디 <code>{account.accountId}</code>
+        {account.label} · {ACCOUNT_TYPE_TEXT[account.accountType]} 계정 · 계정 코드 <code>{account.accountId}</code>
       </p>
+      {me?.loginId && (
+        <p className="muted">
+          로그인 아이디 <code>{me.loginId}</code> (관리자만 바꿀 수 있습니다)
+        </p>
+      )}
       <div className="field">
         <label htmlFor="me-name">담당자 이름</label>
         <input id="me-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} />
@@ -65,7 +78,7 @@ function Profile() {
   );
 }
 
-function NotifyEmails() {
+function NotifyEmails({ reloadKey, onChanged }: { reloadKey: number; onChanged: () => void }) {
   const { run, dialog } = useReauth();
   const [emails, setEmails] = useState<MyEmail[]>([]);
   const [newEmail, setNewEmail] = useState("");
@@ -77,7 +90,7 @@ function NotifyEmails() {
   const load = async () => setEmails((await call<{ emails: MyEmail[] }>("listMyNotifyEmails")).emails);
   useEffect(() => {
     void load().catch((e) => setErr(messageOf(e)));
-  }, []);
+  }, [reloadKey]);
 
   async function act(fn: () => Promise<unknown>, ok?: string) {
     setBusy(true);
@@ -86,6 +99,7 @@ function NotifyEmails() {
     try {
       await run(fn);
       await load();
+      onChanged();
       if (ok) setMsg(ok);
     } catch (e) {
       if (!isCancelled(e)) setErr(messageOf(e));
@@ -104,6 +118,7 @@ function NotifyEmails() {
       {emails.map((e) => (
         <div className="email-row" key={e.emailId}>
           <span className="addr">{e.email}</span>
+          {e.loginMail && <span className="badge">로그인 메일</span>}
           {e.status === "verified" ? <span className="badge ok">확인됨</span> : <span className="badge warn">확인 전</span>}
           {e.status === "pending" && (
             <>
@@ -121,7 +136,8 @@ function NotifyEmails() {
             disabled={busy}
             onClick={() => {
               const last = e.status === "verified" && verified.length === 1;
-              const q = last ? "마지막 확인된 주소입니다. 지우면 이 계정으로 오는 알림을 아무도 받지 못하게 됩니다. 지울까요?" : `${e.email} 주소를 지울까요?`;
+              const base = last ? "마지막 확인된 주소입니다. 지우면 이 계정으로 오는 알림을 아무도 받지 못하게 됩니다. 지울까요?" : `${e.email} 주소를 지울까요?`;
+              const q = e.loginMail ? `${base}\n(로그인 메일은 로그인 아이디로 계속 쓰이고, 알림 목록에 자동으로 다시 들어오지 않습니다.)` : base;
               if (window.confirm(q)) void act(() => call("removeNotifyEmail", { emailId: e.emailId }), "지웠습니다.");
             }}
           >
@@ -183,14 +199,113 @@ function ChangePassword() {
   );
 }
 
+/**
+ * 9.13 새 로그인 메일 확인: code to the current login id; on success it becomes the "로그인 메일" notify entry.
+ * Needs a recent password (and TOTP for admins); only the holder can do it.
+ */
+function LoginMailCheck({ me, prompt, onDone, onLater }: { me: MeInfo; prompt: boolean; onDone: () => void; onLater: () => void }) {
+  const { run, dialog } = useReauth();
+  const [checkId, setCheckId] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  async function start() {
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const r = await run(() => call<{ checkId: string; email: string; minutes: number }>("startLoginEmailCheck"));
+      setCheckId(r.checkId);
+      setCode("");
+      setMsg(`${r.email}로 6자리 코드를 보냈습니다. ${r.minutes}분 안에 넣어 주세요.`);
+    } catch (e) {
+      if (!isCancelled(e)) setErr(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function verify(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      await run(() => call("verifyLoginEmailCheck", { checkId, code: code.trim() }));
+      setCheckId(null);
+      setMsg("확인되었습니다. 로그인 메일로도 알림을 받습니다.");
+      onDone();
+    } catch (ex) {
+      if (!isCancelled(ex)) setErr(messageOf(ex));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className={`card ${prompt ? "notice" : ""}`}>
+      {dialog}
+      <h2 style={{ marginTop: 0 }}>{prompt ? "새 로그인 메일을 확인해 주세요" : "로그인 메일 확인"}</h2>
+      <p>
+        로그인 아이디 <code>{me.loginId}</code>는 아직 확인되지 않았습니다. 확인 코드로 확인하면 이 주소로도 알림과 비밀번호 재설정 링크를 받을 수 있습니다.
+      </p>
+      <p className="muted">확인하기 전에는 다른 확인된 알림 이메일로 알림이 갑니다. 알림 이메일이 이미 5개면 하나를 지운 뒤 해 주세요.</p>
+      {!checkId ? (
+        <div className="row">
+          <button className="btn primary" disabled={busy} onClick={() => void start()}>
+            확인 코드 받기
+          </button>
+          {prompt && (
+            <button className="btn ghost" onClick={onLater}>
+              나중에
+            </button>
+          )}
+        </div>
+      ) : (
+        <form className="row" onSubmit={verify}>
+          <input className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6자리 코드" style={{ width: 170 }} value={code} onChange={(e) => setCode(e.target.value)} />
+          <button className="btn primary" disabled={busy || code.trim().length !== 6}>
+            확인
+          </button>
+          <button type="button" className="btn ghost" disabled={busy} onClick={() => void start()}>
+            코드 다시 받기
+          </button>
+        </form>
+      )}
+      {msg && <p className="ok">{msg}</p>}
+      <ErrorLine msg={err} />
+    </div>
+  );
+}
+
 export function MePage() {
   const { account } = useSession();
+  const nav = useNavigate();
+  const loc = useLocation() as { state?: { loginMailPrompt?: boolean; from?: string } };
+  const [me, setMe] = useState<MeInfo | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const loadMe = () => call<MeInfo>("getMyAccount").then(setMe).catch(() => undefined);
+  useEffect(() => {
+    void loadMe();
+  }, []);
+  const prompt = !!loc.state?.loginMailPrompt;
   return (
     <StaffLayout>
       <main className="page narrow stack">
         <h1>내 정보</h1>
-        <Profile key={account?.accountId} />
-        <NotifyEmails />
+        {me && me.loginId && !me.loginMailVerified && (me.loginMailPrompt || !prompt) && (
+          <LoginMailCheck
+            me={me}
+            prompt={prompt && !!me.loginMailPrompt}
+            onDone={() => {
+              void loadMe();
+              setReloadKey((k) => k + 1);
+            }}
+            onLater={() => nav(loc.state?.from ?? PATHS.approverQueue, { replace: true })}
+          />
+        )}
+        <Profile key={account?.accountId} me={me} />
+        <NotifyEmails reloadKey={reloadKey} onChanged={() => void loadMe()} />
         <ChangePassword />
       </main>
     </StaffLayout>

@@ -11,7 +11,7 @@ import { enqueueMail } from "../lib/mailEvents";
 import { writeAudit } from "../lib/audit";
 import { isValidReason } from "../shared/claimRules";
 import { reexpandNoRecipientEvents } from "../mail/contract";
-import { accountRecipient, getUserTx, holderRef, normalizeEmail, notifyEmailsCol, requireAccountId, userRef, type RegistrationRequestDoc } from "./model";
+import { accountRecipient, getUserTx, holderRef, normalizeEmail, notifyEmailsCol, requireAccountId, userRef, type RegistrationRequestDoc, type UserDoc } from "./model";
 import { REAUTH_SECONDS } from "./registration";
 
 const codeHash = (accountId: string, emailId: string, code: string) => hmacHex("notify-email-code", accountId, emailId, code);
@@ -64,6 +64,8 @@ export async function listEmails(accountId: string) {
       status: d.get("status") as "pending" | "verified",
       addedAt: (d.get("addedAt") as Timestamp | undefined)?.toMillis() ?? null,
       verifiedAt: (d.get("verifiedAt") as Timestamp | undefined)?.toMillis() ?? null,
+      /** "로그인 메일" entry (2.2 Q43, 9.13). */
+      loginMail: d.get("loginMail") === true,
     }))
     .sort((a, b) => (a.addedAt ?? 0) - (b.addedAt ?? 0));
 }
@@ -146,19 +148,20 @@ export const verifyNotifyEmailDef = defineCallable(
 export const removeNotifyEmailDef = defineCallable({ schema: z.object({ emailId: z.string().min(1).max(64) }) }, async (data, req) => {
   const s = await requireStaff(req, { recentAuthSeconds: REAUTH_SECONDS });
   return db.runTransaction(async (tx) => {
-    await recheckStaffInTx(tx, s);
-    return removeEmailTx(tx, s.accountId, data.emailId, { accountId: s.accountId, authUid: s.uid }, "self", null);
+    const u = await recheckStaffInTx(tx, s);
+    return removeEmailTx(tx, u as UserDoc, data.emailId, { accountId: s.accountId, authUid: s.uid }, "self", null);
   });
 });
 
 async function removeEmailTx(
   tx: FirebaseFirestore.Transaction,
-  accountId: string,
+  u: UserDoc,
   emailId: string,
   actor: { accountId: string; authUid: string },
   by: "self" | "admin",
   reason: string | null,
 ) {
+  const accountId = u.accountId;
   const ref = notifyEmailsCol(accountId).doc(emailId);
   const d = (await tx.get(ref)).data();
   if (!d) notFound("email_not_found");
@@ -175,6 +178,8 @@ async function removeEmailTx(
     voided.push(r.id);
   }
   tx.delete(ref);
+  // 9.13: a removed "login mail" entry is never re-added automatically (and the holder is not prompted again).
+  if (d.loginMail === true) tx.update(userRef(accountId), { loginMailRemovedVersion: u.loginIdVersion ?? 0 });
   if (d.status === "verified") {
     enqueueMail(tx, { type: "notify_email_removed", to: [{ kind: "address", email: String(d.email) }], data: { accountId, by } });
   }
@@ -210,7 +215,7 @@ export const adminRemoveNotifyEmailDef = defineCallable(
       await recheckStaffInTx(tx, s);
       const u = await getUserTx(tx, id);
       if (!u) notFound("account_not_found");
-      return removeEmailTx(tx, id, data.emailId, { accountId: s.accountId, authUid: s.uid }, "admin", data.reason.trim());
+      return removeEmailTx(tx, u, data.emailId, { accountId: s.accountId, authUid: s.uid }, "admin", data.reason.trim());
     });
   },
 );

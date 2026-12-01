@@ -28,6 +28,7 @@ import {
   type UserDoc,
 } from "./model";
 import { assertCanDecideTx, resolveApproverTx } from "./approvers";
+import { normalizeLoginId, resolveLoginId } from "./loginIds";
 import { REAUTH_SECONDS } from "./registration";
 
 export const RESET_LINK_HOURS = 1;
@@ -44,17 +45,20 @@ export function resetLinkSpec(r: Pick<RegistrationRequestDoc, "accountId">, requ
 
 // ---------- request (public) ----------
 
-export const requestPasswordResetDef = defineCallable({ schema: z.object({ accountId: z.string().max(100) }) }, async (data, req) => {
-  const raw = data.accountId.trim().toLowerCase();
+export const requestPasswordResetDef = defineCallable({ schema: z.object({ loginId: z.string().max(300) }) }, async (data, req) => {
+  const raw = data.loginId.trim().toLowerCase();
   await hitLimits([
-    { key: `resetReq:id:${raw}`, max: 3, windowSeconds: 3600 },
     { key: `resetReq:ip:${clientIp(req)}`, max: 10, windowSeconds: 3600 },
+    { key: `resetReq:id:${raw}`, max: 3, windowSeconds: 3600 },
   ]);
-  const id = normalizeAccountId(raw);
-  if (id) {
+  // The login id (full address) is the only way to name an account here (2.2); lookup is two-way.
+  const loginId = normalizeLoginId(raw);
+  const found = loginId ? await resolveLoginId(loginId) : null;
+  if (found) {
+    const id = found.accountId;
     await db.runTransaction(async (tx) => {
       const u = await getUserTx(tx, id);
-      if (!u || u.status !== "active") return;
+      if (!u || u.status !== "active" || u.loginId !== loginId) return;
       const open = await tx.get(db.collection("registrationRequests").where("accountId", "==", id));
       const hasPending = open.docs.some((d) => d.get("kind") === "password_reset" && d.get("status") === "pending");
       if (hasPending) return;
@@ -273,13 +277,17 @@ export const adminSendPasswordResetLinkDef = defineCallable(
 // ---------- recovery address code (public) ----------
 
 export const verifyRecoveryCodeDef = defineCallable(
-  { schema: z.object({ accountId: z.string().max(100), code: z.string().max(12) }) },
+  { schema: z.object({ loginId: z.string().max(300), code: z.string().max(12) }) },
   async (data, req) => {
-    const id = requireAccountId(data.accountId);
+    const raw = data.loginId.trim().toLowerCase();
     await hitLimits([
       { key: `recoveryCode:ip:${clientIp(req)}`, max: 10, windowSeconds: 3600 },
-      { key: `recoveryCode:id:${id}`, max: 10, windowSeconds: 3600 },
+      { key: `recoveryCode:id:${raw}`, max: 10, windowSeconds: 3600 },
     ]);
+    const loginId = normalizeLoginId(raw);
+    const found = loginId ? await resolveLoginId(loginId) : null;
+    if (!found) invalid("code_invalid", "확인 코드가 맞지 않습니다.");
+    const id = found.accountId;
     const snap = await db.collection("recoveryDeliveries").where("accountId", "==", id).get();
     const cand = snap.docs
       .filter((d) => d.get("status") === "pending" && !d.get("cancelled") && (d.get("expiresAt") as Timestamp).toMillis() > Date.now())

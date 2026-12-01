@@ -14,7 +14,7 @@ interface RequestItem {
   label: string;
   accountType: string;
   status: "pending" | "approved";
-  applicant: { name: string; phone: string; emails: string[] } | null;
+  applicant: { name: string; phone: string; emails: string[]; loginEmail?: string | null } | null;
   createdAt: number | null;
   linkSentAt: number | null;
   deliveryEmail: string | null;
@@ -121,7 +121,7 @@ function RequestCard({ r, isAdmin, onChanged }: { r: RequestItem; isAdmin: boole
           <dt>연락처</dt>
           <dd>{r.applicant.phone}</dd>
           <dt>확인된 이메일</dt>
-          <dd>{r.applicant.emails.join(", ")}</dd>
+          <dd>{r.applicant.emails.map((x) => (x === r.applicant?.loginEmail ? `${x} (로그인 메일)` : x)).join(", ")}</dd>
         </dl>
       )}
       {msg && <p className="ok">{msg}</p>}
@@ -134,7 +134,9 @@ function RequestCard({ r, isAdmin, onChanged }: { r: RequestItem; isAdmin: boole
               <label>등록 완료 링크를 보낼 주소 (본인에게 직접 확인한 주소)</label>
               <select value={email} onChange={(e) => setEmail(e.target.value)}>
                 {r.applicant?.emails.map((x) => (
-                  <option key={x}>{x}</option>
+                  <option key={x} value={x}>
+                    {x === r.applicant?.loginEmail ? `${x} (로그인 메일)` : x}
+                  </option>
                 ))}
               </select>
             </div>

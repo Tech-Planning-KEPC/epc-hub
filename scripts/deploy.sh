@@ -16,4 +16,11 @@ case "$ONLY" in
   functions) firebase deploy --project "$ALIAS" --only functions --force ;;
   hosting) firebase deploy --project "$ALIAS" --only hosting ;;
 esac
+# Design 6.9.6: after functions change, grant each Firestore-triggered service run.invoker for its trigger SA only.
+case "$ONLY" in
+  all|functions)
+    PROJECT_ID="$(node -e 'const r=require("./.firebaserc");console.log(r.projects[process.argv[1]]||"")' "$ALIAS")"
+    [ -n "$PROJECT_ID" ] && node scripts/infra/setup-project.cjs "$PROJECT_ID" --bind-eventarc || echo "WARN: --bind-eventarc did not finish; run it manually"
+    ;;
+esac
 rm -f firebase-debug.log

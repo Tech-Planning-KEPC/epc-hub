@@ -4,7 +4,12 @@ import { expIn, signToken } from "../../src/lib/links";
 import type { OneTimeLinkSpec } from "../../src/shared/mailTypes";
 import type { AccountType } from "../../src/shared/constants";
 import { newAccountDoc } from "../../src/accounts/contract";
+import { defaultLoginId, loginIdRef } from "../../src/accounts/loginIds";
+import { initialLoginDef, verifyInitialLoginDef } from "../../src/accounts/login";
 import { fakeRequest, staffToken, anonToken } from "../helpers";
+
+/** Default (temporary) login id of an account: tech-planning+{code}@kepc.org. */
+export const L = (accountId: string) => defaultLoginId(accountId);
 
 export async function seedUnregistered(accountId: string, accountType: AccountType, scopeCode: string | null, extra: Record<string, unknown> = {}) {
   await db.doc(`users/${accountId}`).set({
@@ -12,6 +17,29 @@ export async function seedUnregistered(accountId: string, accountType: AccountTy
     createdAt: Timestamp.now(),
     ...extra,
   });
+  const loginId = (extra.loginId as string | undefined) ?? L(accountId);
+  await loginIdRef(loginId).set({ accountId, loginId });
+}
+
+/** Give an account (e.g. one made by helpers.seedActiveAccount) a login id and its reservation. */
+export async function reserveLoginId(accountId: string, loginId = L(accountId), extra: Record<string, unknown> = {}) {
+  await db.doc(`users/${accountId}`).set({ loginId, loginIdVersion: 1, loginIdKind: loginId.startsWith("tech-planning+") ? "temporary" : "assigned", registrationGrantNo: 1, ...extra }, { merge: true });
+  await loginIdRef(loginId).set({ accountId, loginId });
+}
+
+/** settings/registration.mode; null deletes it (= registration stopped). */
+export async function setPolicy(mode: string | null) {
+  if (mode === null) await db.doc("settings/registration").delete();
+  else await db.doc("settings/registration").set({ mode });
+}
+
+/** initialLogin with the account code as password, then the code from the security mail. Returns the verify result. */
+export async function initialLoginWithCode(loginId: string, password: string, ip = "198.51.100.9") {
+  const r = await initialLoginDef.handler(noAuthReq({ loginId, password }, ip));
+  const mail = (await mailsOfType("initial_login_code")).find((m) => m.data.challengeId === r.challengeId);
+  if (!mail) throw new Error("no initial_login_code mail for this challenge");
+  const v = await verifyInitialLoginDef.handler(noAuthReq({ challengeId: r.challengeId, code: mail.data.code }, ip));
+  return { ...v, challengeId: r.challengeId, code: mail.data.code as string };
 }
 
 export async function seedOrg(committee: { code: string; chairId: string }, depts: { code: string; leaderId: string; name?: string }[] = []) {

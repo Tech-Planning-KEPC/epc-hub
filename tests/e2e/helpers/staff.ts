@@ -20,7 +20,7 @@ export async function newActor(browser: Browser, info: TestInfo): Promise<Page> 
 
 export async function login(page: Page, a: E2EAccount) {
   await page.goto("/login");
-  await page.locator("#login-id").fill(a.accountId);
+  await page.locator("#login-id").fill(a.loginId);
   await page.locator("#login-pw").fill(a.password);
   await page.getByRole("button", { name: "로그인" }).click();
   await expect(page.getByRole("heading", { name: "결재 대기" })).toBeVisible();

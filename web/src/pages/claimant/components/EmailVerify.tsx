@@ -1,16 +1,23 @@
 // Claimant email verification (design.md 8.1 step 1, 10.3). New drafts: the claimant types the email.
 // Revision/cancel drafts: the email is fixed to the claim's (shown masked). A remembered device skips the code
 // unless `forceCode` is set (payee/address changes need a fresh code).
-import { useEffect, useRef, useState } from "react";
+// 8.1 첫 화면: the email field is usable at once; the send button waits for the draft (`draftId` null = not ready,
+// labelled "준비 중…"). `status` (preparation state) and `settings` (이 기기 설정) are rendered by the page.
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { call, ApiError } from "../../../lib/api";
 import { anyDeviceSecrets, deviceSecretFor, rememberDevice } from "../lib/local";
 
 interface Props {
-  draftId: string;
+  /** null while the anonymous session and draft are still being prepared (typed email is kept). */
+  draftId: string | null;
   maskedEmail?: string; // fixed-email mode
   publicDevice: boolean;
   forceCode?: boolean;
   onVerified: (email: string) => void;
+  /** Preparation status shown under the send button (new-claim screen). */
+  status?: ReactNode;
+  /** Optional device settings line shown under the email field (new-claim screen). */
+  settings?: ReactNode;
 }
 
 interface VerifyRes {
@@ -19,7 +26,7 @@ interface VerifyRes {
   deviceSecret: string | null;
 }
 
-export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onVerified }: Props) {
+export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onVerified, status, settings }: Props) {
   const fixed = !!maskedEmail;
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -30,7 +37,15 @@ export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onV
   const [err, setErr] = useState<string | null>(null);
   const triedDevice = useRef(false);
 
+  const ready = !!draftId;
+
+  // Turning on public-device mode during verification switches "이 기기 기억하기" off.
+  useEffect(() => {
+    if (publicDevice) setRemember(false);
+  }, [publicDevice]);
+
   async function tryDevice(secrets: string[], forEmail?: string): Promise<boolean> {
+    if (!draftId) return false;
     for (const deviceSecret of secrets) {
       try {
         const r = await call<VerifyRes>("verifyClaimantEmail", { draftId, deviceSecret, email: forEmail });
@@ -45,7 +60,7 @@ export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onV
 
   // Fixed-email mode: try the remembered device once, silently.
   useEffect(() => {
-    if (!fixed || forceCode || publicDevice || triedDevice.current) return;
+    if (!draftId || !fixed || forceCode || publicDevice || triedDevice.current) return;
     triedDevice.current = true;
     const secrets = anyDeviceSecrets();
     if (secrets.length) {
@@ -53,9 +68,10 @@ export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onV
       void tryDevice(secrets).finally(() => setBusy(false));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fixed, forceCode, publicDevice]);
+  }, [draftId, fixed, forceCode, publicDevice]);
 
   async function sendCode() {
+    if (!draftId) return;
     setErr(null);
     setMsg(null);
     setBusy(true);
@@ -75,6 +91,7 @@ export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onV
   }
 
   async function verify() {
+    if (!draftId) return;
     setErr(null);
     setBusy(true);
     try {
@@ -112,11 +129,17 @@ export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onV
           />
         </div>
       )}
+      {settings}
       <div className="row">
-        <button className="btn primary" onClick={sendCode} disabled={busy || (!fixed && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim()))}>
-          {sent ? "코드 다시 받기" : "확인 코드 받기"}
+        <button
+          className="btn primary"
+          onClick={sendCode}
+          disabled={!ready || busy || (!fixed && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim()))}
+        >
+          {!ready ? "준비 중…" : sent ? "코드 다시 받기" : "확인 코드 받기"}
         </button>
       </div>
+      {status}
       {msg && <p className="ok" style={{ margin: 0 }}>{msg}</p>}
       {sent && (
         <>

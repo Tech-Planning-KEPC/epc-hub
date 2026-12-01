@@ -26,6 +26,8 @@ export interface UiFile {
   previewUrl?: string;
   status: "uploading" | "done" | "error";
   error?: string;
+  /** [컬러로 보관] for a new photo (6.11). Default false = the server stores a greyscale copy. */
+  colorKeep?: boolean;
 }
 
 export interface UiAllocation {
@@ -183,7 +185,7 @@ export function toServerForm(f: UiForm) {
       merchant: r.noMerchant ? null : r.merchant,
       noMerchant: r.noMerchant,
       receiptAmount: r.receiptAmount,
-      files: r.files.map((x) => (x.kind === "existing" ? { fileId: x.fileId! } : { slotId: x.slotId! })),
+      files: r.files.map((x) => (x.kind === "existing" ? { fileId: x.fileId! } : { slotId: x.slotId!, colorKeep: !!x.colorKeep })),
       allocations: r.allocations.map((a) => ({
         itemCode: a.itemCode,
         description: a.description,

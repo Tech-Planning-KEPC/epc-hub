@@ -1,13 +1,29 @@
-// One receipt card (design.md 8.1 step 3): files (camera / album / picker / drag & drop), date, merchant or
-// [상호 없음], receipt amount, item allocations, [항목 나누기], [일부만 청구], and duplicate notices.
+// One receipt card (design.md 8.1 step 3): files ([영수증 스캔] / camera / album / picker / drag & drop), date,
+// merchant or [상호 없음], receipt amount, item allocations, [항목 나누기], [일부만 청구], and duplicate notices.
+// Photos show a greyscale-processing preview (display only, 6.11) with a per-photo [컬러로 보관] toggle.
 // Cards are reordered by dragging the header handle (desktop) or with the ▲/▼ buttons (phones, keyboard, screen readers).
-import { useRef, useState, type DragEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type CSSProperties, type DragEvent } from "react";
 import { LIMITS } from "@shared/constants";
 import { formatCents, parseDollarsToCents } from "@shared/money";
 import { addDays, pacificDate } from "@shared/time";
 import type { PubItem } from "../lib/codes";
 import { CARD_DRAG_TYPE } from "../lib/reorder";
 import { autoAllocation, claimedCents, newKey, receiptProblems, type UiFile, type UiReceipt } from "../lib/formModel";
+import { grayPreviewPixels, releaseCanvas } from "../lib/images";
+import type { ScannerProps } from "./Scanner";
+
+/**
+ * The scanner (detection + warp code) is downloaded only on first use. If the download fails, the photo that was
+ * just taken is used as it is (8.1: 실패하면 자르지 않은 사진을 그대로 쓴다).
+ */
+const Scanner = lazy<ComponentType<ScannerProps>>(() =>
+  import("./Scanner").catch(() => ({
+    default: function ScannerUnavailable(p: ScannerProps) {
+      useEffect(() => p.onDone([p.initialFile]), []); // eslint-disable-line react-hooks/exhaustive-deps
+      return null;
+    },
+  })),
+);
 
 export type ConflictKind = "same_file" | "same_file_in_claim" | "same_info" | "same_info_in_claim";
 
@@ -55,6 +71,8 @@ export function ReceiptCard(p: Props) {
   const set = (patch: Partial<UiReceipt>) => p.onChange({ ...r, ...patch });
   const camRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
+  const scanRef = useRef<HTMLInputElement>(null);
+  const [scanFile, setScanFile] = useState<File | null>(null);
   const cardRef = useRef<HTMLElement>(null);
   const [over, setOver] = useState(false);
   const today = pacificDate(new Date());
@@ -66,6 +84,9 @@ export function ReceiptCard(p: Props) {
   const old = r.receiptDate && r.receiptDate < addDays(today, -365);
   const canAddFile = r.files.length < LIMITS.filesPerReceipt;
   const infoConflict = p.conflicts.includes("same_info") || p.conflicts.includes("same_info_in_claim");
+
+  const setFile = (key: string, patch: Partial<UiFile>) => set({ files: r.files.map((f) => (f.key === key ? { ...f, ...patch } : f)) });
+  const photos = r.files.filter((f) => f.kind === "new" && f.contentType.startsWith("image/") && f.previewUrl);
 
   const pick = (list: FileList | null) => {
     if (!list?.length) return;
@@ -141,25 +162,59 @@ export function ReceiptCard(p: Props) {
       <div className="receipt-grid">
         <div className="receipt-files">
           <div className="file-thumbs">
-            {r.files.map((f) => (
-              <div key={f.key} className="file-thumb">
-                <button className="thumb-open" onClick={() => p.onOpenFile(f)} disabled={f.status !== "done"} aria-label="영수증 보기">
-                  {f.previewUrl && f.contentType.startsWith("image/") ? <img src={f.previewUrl} alt="영수증" /> : <span>{f.contentType === "application/pdf" ? "PDF" : "사진"}</span>}
-                </button>
-                {f.status === "uploading" && <span className="muted">올리는 중…</span>}
-                {f.status === "error" && <span className="error">{f.error}</span>}
-                <button className="btn ghost" onClick={() => p.onRemoveFile(f)}>빼기</button>
-              </div>
-            ))}
+            {r.files.map((f) => {
+              const photo = f.kind === "new" && f.previewUrl && f.contentType.startsWith("image/");
+              return (
+                <div key={f.key} className="file-thumb">
+                  <button className="thumb-open" onClick={() => p.onOpenFile(f)} disabled={f.status !== "done"} aria-label="영수증 보기">
+                    {photo && !f.colorKeep ? (
+                      <GrayPreview src={f.previewUrl!} maxSide={192} label="영수증 (흑백 보관 미리 보기)" />
+                    ) : f.previewUrl && f.contentType.startsWith("image/") ? (
+                      <img src={f.previewUrl} alt="영수증" />
+                    ) : (
+                      <span>{f.contentType === "application/pdf" ? "PDF" : "사진"}</span>
+                    )}
+                  </button>
+                  {f.status === "uploading" && <span className="muted">올리는 중…</span>}
+                  {f.status === "error" && <span className="error">{f.error}</span>}
+                  {photo && f.status !== "error" && (
+                    <button
+                      className="btn ghost"
+                      aria-pressed={!!f.colorKeep}
+                      title="글씨가 흐리거나 도장·형광펜 색이 중요하면 켜 주세요"
+                      onClick={() => setFile(f.key, { colorKeep: !f.colorKeep })}
+                    >
+                      {f.colorKeep ? "✓ 컬러로 보관" : "컬러로 보관"}
+                    </button>
+                  )}
+                  <button className="btn ghost" onClick={() => p.onRemoveFile(f)}>빼기</button>
+                </div>
+              );
+            })}
           </div>
           {canAddFile && (
             <>
               <input ref={camRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => (pick(e.target.files), (e.target.value = ""))} />
               <input ref={albumRef} type="file" accept="image/*,application/pdf" multiple hidden onChange={(e) => (pick(e.target.files), (e.target.value = ""))} />
+              {/* [영수증 스캔] phase 1: take one photo (same camera input as [사진 찍기]), then the scanner crops it. */}
+              <input
+                ref={scanRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                hidden
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (f) setScanFile(f);
+                }}
+              />
               <div className="row only-phone">
+                <button className="btn primary" onClick={() => scanRef.current?.click()}>영수증 스캔</button>
                 <button className="btn" onClick={() => camRef.current?.click()}>사진 찍기</button>
                 <button className="btn" onClick={() => albumRef.current?.click()}>사진첩/파일에서 고르기</button>
               </div>
+              <p className="muted only-phone" style={{ margin: 0 }}>어두운 바탕 위에 영수증을 펴 놓고 찍으면 잘 인식됩니다.</p>
               <div
                 className={`dropzone hide-phone${over ? " over" : ""}`}
                 onDragOver={(e) => {
@@ -175,7 +230,28 @@ export function ReceiptCard(p: Props) {
               </div>
             </>
           )}
-          <p className="muted" style={{ margin: 0 }}>긴 영수증은 사진을 3장까지 붙일 수 있습니다. PDF는 20쪽까지.</p>
+          {photos.length > 0 && (
+            <p className="muted" style={{ margin: 0 }}>
+              사진은 흑백으로 줄여 보관합니다. 글씨가 잘 보이는지 확인해 주세요. 흐리거나 도장·형광펜 색이 중요하면 [컬러로 보관]을 눌러 주세요.
+            </p>
+          )}
+          {photos.length > 0 && (
+            <details>
+              <summary>흑백 보관 미리 보기 크게 보기</summary>
+              {photos.map((f, i) => (
+                <div key={f.key} style={{ margin: "0.5rem 0" }}>
+                  {f.colorKeep ? (
+                    <img src={f.previewUrl} alt={`사진 ${i + 1} (컬러로 보관)`} style={{ maxWidth: "100%" }} />
+                  ) : (
+                    <GrayPreview src={f.previewUrl!} maxSide={1000} label={`사진 ${i + 1} (흑백 보관 미리 보기)`} style={{ maxWidth: "100%" }} />
+                  )}
+                </div>
+              ))}
+            </details>
+          )}
+          <p className="muted" style={{ margin: 0 }}>
+            긴 영수증은 사진을 3장까지 나눠 찍어 붙이거나, [컬러로 보관]·원래 PDF를 올려 주세요. PDF는 20쪽까지 그대로 보관합니다.
+          </p>
           {has("files") && <span className="err">{problems.find((x) => x.field === "files")?.text}</span>}
         </div>
 
@@ -273,6 +349,53 @@ export function ReceiptCard(p: Props) {
           </p>
         </div>
       </div>
+      {scanFile && (
+        <Suspense fallback={<div role="status" className="muted">스캐너 준비 중…</div>}>
+          <Scanner
+            initialFile={scanFile}
+            maxPages={Math.max(1, LIMITS.filesPerReceipt - r.files.length)}
+            onDone={(files) => {
+              setScanFile(null);
+              if (files.length) p.onAddFiles(files.slice(0, LIMITS.filesPerReceipt - r.files.length));
+            }}
+            onClose={() => setScanFile(null)}
+          />
+        </Suspense>
+      )}
     </section>
   );
+}
+
+/**
+ * Greyscale-processing preview of a photo (display only; the uploaded file is unchanged, 6.11). Drawn into a
+ * canvas that is released when the preview goes away.
+ */
+function GrayPreview({ src, maxSide, label, style }: { src: string; maxSide: number; label: string; style?: CSSProperties }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+      const s = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * s));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * s));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      grayPreviewPixels(data.data);
+      ctx.putImageData(data, 0, 0);
+    };
+    img.src = src;
+    return () => {
+      cancelled = true;
+      img.onload = null;
+      img.src = "";
+      releaseCanvas(canvas);
+    };
+  }, [src, maxSide]);
+  return <canvas ref={ref} role="img" aria-label={label} style={style} />;
 }

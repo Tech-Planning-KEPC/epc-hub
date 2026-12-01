@@ -5,6 +5,7 @@ import { errorText } from "../../lib/errors";
 import { StaffLayout } from "../../components/StaffLayout";
 import { ErrorLine, Modal, isCancelled, useReauth } from "./components";
 import { ACCOUNT_TYPE_TEXT, STATUS_BADGE, STATUS_TEXT, fmtTime, messageOf } from "./flows";
+import { parseLoginIdCsv } from "./loginIdCsv";
 
 interface AccountRow {
   accountId: string;
@@ -23,12 +24,21 @@ interface AccountRow {
   hasLogin: boolean;
   lastLoginAt: number | null;
   verifiedEmails?: number;
+  loginId: string | null;
+  loginIdVersion: number;
+  loginIdTemporary: boolean;
+  registrationGrantNo: number;
+  handover: { valid: boolean; kind: "org_mailbox" | "personal"; loginId: string; holderRound: number; loginIdVersion: number; confirmedBy: string | null; confirmedAt: number | null } | null;
 }
+
+const HANDOVER_KIND_TEXT: Record<string, string> = { org_mailbox: "교회 직책 메일함 인계", personal: "새 담당자 개인 주소" };
+
+type BulkRowResult = { accountId: string; result: "changed" | "unchanged" | "error"; reason?: string; loginId?: string; handover?: string | null };
 
 interface Detail {
   account: AccountRow;
   holders: { round: number; holderName: string | null; approvedBy: { accountId: string; holderName: string | null } | null; method: string | null; activatedAt: number | null; endedAt: number | null }[];
-  emails: { emailId: string; email: string; status: string }[];
+  emails: { emailId: string; email: string; status: string; loginMail?: boolean }[];
   requests: { requestId: string; kind: string; source: string; status: string; createdAt: number | null; applicantName: string | null }[];
   redirectTargetOf: { code: string; name: string }[];
 }
@@ -38,7 +48,7 @@ type ResetResult =
   | { accountId: string; result: "blocked"; reason: string; openCount: number; openClaims: { claimId: string; claimNo: string; status: string }[] }
   | { accountId: string; result: "error"; reason: string };
 
-type Action = null | { kind: "reset" | "quarantine" | "suspend" | "removeEmail" | "resetLink" | "create" | "bulkReset"; emailId?: string };
+type Action = null | { kind: "reset" | "quarantine" | "suspend" | "removeEmail" | "resetLink" | "create" | "bulkReset" | "loginId" | "handover"; emailId?: string };
 
 function ReasonForm({ label, busy, danger, onSubmit, onCancel, children }: { label: string; busy: boolean; danger?: boolean; onSubmit: (reason: string) => void; onCancel: () => void; children?: ReactNode }) {
   const [reason, setReason] = useState("");
@@ -106,6 +116,8 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
   const [linkMethod, setLinkMethod] = useState("");
   const [linkEmail, setLinkEmail] = useState("");
   const [recovery, setRecovery] = useState("");
+  const [newLoginId, setNewLoginId] = useState("");
+  const [handoverKind, setHandoverKind] = useState<"org_mailbox" | "personal">("org_mailbox");
 
   const load = () =>
     call<Detail>("adminGetAccount", { accountId })
@@ -155,9 +167,24 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
           {a.resettingFor === "quarantine" && <span className="badge danger">격리됨</span>}
         </div>
         <dl className="kv" style={{ marginTop: "0.75rem" }}>
-          <dt>아이디</dt>
+          <dt>계정 코드</dt>
           <dd>
             <code>{a.accountId}</code>
+          </dd>
+          <dt>로그인 아이디</dt>
+          <dd>
+            <code>{a.loginId ?? "-"}</code> {a.loginIdTemporary && <span className="badge warn">임시</span>}
+            <div className="muted">아이디 버전 {a.loginIdVersion} · 등록 권한 번호 {a.registrationGrantNo}</div>
+          </dd>
+          <dt>메일함 인계</dt>
+          <dd>
+            {a.handover?.valid ? (
+              <>
+                <span className="badge ok">확인됨</span> {HANDOVER_KIND_TEXT[a.handover.kind]} ({a.handover.confirmedBy ?? "-"}, {fmtTime(a.handover.confirmedAt)})
+              </>
+            ) : (
+              <span className="warn">{a.handover ? "이전 확인은 무효 (아이디·회차·등록 권한이 바뀜)" : "확인 안 됨"}</span>
+            )}
           </dd>
           <dt>종류</dt>
           <dd>
@@ -221,6 +248,23 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
             </button>
           )}
           {a.status !== "closed" && a.status !== "resetting" && (
+            <button
+              className="btn"
+              disabled={busy}
+              onClick={() => {
+                setNewLoginId("");
+                setAction({ kind: "loginId" });
+              }}
+            >
+              로그인 아이디 변경
+            </button>
+          )}
+          {a.status !== "closed" && a.status !== "resetting" && !a.loginIdTemporary && (
+            <button className="btn" disabled={busy} onClick={() => setAction({ kind: "handover" })}>
+              메일함 인계 확인
+            </button>
+          )}
+          {a.status !== "closed" && a.status !== "resetting" && (
             <button className="btn danger" disabled={busy} onClick={() => setAction({ kind: "quarantine" })}>
               긴급 격리
             </button>
@@ -234,6 +278,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
         {d.emails.map((e) => (
           <div key={e.emailId} className="email-row">
             <span className="addr">{e.email}</span>
+            {e.loginMail && <span className="badge">로그인 메일</span>}
             <span className={`badge ${e.status === "verified" ? "ok" : "warn"}`}>{e.status === "verified" ? "확인됨" : "확인 전"}</span>
             <button className="btn ghost" disabled={busy} onClick={() => setAction({ kind: "removeEmail", emailId: e.emailId })}>
               삭제
@@ -283,9 +328,71 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
 
       {action?.kind === "reset" && (
         <Modal title="계정 리셋" onClose={() => setAction(null)}>
-          <ReasonForm label="리셋" danger busy={busy} onCancel={() => setAction(null)} onSubmit={(reason) => void act(() => call<ResetResult>("adminResetAccount", { accountId, reason }), (r) => (setResetResults([r]), r.result === "reset" ? "리셋했습니다. 새 담당자에게 아이디를 알려 주세요(처음 비밀번호 = 아이디, 14일)." : null))}>
+          <ReasonForm label="리셋" danger busy={busy} onCancel={() => setAction(null)} onSubmit={(reason) => void act(() => call<ResetResult>("adminResetAccount", { accountId, reason }), (r) => (setResetResults([r]), r.result === "reset" ? "리셋했습니다. 새 담당자에게 로그인 아이디를 알려 주세요(처음 비밀번호 = 계정 코드, 14일). 운영에서는 메일함 인계를 다시 확인해야 합니다." : null))}>
             <p>담당자가 바뀐 경우에 씁니다. 지금 로그인은 바로 끝나고, 알림 이메일이 모두 지워지며, 새 담당자가 등록할 수 있게 미등록으로 바뀝니다.</p>
           </ReasonForm>
+        </Modal>
+      )}
+      {action?.kind === "loginId" && (
+        <Modal title="로그인 아이디 변경" onClose={() => setAction(null)}>
+          <ReasonForm
+            label="변경"
+            busy={busy || !newLoginId.trim()}
+            onCancel={() => setAction(null)}
+            onSubmit={(reason) =>
+              void act(
+                () => call<{ result: string; cancelledRequest?: string | null }>("adminChangeLoginId", { accountId, newLoginId: newLoginId.trim(), reason }),
+                (r) =>
+                  r.result === "unchanged"
+                    ? "이미 그 로그인 아이디입니다."
+                    : `로그인 아이디를 바꿨습니다.${r.cancelledRequest ? " 진행 중이던 등록 신청이 취소되어 미등록으로 돌아갔습니다." : ""} 운영에서는 메일함 인계를 다시 확인해야 등록 코드가 나갑니다.`,
+              )
+            }
+          >
+            <p>
+              지금 로그인 아이디: <code>{a.loginId ?? "-"}</code>
+            </p>
+            <div className="field">
+              <label htmlFor="acct-new-login">새 로그인 아이디 (그 직책의 실제 메일 주소)</label>
+              <input id="acct-new-login" inputMode="email" autoCapitalize="none" value={newLoginId} onChange={(e) => setNewLoginId(e.target.value)} placeholder="예: newlife@kepc.org" />
+            </div>
+            <p className="muted">
+              계정 코드·비밀번호·로그인 상태는 그대로입니다. 이전 아이디로는 바로 로그인할 수 없습니다. 이전 로그인 메일의 알림 항목, 대기 메일, 재설정 링크, 확인 코드가 무효가 되고, 그 메일로 낸 등록 신청(승인 대기·링크 미사용)은 취소됩니다. 새 주소는 담당자가 다음 로그인 때 코드로 확인합니다.
+            </p>
+          </ReasonForm>
+        </Modal>
+      )}
+      {action?.kind === "handover" && (
+        <Modal title="메일함 인계 확인" onClose={() => setAction(null)}>
+          <p>
+            로그인 아이디 <code>{a.loginId}</code> (버전 {a.loginIdVersion}) · 담당 회차 {a.holderRound} · 등록 권한 번호 {a.registrationGrantNo}
+          </p>
+          <div className="field">
+            <label htmlFor="acct-handover-kind">확인한 내용</label>
+            <select id="acct-handover-kind" value={handoverKind} onChange={(e) => setHandoverKind(e.target.value as "org_mailbox" | "personal")}>
+              <option value="org_mailbox">교회 직책 메일함: 전임자의 접근·위임·자동 전달을 회수하고 새 담당자에게 넘겼습니다</option>
+              <option value="personal">개인 주소: 새 담당자의 주소로 로그인 아이디를 바꿨습니다</option>
+            </select>
+          </div>
+          <p className="muted">이 확인은 지금의 로그인 아이디·버전·담당 회차·등록 권한 번호에만 유효합니다. 아이디를 바꾸거나 리셋·등록 권한 재발급을 하면 다시 확인해야 합니다. 기록에 남습니다.</p>
+          <ErrorLine msg={err} />
+          <div className="row">
+            <button
+              className="btn primary"
+              disabled={busy || !a.loginId}
+              onClick={() =>
+                void act(
+                  () => call("adminConfirmMailboxHandover", { accountId, loginId: a.loginId, loginIdVersion: a.loginIdVersion, kind: handoverKind }),
+                  "메일함 인계를 확인했습니다.",
+                )
+              }
+            >
+              확인 기록
+            </button>
+            <button className="btn" onClick={() => setAction(null)}>
+              취소
+            </button>
+          </div>
         </Modal>
       )}
       {action?.kind === "quarantine" && (
@@ -419,6 +526,94 @@ function CreateAccountModal({ onClose, onCreated }: { onClose: () => void; onCre
   );
 }
 
+const BULK_RESULT_TEXT: Record<string, string> = { changed: "변경함", unchanged: "변경 없음", error: "실패" };
+
+function LoginIdResults({ results }: { results: BulkRowResult[] }) {
+  return (
+    <div className="card">
+      <h3 style={{ marginTop: 0 }}>로그인 아이디 일괄 변경 결과</h3>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>계정 코드</th>
+              <th>로그인 아이디</th>
+              <th>결과</th>
+              <th>인계 확인</th>
+            </tr>
+          </thead>
+          <tbody>
+            {results.map((r, i) => (
+              <tr key={`${r.accountId}-${i}`}>
+                <td>{r.accountId}</td>
+                <td>{r.loginId ?? "-"}</td>
+                <td>
+                  <span className={`badge ${r.result === "error" ? "danger" : r.result === "changed" ? "ok" : ""}`}>{BULK_RESULT_TEXT[r.result] ?? r.result}</span>
+                  {r.result === "error" && r.reason && <div className="muted">{errorText(r.reason)}</div>}
+                </td>
+                <td>{r.handover === "confirmed" ? "기록함" : r.handover === "already" ? "이미 확인됨" : "-"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function BulkLoginIdModal({ onClose, onDone }: { onClose: () => void; onDone: (r: BulkRowResult[]) => void }) {
+  const { run, dialog } = useReauth();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const parsed = parseLoginIdCsv(text);
+  return (
+    <Modal title="로그인 아이디 일괄 변경 (CSV)" onClose={onClose}>
+      {dialog}
+      <p className="muted">
+        한 줄에 <code>계정 코드,새 로그인 아이디[,인계]</code>. 인계 열에 <code>org_mailbox</code>(직책 메일함) 또는 <code>personal</code>(개인 주소)을 넣으면 바꾼 뒤의 아이디에 메일함 인계 확인을 함께 남깁니다. 줄마다 따로 처리하고 결과를 보여 줍니다. 두 계정의 아이디를 서로 맞바꾸는 줄은 거부되니 임시 아이디를 거쳐 두 번에 나눠 바꿔 주세요. 같은 파일을 다시 올리면 이미 바뀐 줄은 "변경 없음"입니다.
+      </p>
+      <div className="field">
+        <label htmlFor="bulk-login-csv">CSV</label>
+        <textarea id="bulk-login-csv" rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder={"new-life-evangelism,newlife@kepc.org,org_mailbox\nfinance,finance@kepc.org"} />
+        <input
+          type="file"
+          accept=".csv,text/csv"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void f.text().then(setText);
+          }}
+        />
+      </div>
+      {parsed.errors.length > 0 && (
+        <ul className="error">
+          {parsed.errors.map((x) => (
+            <li key={x}>{x}</li>
+          ))}
+        </ul>
+      )}
+      <ReasonForm
+        label={`${parsed.rows.length}줄 처리`}
+        busy={busy || parsed.rows.length === 0 || parsed.errors.length > 0}
+        onCancel={onClose}
+        onSubmit={async (reason) => {
+          setBusy(true);
+          setErr(null);
+          try {
+            const r = await run(() => call<{ results: BulkRowResult[] }>("adminBulkChangeLoginIds", { rows: parsed.rows, reason }));
+            onDone(r.results);
+          } catch (e) {
+            if (!isCancelled(e)) setErr(messageOf(e));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+      <ErrorLine msg={err} />
+    </Modal>
+  );
+}
+
 export function AdminAccountsPage() {
   const { run, dialog } = useReauth();
   const [rows, setRows] = useState<AccountRow[] | null>(null);
@@ -431,7 +626,8 @@ export function AdminAccountsPage() {
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [bulkResults, setBulkResults] = useState<ResetResult[] | null>(null);
-  const [modal, setModal] = useState<null | "create" | "bulkReset">(null);
+  const [modal, setModal] = useState<null | "create" | "bulkReset" | "bulkLoginId">(null);
+  const [loginIdResults, setLoginIdResults] = useState<BulkRowResult[] | null>(null);
 
   const load = () =>
     call<{ accounts: AccountRow[] }>("adminListAccounts")
@@ -447,7 +643,7 @@ export function AdminAccountsPage() {
         (r) =>
           (!type || r.accountType === type) &&
           (!status || r.status === status) &&
-          (!q || `${r.accountId} ${r.label} ${r.holderName ?? ""} ${r.scopeCode ?? ""}`.toLowerCase().includes(q.toLowerCase())),
+          (!q || `${r.accountId} ${r.loginId ?? ""} ${r.label} ${r.holderName ?? ""} ${r.scopeCode ?? ""}`.toLowerCase().includes(q.toLowerCase())),
       ),
     [rows, q, type, status],
   );
@@ -475,10 +671,15 @@ export function AdminAccountsPage() {
           <span className="spacer" />
           <button className="btn" disabled={busy} onClick={() => void bulkCreate()}>계정 일괄 생성</button>
           <button className="btn" onClick={() => setModal("create")}>재정부·관리자 계정 추가</button>
+          <button className="btn" onClick={() => setModal("bulkLoginId")}>로그인 아이디 일괄 변경</button>
         </div>
+        {rows && rows.some((r) => r.loginIdTemporary && r.status !== "closed") && (
+          <p className="warn">임시 로그인 아이디(tech-planning+…)가 남은 계정이 {rows.filter((r) => r.loginIdTemporary && r.status !== "closed").length}개 있습니다. 운영에서 등록을 받기 전에 실제 주소로 바꿔 주세요.</p>
+        )}
         {msg && <p className="ok">{msg}</p>}
         <ErrorLine msg={err} />
         {bulkResults && <BlockedList results={bulkResults} />}
+        {loginIdResults && <LoginIdResults results={loginIdResults} />}
         <div className="split" style={{ marginTop: "1rem" }}>
           <div className={selected ? "hide-phone" : ""}>
             <div className="card stack">
@@ -530,7 +731,8 @@ export function AdminAccountsPage() {
                     <span className={`badge ${STATUS_BADGE[r.status] ?? ""}`}>{STATUS_TEXT[r.status] ?? r.status}</span>
                   </div>
                   <div className="muted">
-                    {r.accountId} · {r.holderName ?? "담당자 없음"} · 알림 이메일 {r.verifiedEmails ?? 0}개{r.openAssignments ? ` · 처리할 청구 ${r.openAssignments}건` : ""}
+                    {r.loginId ?? r.accountId}
+                    {r.loginIdTemporary ? " (임시)" : ""} · {r.holderName ?? "담당자 없음"} · 알림 이메일 {r.verifiedEmails ?? 0}개{r.openAssignments ? ` · 처리할 청구 ${r.openAssignments}건` : ""}
                   </div>
                 </div>
               ))}
@@ -546,6 +748,16 @@ export function AdminAccountsPage() {
         </div>
       </main>
       {modal === "create" && <CreateAccountModal onClose={() => setModal(null)} onCreated={() => void load()} />}
+      {modal === "bulkLoginId" && (
+        <BulkLoginIdModal
+          onClose={() => setModal(null)}
+          onDone={(r) => {
+            setLoginIdResults(r);
+            setModal(null);
+            void load();
+          }}
+        />
+      )}
       {modal === "bulkReset" && (
         <Modal title={`계정 ${checked.size}개 일괄 리셋`} onClose={() => setModal(null)}>
           <ReasonForm

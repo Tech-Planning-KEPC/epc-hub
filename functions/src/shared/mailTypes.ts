@@ -57,6 +57,12 @@ export const MAIL_TYPES = {
     "to: committee chair account (fallback admins). data: { accountId, label, departmentCode }. 9.4 step 3: the dept leader account was reset and is unregistered.",
   notify_email_removed: "to: address. data: { accountId, by: 'self'|'admin', cause?: 'reset' } (reset: '알림 수신이 종료되었습니다').",
   notify_test: "to: account. data: { accountId }.",
+  initial_login_code:
+    "SECURITY (7.1): to: address = the login id recorded in initialLoginChallenges (fixed, no fallback). data: { code, minutes, challengeId, accountId, label }. Rechecked before send (current/pending/unexpired, login id version, holder round, registration policy); data.code is scrubbed when done.",
+  login_email_recheck_code:
+    "SECURITY (7.1): to: address = the current login id recorded in loginEmailChecks. data: { code, minutes, checkId, accountId }. Rechecked before send; data.code is scrubbed when done.",
+  registration_cancelled:
+    "to: applicant's verified personal address(es) and/or approver. data: { accountId, label, cause: 'login_id_changed', audience: 'applicant'|'approver' } (9.13).",
   initial_login_expired: "to: admins. data: { accountIds[] }.",
   credential_op_stuck: "to: admins (fallback ops). data: { count }.",
   last_finance_quarantined: "to: admins + ops. data: { openWork }.",
