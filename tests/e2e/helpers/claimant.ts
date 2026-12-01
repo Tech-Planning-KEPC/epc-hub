@@ -44,8 +44,23 @@ export async function verifyEmail(page: Page, email: string, opts: { fixed?: boo
 
 export const receiptCard = (page: Page, n: number) => page.locator(`section.receipt-card[aria-label="영수증 ${n}"]`);
 
+/** The in-page crop editor (8.1 영수증 스캔), opened for every picked photo. */
+export const scannerDialog = (page: Page) => page.getByRole("dialog", { name: "영수증 스캔" });
+
+/** Accept the crop editor's result for the photo it shows ([완료]). */
+export async function finishScan(page: Page) {
+  const dlg = scannerDialog(page);
+  await expect(dlg.getByRole("button", { name: "모서리 조정" })).toBeVisible({ timeout: 30_000 });
+  await dlg.getByRole("button", { name: "완료" }).click();
+}
+
+/** [사진첩/파일에서 고르기]: photos go through the crop editor one by one; PDFs are uploaded as they are. */
 export async function attachFile(card: Locator, file: Fixture, expectedCount = 1) {
   await card.locator('input[type="file"][multiple]').setInputFiles(file);
+  if (file.mimeType.startsWith("image/")) {
+    await finishScan(card.page());
+    await expect(scannerDialog(card.page())).toHaveCount(0);
+  }
   await expect(card.locator(".file-thumb")).toHaveCount(expectedCount);
   await expect(card.getByText("올리는 중…")).toHaveCount(0, { timeout: 30_000 });
   await expect(card.locator(".file-thumb .error")).toHaveCount(0);

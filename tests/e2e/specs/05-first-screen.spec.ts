@@ -12,7 +12,7 @@ test.beforeEach(async () => clearRateLimits());
 const CREATE_DRAFT = "**/createDraft";
 const emailBox = (page: Page) => page.locator(".card", { has: page.getByRole("heading", { name: "이메일 확인" }) });
 const sendButton = (page: Page) => emailBox(page).getByRole("button", { name: /준비 중…|확인 코드 받기|코드 다시 받기/ });
-const publicSwitch = (page: Page) => page.getByRole("checkbox", { name: "공용 기기에서 작성 중" });
+const publicSwitch = (page: Page) => page.getByRole("checkbox", { name: /공용 기기/ });
 
 /** Finish the email step WITHOUT touching the public-device switch, and land on the form. */
 async function verifyAndReachForm(page: Page, email: string) {

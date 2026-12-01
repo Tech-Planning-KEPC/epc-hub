@@ -10,7 +10,6 @@ import { createDraftPreparer, ensureAnonymous, newPrepareRequestId, type DraftPr
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
 import { emptyForm, textOnly, toServerForm, type OwnCheckResult, type UiFile, type UiForm } from "./lib/formModel";
 import { clearClaimantInfo, clearFormText, loadClaimantInfo, loadFormText, saveClaimantInfo, saveFormText, wipeAll } from "./lib/local";
-import { latestConsentGen } from "./lib/ocrState";
 import { EmailVerify } from "./components/EmailVerify";
 import { ClaimForm } from "./components/ClaimForm";
 import { ReviewPanel } from "./components/ReviewPanel";
@@ -40,11 +39,8 @@ export default function ClaimNewPage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [done, setDone] = useState<{ claimNo: string } | null>(null);
-  // 6.9.1 기능 표시: createDraft's ocrAvailable (missing = false: the auto-read switch is hidden).
+  // 6.9.1 기능 표시: createDraft's ocrAvailable (missing = false: photos are not read).
   const [ocrAvailable, setOcrAvailable] = useState(false);
-  // 6.9.1 동의 세대 of the draft (a reused draft keeps its gen; the screen still opens off).
-  const [ocrConsentGen, setOcrConsentGen] = useState(0);
-  const keepGen = (g: number | undefined) => setOcrConsentGen((h) => latestConsentGen(h, g));
   const [ownDup, setOwnDup] = useState<Record<string, OwnCheckResult | null>>({});
 
   // Anonymous session + draft. The same prepare-request id is reused for every attempt (one draft per screen).
@@ -53,9 +49,8 @@ export default function ClaimNewPage() {
       requestId: requestId.current,
       prepare: async (prepareRequestId) => {
         await ensureAnonymous();
-        const d = await call<{ draftId: string; ocrAvailable?: boolean; ocrConsentGen?: number }>("createDraft", { prepareRequestId });
+        const d = await call<{ draftId: string; ocrAvailable?: boolean }>("createDraft", { prepareRequestId });
         setOcrAvailable(d.ocrAvailable === true);
-        keepGen(d.ocrConsentGen);
         return d.draftId;
       },
       onState: (st) => {
@@ -130,7 +125,7 @@ export default function ClaimNewPage() {
         const m: Record<string, ConflictKind[]> = {};
         r.conflicts.forEach((c) => (m[c.receiptId] = [...(m[c.receiptId] ?? []), c.kind as ConflictKind]));
         setConflicts(m);
-        setNotice("이미 청구된 영수증과 겹치는 카드가 있습니다. 표시된 카드를 확인하고 다시 제출해 주세요. 작성한 내용은 그대로 있습니다.");
+        setNotice("이미 청구된 영수증과 겹치는 카드가 있습니다. 표시된 카드를 확인해 주세요.");
         setStep("form");
       } else {
         setSubmitError("제출이 여러 번 거부되어 더 진행할 수 없습니다. 재정부에 문의해 주세요.");
@@ -150,16 +145,12 @@ export default function ClaimNewPage() {
 
   const openFile = (f: UiFile) => f.previewUrl && window.open(f.previewUrl, "_blank", "noopener");
 
-  // 이 기기 설정 (optional): switching it never changes the step.
+  // Public-device option (optional, one small line): switching it never changes the step.
   const deviceSettings = (
-    <div className="public-toggle">
-      <div className="muted">이 기기 설정 (선택)</div>
-      <label className="row">
-        <input type="checkbox" checked={publicDevice} onChange={(e) => togglePublic(e.target.checked)} />
-        공용 기기에서 작성 중
-      </label>
-      <div className="muted">켜면 이 기기에 작성 내용을 남기지 않습니다. 켜지 않아도 작성할 수 있습니다.</div>
-    </div>
+    <label className="row public-toggle muted">
+      <input type="checkbox" checked={publicDevice} onChange={(e) => togglePublic(e.target.checked)} />
+      공용 기기 (이 기기에 저장 안 함)
+    </label>
   );
 
   return (
@@ -212,8 +203,6 @@ export default function ClaimNewPage() {
           }}
           nextLabel="확인 화면으로"
           ocrAvailable={ocrAvailable}
-          ocrConsentGen={ocrConsentGen}
-          onOcrConsentGen={keepGen}
           onOwnDupChange={setOwnDup}
         />
         </div>
@@ -228,8 +217,7 @@ export default function ClaimNewPage() {
           <p style={{ margin: 0 }}>
             청구 번호 <strong className="total-big">{done.claimNo}</strong>
           </p>
-          <p style={{ margin: 0 }}>확인된 이메일로 조회 링크 발송을 요청했습니다. 몇 분 안에 도착합니다.</p>
-          <p className="muted" style={{ margin: 0 }}>진행 상황은 이메일의 링크에서 볼 수 있습니다.</p>
+          <p style={{ margin: 0 }}>조회 링크를 이메일로 보냅니다.</p>
           <Link className="btn" to="/">처음으로</Link>
         </div>
       )}
@@ -247,7 +235,7 @@ function PrepStatus({ phase, onRetry }: { phase: PrepPhase; onRetry: () => void 
         : phase === "stalled"
           ? "준비가 아직 끝나지 않았습니다. [다시 시도]를 눌러 주세요."
           : phase === "error"
-            ? "준비하지 못했습니다. [다시 시도]를 눌러 주세요. (교회 와이파이에서 여러 명이 동시에 열면 잠깐 막힐 수 있습니다.)"
+            ? "준비하지 못했습니다. [다시 시도]를 눌러 주세요."
             : "";
   return (
     <div role="status" aria-live="polite" className="muted">

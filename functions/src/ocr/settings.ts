@@ -10,19 +10,31 @@ import {
   type OcrModelId,
 } from "./constants";
 
+/**
+ * How the auto-read is consented to (6.9.1 사진 전송 안내와 동의, 1.14):
+ *   implicit (default, also when missing): no per-draft switch; the one-line notice under the photo buttons is the
+ *            notice. The common check skips the consent record and runs carry consentGen 0.
+ *   explicit : the 1.13 flow (setOcrConsent, _consent doc, consent generations) exactly as before.
+ * Operator-only (scripts/seed-settings.ts --ocr-consent-mode); the admin function refuses it.
+ */
+export type OcrConsentMode = "implicit" | "explicit";
+export const OCR_CONSENT_MODES: readonly OcrConsentMode[] = ["implicit", "explicit"];
+
 export interface OcrSettings {
   enabled: boolean;
+  consentMode: OcrConsentMode;
   dailyLimit: number;
   monthlyLimit: number;
   model: OcrModelId | string;
   promptVersion: string;
-  /** Settings generation: +1 whenever enabled/model/promptVersion really change (same transaction). */
+  /** Settings generation: +1 whenever enabled/model/promptVersion/consentMode really change (same transaction). */
   generation: number;
 }
 
 /** Same values as scripts/seed-settings.ts OCR_SETTINGS_DEFAULTS (a test compares them). */
 export const OCR_SETTINGS_DEFAULTS: OcrSettings = {
   enabled: false,
+  consentMode: "implicit",
   dailyLimit: OCR_DEFAULT_DAILY_LIMIT,
   monthlyLimit: OCR_DEFAULT_MONTHLY_LIMIT,
   model: OCR_DEFAULT_MODEL,
@@ -37,6 +49,7 @@ export function parseOcrSettings(d: Record<string, unknown> | undefined): OcrSet
   if (!d) return { ...OCR_SETTINGS_DEFAULTS, exists: false };
   return {
     enabled: d.enabled === true,
+    consentMode: d.consentMode === "explicit" ? "explicit" : "implicit",
     dailyLimit: typeof d.dailyLimit === "number" ? d.dailyLimit : OCR_DEFAULT_DAILY_LIMIT,
     monthlyLimit: typeof d.monthlyLimit === "number" ? d.monthlyLimit : OCR_DEFAULT_MONTHLY_LIMIT,
     model: typeof d.model === "string" ? d.model : OCR_DEFAULT_MODEL,
@@ -49,6 +62,9 @@ export function parseOcrSettings(d: Record<string, unknown> | undefined): OcrSet
 export async function getOcrSettings() {
   return parseOcrSettings((await ocrSettingsRef().get()).data());
 }
+
+/** True unless the settings ask for the explicit consent flow (missing/unknown = implicit; 6.9.1, 1.14). */
+export const implicitConsent = (s: Pick<OcrSettings, "consentMode">) => s.consentMode !== "explicit";
 
 export async function getOcrSettingsInTx(tx: Transaction) {
   return parseOcrSettings((await tx.get(ocrSettingsRef())).data());
@@ -65,11 +81,12 @@ export async function ocrAvailable(): Promise<boolean> {
 
 /**
  * The settings generation rule (6.9.9), shared by the admin function and the seed script: the generation goes up by
- * one only when enabled, model or promptVersion really change; limits alone never bump it. Never goes down.
+ * one only when enabled, model, promptVersion or consentMode really change; limits alone never bump it. Never goes
+ * down.
  */
 export function applyOcrSettingsChange(cur: OcrSettings, patch: Partial<Omit<OcrSettings, "generation">>): { next: OcrSettings; changed: string[] } {
   const next: OcrSettings = { ...cur, ...patch, generation: cur.generation };
-  const changed = (["enabled", "dailyLimit", "monthlyLimit", "model", "promptVersion"] as const).filter((k) => next[k] !== cur[k]);
-  if (changed.some((k) => k === "enabled" || k === "model" || k === "promptVersion")) next.generation = cur.generation + 1;
+  const changed = (["enabled", "consentMode", "dailyLimit", "monthlyLimit", "model", "promptVersion"] as const).filter((k) => next[k] !== cur[k]);
+  if (changed.some((k) => k !== "dailyLimit" && k !== "monthlyLimit")) next.generation = cur.generation + 1;
   return { next, changed };
 }

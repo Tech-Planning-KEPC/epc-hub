@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Timestamp } from "../../src/lib/firebase";
 import { runKeyOf, runState, slotSetKeyOf, specHashOf, type OcrRunDoc } from "../../src/ocr/model";
 import { pickFields, validateResult, validDate, validMerchant, validTotal } from "../../src/ocr/validate";
-import { applyOcrSettingsChange, OCR_SETTINGS_DEFAULTS } from "../../src/ocr/settings";
+import { applyOcrSettingsChange, OCR_SETTINGS_DEFAULTS, parseOcrSettings } from "../../src/ocr/settings";
 import {
   OCR_INFER_OPTIONS,
   OCR_PROMPT,
@@ -143,6 +143,15 @@ describe("settings generation rule (6.9.9)", () => {
     expect(applyOcrSettingsChange(base, { enabled: true, model: "m2", promptVersion: "p2" }).next.generation).toBe(6);
     expect(applyOcrSettingsChange(base, { enabled: false }).next.generation).toBe(5);
     expect(applyOcrSettingsChange(base, { dailyLimit: 10, monthlyLimit: 20 })).toMatchObject({ next: { generation: 5 }, changed: ["dailyLimit", "monthlyLimit"] });
+  });
+  it("consentMode (1.14): a real change bumps once; default and missing/unknown values are implicit", () => {
+    expect(OCR_SETTINGS_DEFAULTS.consentMode).toBe("implicit");
+    expect(applyOcrSettingsChange(base, { consentMode: "explicit" })).toMatchObject({ next: { generation: 6, consentMode: "explicit" }, changed: ["consentMode"] });
+    expect(applyOcrSettingsChange(base, { consentMode: "implicit" })).toMatchObject({ next: { generation: 5 }, changed: [] });
+    expect(parseOcrSettings({ enabled: true }).consentMode).toBe("implicit");
+    expect(parseOcrSettings({ enabled: true, consentMode: "bogus" }).consentMode).toBe("implicit");
+    expect(parseOcrSettings({ enabled: true, consentMode: "explicit" }).consentMode).toBe("explicit");
+    expect(parseOcrSettings(undefined).consentMode).toBe("implicit");
   });
   it("seed script defaults equal the function defaults", () => {
     expect(SEED_DEFAULTS).toEqual(OCR_SETTINGS_DEFAULTS);

@@ -7,9 +7,9 @@ export function BlockedNotice({ draftId }: { draftId: string }) {
   return (
     <div className="card stack claimant-notice">
       <strong>아직 디파짓되지 않은 수표가 있습니다.</strong>
-      <p style={{ margin: 0 }}>기존 수표를 디파짓한 뒤 [디파짓 완료]를 누르고 다시 청구해 주세요.</p>
+      <p style={{ margin: 0 }}>디파짓 후 [디파짓 완료]를 누르면 새 청구를 할 수 있습니다.</p>
       {state === "sent" ? (
-        <p className="ok" style={{ margin: 0 }}>확인된 이메일로 링크 발송을 요청했습니다. 몇 분 안에 도착합니다.</p>
+        <p className="ok" style={{ margin: 0 }}>링크를 이메일로 보냈습니다.</p>
       ) : (
         <button
           className="btn primary"

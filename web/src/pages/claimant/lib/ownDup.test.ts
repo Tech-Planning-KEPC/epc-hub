@@ -21,7 +21,7 @@ const m = (over: Partial<OwnCheckResult["matches"][number]> = {}) => ({ strength
 describe("own-claim notice text (6.10 처리 흐름 4-5)", () => {
   it("one strong match: the design sentence with number, Pacific date and progress", () => {
     expect(ownDupNotice(res({ matches: [m()] }))).toEqual({
-      lines: ["이전에 청구한 2026-0012(2026년 10월 5일 제출, 지급 완료)의 영수증과 날짜·상호·금액이 같습니다.", "같은 영수증이면 빼 주세요."],
+      lines: ["이전에 청구한 2026-0012(2026년 10월 5일 제출, 지급 완료)의 영수증과 날짜·상호·금액이 같습니다."],
       ask: true,
     });
   });
@@ -29,9 +29,11 @@ describe("own-claim notice text (6.10 처리 흐름 4-5)", () => {
   it("weak only: no merchant wording; '외 N건' only when complete; partial says so without a count", () => {
     const weak = ownDupNotice(res({ matches: [m({ strength: "weak", progress: "in_progress" })], more: 3 }))!;
     expect(weak.lines[0]).toContain("날짜·금액이 같습니다(한쪽이 상호 없음)");
-    expect(weak.lines).toContain("외 3건이 더 있습니다.");
+    expect(weak.lines).toHaveLength(1);
+    expect(weak.lines[0]).toMatch(/\(외 3건\)$/);
     const partial = ownDupNotice(res({ matches: [m()], more: null, partial: true }))!;
-    expect(partial.lines[0]).toBe("확인한 범위에서 찾은 일치입니다. 일부만 확인했습니다.");
+    expect(partial.lines).toHaveLength(1);
+    expect(partial.lines[0]).toMatch(/\(일부만 확인\)$/);
     expect(partial.lines.join(" ")).not.toMatch(/외 \d+건/);
   });
 

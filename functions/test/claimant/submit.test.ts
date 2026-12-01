@@ -239,6 +239,19 @@ describe("submitClaim", () => {
   });
 });
 
+describe("colorKeep from an older screen (6.11, 1.14 Q46)", () => {
+  it("is still accepted but ignored: the archive copy is greyscale and the flag is not kept", async () => {
+    const { draftId } = await verifiedDraft("anon-1", "color@example.com");
+    const s1 = await upload("anon-1", draftId, await jpeg(70, 300, 200));
+    const res: any = await H.submitClaim(req({ draftId, form: form([receipt("r1", [{ slotId: s1, colorKeep: true } as any])]) }));
+    expect(res.ok).toBe(true);
+    const files = await db.collection(`claims/${res.claimId}/files`).get();
+    expect(files.size).toBe(1);
+    expect(files.docs[0].get("imgprocMode")).toBe("gray");
+    expect(JSON.stringify((await db.doc(`claims/${res.claimId}`).get()).data())).not.toContain("colorKeep");
+  });
+});
+
 describe("checkDraftDuplicates", () => {
   it("compares only cards of the same draft (file hash, date+amount+merchant incl. [상호 없음])", async () => {
     await submitSimple("anon-0", "other@example.com", 20); // another claim with Costco 2026-11-15 $120 — must not show up

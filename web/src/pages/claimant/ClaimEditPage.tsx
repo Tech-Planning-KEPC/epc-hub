@@ -9,7 +9,6 @@ import { ensureAnonymous, StaffSessionError } from "./lib/anon";
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
 import { centsToInput, emptyAddress, newKey, toServerForm, type OwnCheckResult, type UiAddress, type UiFile, type UiForm } from "./lib/formModel";
 import { STAGE_TEXT } from "./lib/labels";
-import { latestConsentGen } from "./lib/ocrState";
 import { EmailVerify } from "./components/EmailVerify";
 import { ClaimForm } from "./components/ClaimForm";
 import { ReviewPanel } from "./components/ReviewPanel";
@@ -27,13 +26,10 @@ interface Start {
   lastChance: boolean;
   /** 6.9.1 기능 표시 (missing = false). */
   ocrAvailable?: boolean;
-  /** 6.9.1 동의 세대 of the revision draft (missing = 0). */
-  ocrConsentGen?: number;
 }
 
 interface ForEdit {
   ocrAvailable?: boolean;
-  ocrConsentGen?: number;
   claimNo: string;
   round: number;
   lastChance: boolean;
@@ -102,9 +98,6 @@ export default function ClaimEditPage() {
   const [ownDup, setOwnDup] = useState<Record<string, OwnCheckResult | null>>({});
   // The latest answer wins: getClaimForEdit after startClaimRevision (both carry the same ocrAvailable meaning).
   const ocrAvailable = (info ? info.ocrAvailable : start?.ocrAvailable) === true;
-  // 6.9.1 동의 세대: kept here so a ClaimForm remount (e.g. after the reverify step) starts from the latest gen.
-  const [ocrConsentGen, setOcrConsentGen] = useState(0);
-  const keepGen = (g: number | undefined) => setOcrConsentGen((h) => latestConsentGen(h, g));
 
   useEffect(() => {
     if (!token) return setStartErr("수정 링크가 없습니다. 반려 메일의 [수정해서 다시 제출] 링크로 들어와 주세요.");
@@ -113,7 +106,6 @@ export default function ClaimEditPage() {
         await ensureAnonymous();
         const [s, c] = await Promise.all([call<Start>("startClaimRevision", { token }), loadPublicCodes()]);
         setStart(s);
-        keepGen(s.ocrConsentGen);
         setCodes(c);
       } catch (e) {
         setStartErr(e instanceof StaffSessionError ? "staff" : e instanceof ApiError ? e.message : "지금은 열 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
@@ -127,7 +119,6 @@ export default function ClaimEditPage() {
     try {
       const d = await call<ForEdit>("getClaimForEdit", { draftId: start!.draftId });
       setInfo(d);
-      keepGen(d.ocrConsentGen);
       setForm(toUiForm(d));
       setBadItems(new Set(d.unavailableItemCodes));
       setStep("form");
@@ -150,7 +141,7 @@ export default function ClaimEditPage() {
         const m: Record<string, ConflictKind[]> = {};
         r.conflicts.forEach((c) => (m[c.receiptId] = [...(m[c.receiptId] ?? []), c.kind as ConflictKind]));
         setConflicts(m);
-        setNotice("이미 청구된 영수증과 겹치는 카드가 있습니다. 표시된 카드를 확인하고 다시 제출해 주세요.");
+        setNotice("이미 청구된 영수증과 겹치는 카드가 있습니다. 표시된 카드를 확인해 주세요.");
         return setStep("form");
       }
       setSubmitError("제출이 여러 번 거부되어 더 진행할 수 없습니다. 재정부에 문의해 주세요.");
@@ -201,13 +192,12 @@ export default function ClaimEditPage() {
               <p style={{ margin: 0, whiteSpace: "pre-wrap" }}>{info.rejection.reason}</p>
             </div>
           )}
-          {start.lastChance && <p className="warn" style={{ margin: 0 }}><strong>다음 제출이 마지막 기회입니다.</strong> 이번에도 반려되면 더 수정할 수 없고 취소만 할 수 있습니다.</p>}
-          <p className="muted" style={{ margin: 0 }}>다시 제출하면 부장부터 다시 결재합니다. 이미 올린 영수증 사진은 그대로 남아 있으니 다시 찍지 않아도 됩니다.</p>
+          {start.lastChance && <p className="warn" style={{ margin: 0 }}><strong>다음 제출이 마지막 기회입니다.</strong></p>}
         </div>
       )}
       {start && (step === "email" || step === "reverify") && (
         <>
-          {step === "reverify" && <div className="card warn">수표 수취인이나 주소를 바꾸셨습니다. 이메일 확인 코드로 한 번 더 확인해 주세요.</div>}
+          {step === "reverify" && <div className="card warn">수취인·주소가 바뀌어 이메일을 한 번 더 확인합니다.</div>}
           <EmailVerify key={step} draftId={start.draftId} maskedEmail={start.maskedEmail} publicDevice={false} forceCode={step === "reverify"} onVerified={onVerified} />
         </>
       )}
@@ -234,8 +224,6 @@ export default function ClaimEditPage() {
           }}
           nextLabel="확인 화면으로"
           ocrAvailable={ocrAvailable}
-          ocrConsentGen={ocrConsentGen}
-          onOcrConsentGen={keepGen}
           onOwnDupChange={setOwnDup}
         />
         </div>
@@ -246,7 +234,7 @@ export default function ClaimEditPage() {
       {step === "done" && (
         <div className="card stack done-card">
           <h2 style={{ margin: 0 }}>다시 제출했습니다 ({doneRound}회차)</h2>
-          <p style={{ margin: 0 }}>부장부터 다시 결재합니다. 진행 상황은 이메일의 조회 링크에서 볼 수 있습니다.</p>
+          <p style={{ margin: 0 }}>부장부터 다시 결재합니다.</p>
           <Link className="btn" to={PATHS.home}>처음으로</Link>
         </div>
       )}

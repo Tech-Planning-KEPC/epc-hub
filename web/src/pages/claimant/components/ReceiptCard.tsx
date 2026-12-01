@@ -1,7 +1,8 @@
-// One receipt card (design.md 8.1 step 3): files ([영수증 스캔] / camera / album / picker / drag & drop), date,
+// One receipt card (design.md 8.1 step 3): photos ([영수증 스캔] / [사진첩/파일에서 고르기] / drag & drop), date,
 // merchant or [상호 없음], receipt amount, item allocations, [항목 나누기], [일부만 청구], and duplicate notices
 // (including the 6.10 own-claim notice with [이 영수증 빼기] / [계속 청구]).
-// Photos show a greyscale-processing preview (display only, 6.11) with a per-photo [컬러로 보관] toggle.
+// Every picked or scanned photo goes through the scanner (crop to the receipt) one by one; PDFs are uploaded as is.
+// Photo thumbnails show the greyscale-processing preview (display only, 6.11).
 // Cards are reordered by dragging the header handle (desktop) or with the ▲/▼ buttons (phones, keyboard, screen readers).
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type CSSProperties, type DragEvent } from "react";
 import { LIMITS } from "@shared/constants";
@@ -21,21 +22,7 @@ import {
   type UiReceipt,
 } from "../lib/formModel";
 import { grayPreviewPixels, releaseCanvas } from "../lib/images";
-import {
-  PROV_TEXT,
-  isMixedCard,
-  koreanDateText,
-  markManual,
-  needsConfirm,
-  phaseText,
-  provOf,
-  readValueText,
-  readablePhotos,
-  renewVisible,
-  retryVisible,
-  suggestionFor,
-  type OcrField,
-} from "../lib/ocrState";
+import { markManual } from "../lib/ocrState";
 import type { ScannerProps } from "./Scanner";
 
 /**
@@ -56,9 +43,8 @@ export type ConflictKind = "same_file" | "same_file_in_claim" | "same_info" | "s
 const CONFLICT_TEXT: Record<ConflictKind, string> = {
   same_file: "이미 청구된 영수증 파일입니다. 이 파일을 빼야 제출할 수 있습니다.",
   same_file_in_claim: "이 청구서의 다른 영수증 카드와 같은 파일입니다. 한 카드에서 빼 주세요.",
-  same_info: "이미 청구된 영수증과 날짜·금액·상호가 같습니다. 실제로 다른 거래라면 [다른 영수증입니다]를 눌러 이유를 적어 주세요.",
-  same_info_in_claim:
-    "이 청구서의 다른 카드와 날짜·금액·상호가 같습니다. 서로 다른 거래라면 같은 정보의 카드마다 [다른 영수증입니다]에 이유를 적어 주세요.",
+  same_info: "이미 청구된 영수증과 날짜·금액·상호가 같습니다. 다른 거래라면 [다른 영수증입니다]를 눌러 주세요.",
+  same_info_in_claim: "이 청구서의 다른 카드와 날짜·금액·상호가 같습니다. 다른 거래라면 [다른 영수증입니다]를 눌러 주세요.",
 };
 
 interface Props {
@@ -87,20 +73,16 @@ interface Props {
   ownDup?: OwnCheckResult | null;
   /** [이 영수증 빼기]: drop this card (the only card is replaced by an empty one). */
   onDropReceipt?: () => void;
-  /** 6.9 auto-read actions for this card (absent when the feature is not offered). */
-  ocr?: OcrCardUi | null;
+  /** 6.9.1: show the one-line auto-read notice under the photo buttons (ocrAvailable). */
+  ocrHint?: boolean;
 }
 
-export interface OcrCardUi {
-  /** Clock for the [다시 읽기] visibility (retryAfter). */
-  now: number;
-  /** The switch is on (status lines and read buttons are shown only then). */
-  on: boolean;
-  onConfirm: () => void;
-  onApply: (f: OcrField) => void;
-  onRetry: () => void;
-  onRenew: () => void;
+interface ScanJob {
+  id: number;
+  file: File;
+  source: "camera" | "file";
 }
+let scanSeq = 0;
 
 export const receiptCardDomId = (receiptId: string) => `receipt-card-${receiptId}`;
 
@@ -115,14 +97,14 @@ const isAfter = (e: DragEvent<HTMLElement>) => {
 export function ReceiptCard(p: Props) {
   const r = p.receipt;
   // Changing date, amount or merchant clears [계속 청구] (6.10 처리 흐름 6); the old check result goes stale too.
-  // Fields the user changes become 직접 입력 (6.9.1 입력칸의 출처).
+  // Fields the user changes are never overwritten by auto-read again (6.9.1).
   const set = (patch: Partial<UiReceipt>) => p.onChange(markManual(r, withOwnDupReset(r, patch)));
   const own = p.ownDup ? ownDupNotice(p.ownDup) : null;
   const ownKind = p.ownDup?.matches.some((m) => m.strength === "strong") ? "own_strong" : "own_weak";
-  const camRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
   const scanRef = useRef<HTMLInputElement>(null);
-  const [scanFile, setScanFile] = useState<File | null>(null);
+  // Photos waiting for the scanner, one at a time ("camera": [영수증 스캔], "file": picked or dropped).
+  const [queue, setQueue] = useState<ScanJob[]>([]);
   const cardRef = useRef<HTMLElement>(null);
   const [over, setOver] = useState(false);
   const today = pacificDate(new Date());
@@ -132,15 +114,18 @@ export function ReceiptCard(p: Props) {
   const claimed = claimedCents(r);
   const isPartial = receiptCents !== null && claimed > 0 && claimed < receiptCents;
   const old = r.receiptDate && r.receiptDate < addDays(today, -365);
-  const canAddFile = r.files.length < LIMITS.filesPerReceipt;
+  const room = LIMITS.filesPerReceipt - r.files.length;
+  const canAddFile = room > 0 && queue.length === 0;
   const infoConflict = p.conflicts.includes("same_info") || p.conflicts.includes("same_info_in_claim");
 
-  const setFile = (key: string, patch: Partial<UiFile>) => set({ files: r.files.map((f) => (f.key === key ? { ...f, ...patch } : f)) });
-  const photos = r.files.filter((f) => f.kind === "new" && f.contentType.startsWith("image/") && f.previewUrl);
-
+  /** Picked or dropped files: PDFs (and other non-images) upload as they are; photos go to the scanner one by one. */
   const pick = (list: FileList | null) => {
     if (!list?.length) return;
-    p.onAddFiles([...list].slice(0, LIMITS.filesPerReceipt - r.files.length));
+    const files = [...list].slice(0, Math.max(0, room - queue.length));
+    const direct = files.filter((f) => !f.type.startsWith("image/"));
+    const photos = files.filter((f) => f.type.startsWith("image/"));
+    if (direct.length) p.onAddFiles(direct);
+    if (photos.length) setQueue((q) => [...q, ...photos.map((file) => ({ id: ++scanSeq, file, source: "file" as const }))]);
   };
   const onDrop = (e: DragEvent) => {
     if (isCardDrag(e)) return; // a card dropped on the file zone: let the card handler below reorder
@@ -148,6 +133,8 @@ export function ReceiptCard(p: Props) {
     setOver(false);
     pick(e.dataTransfer.files);
   };
+  const job = queue[0];
+  const nextJob = () => setQueue((q) => q.slice(1));
 
   const setAlloc = (i: number, patch: Partial<UiReceipt["allocations"][number]>) =>
     set({ allocations: r.allocations.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
@@ -200,25 +187,21 @@ export function ReceiptCard(p: Props) {
         <p key={k} className="error conflict-text">{CONFLICT_TEXT[k]}</p>
       ))}
       {own && (
-        <div
-          className={own.ask ? "own-dup-notice" : "own-dup-notice muted"}
-          role="status"
-          style={own.ask ? { background: "#fff7e0", border: "1px solid #f0c36d", borderRadius: 8, padding: "0.5rem 0.75rem" } : undefined}
-        >
+        <div className={own.ask ? "own-dup-notice ask" : "own-dup-notice muted"} role="status">
           {own.lines.map((t) => (
-            <p key={t} style={{ margin: "0.2rem 0" }}>{t}</p>
+            <span key={t}>{t}</span>
           ))}
           {own.ask && !r.duplicateAck && (
-            <div className="row">
+            <span className="row">
               <button className="btn" onClick={() => p.onDropReceipt?.()}>이 영수증 빼기</button>
               <button className="btn" onClick={() => set({ duplicateAck: { kind: ownKind, reason: "" } })}>계속 청구</button>
-            </div>
+            </span>
           )}
         </div>
       )}
       {r.duplicateAck && (
         <div className="field">
-          <label>계속 청구하는 이유 (10자 이상, 부장·위원장·재정부에게 전달됩니다)</label>
+          <label>계속 청구하는 이유 (10자 이상)</label>
           <textarea
             rows={2}
             maxLength={LIMITS.reasonMaxLen}
@@ -235,7 +218,7 @@ export function ReceiptCard(p: Props) {
       )}
       {r.exceptionReason !== null && (
         <div className="field">
-          <label>다른 영수증인 이유 (10자 이상, 재정부가 확인합니다)</label>
+          <label>다른 영수증인 이유 (10자 이상)</label>
           <textarea rows={2} maxLength={LIMITS.reasonMaxLen} value={r.exceptionReason} onChange={(e) => set({ exceptionReason: e.target.value })} placeholder="예: 같은 날 같은 가게에서 두 번 따로 결제했습니다" />
           {has("exceptionReason") && <span className="err">다른 영수증인 이유를 10자 이상 적어 주세요.</span>}
           <button className="btn ghost" onClick={() => set({ exceptionReason: null })}>예외 요청 취소</button>
@@ -243,43 +226,41 @@ export function ReceiptCard(p: Props) {
       )}
 
       <div className="receipt-grid">
-        <div className="receipt-files">
-          <div className="file-thumbs">
-            {r.files.map((f) => {
-              const photo = f.kind === "new" && f.previewUrl && f.contentType.startsWith("image/");
-              return (
-                <div key={f.key} className="file-thumb">
-                  <button className="thumb-open" onClick={() => p.onOpenFile(f)} disabled={f.status !== "done"} aria-label="영수증 보기">
-                    {photo && !f.colorKeep ? (
-                      <GrayPreview src={f.previewUrl!} maxSide={192} label="영수증 (흑백 보관 미리 보기)" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                    ) : f.previewUrl && f.contentType.startsWith("image/") ? (
-                      <img src={f.previewUrl} alt="영수증" />
-                    ) : (
-                      <span>{f.contentType === "application/pdf" ? "PDF" : "사진"}</span>
-                    )}
-                  </button>
-                  {f.status === "uploading" && <span className="muted">올리는 중…</span>}
-                  {f.status === "error" && <span className="error">{f.error}</span>}
-                  {photo && f.status !== "error" && (
-                    <button
-                      className="btn ghost"
-                      aria-pressed={!!f.colorKeep}
-                      title="글씨가 흐리거나 도장·형광펜 색이 중요하면 켜 주세요"
-                      onClick={() => setFile(f.key, { colorKeep: !f.colorKeep })}
-                    >
-                      {f.colorKeep ? "✓ 컬러로 보관" : "컬러로 보관"}
+        <div
+          className={`receipt-files${over ? " over" : ""}`}
+          onDragOver={(e) => {
+            if (isCardDrag(e) || !canAddFile) return;
+            e.preventDefault();
+            setOver(true);
+          }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(e) => (canAddFile ? onDrop(e) : undefined)}
+        >
+          {r.files.length > 0 && (
+            <div className="file-thumbs">
+              {r.files.map((f) => {
+                const photo = f.kind === "new" && f.previewUrl && f.contentType.startsWith("image/");
+                return (
+                  <div key={f.key} className="file-thumb">
+                    <button className="thumb-open" onClick={() => p.onOpenFile(f)} disabled={f.status !== "done"} aria-label="영수증 보기">
+                      {photo ? (
+                        <GrayPreview src={f.previewUrl!} maxSide={192} label="영수증 (흑백 보관 미리 보기)" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                      ) : (
+                        <span>{f.contentType === "application/pdf" ? "PDF" : "사진"}</span>
+                      )}
                     </button>
-                  )}
-                  <button className="btn ghost" onClick={() => p.onRemoveFile(f)}>빼기</button>
-                </div>
-              );
-            })}
-          </div>
+                    {f.status === "uploading" && <span className="muted">올리는 중…</span>}
+                    {f.status === "error" && <span className="error">{f.error}</span>}
+                    <button className="btn ghost" onClick={() => p.onRemoveFile(f)}>빼기</button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {canAddFile && (
             <>
-              <input ref={camRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => (pick(e.target.files), (e.target.value = ""))} />
               <input ref={albumRef} type="file" accept="image/*,application/pdf" multiple hidden onChange={(e) => (pick(e.target.files), (e.target.value = ""))} />
-              {/* [영수증 스캔] phase 1: take one photo (same camera input as [사진 찍기]), then the scanner crops it. */}
+              {/* [영수증 스캔] phase 1: take one photo with the camera, then the scanner crops it. */}
               <input
                 ref={scanRef}
                 type="file"
@@ -289,100 +270,51 @@ export function ReceiptCard(p: Props) {
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   e.target.value = "";
-                  if (f) setScanFile(f);
+                  if (f) setQueue((q) => [...q, { id: ++scanSeq, file: f, source: "camera" }]);
                 }}
               />
-              <div className="row only-phone">
+              <div className="row photo-buttons">
                 <button className="btn primary" onClick={() => scanRef.current?.click()}>영수증 스캔</button>
-                <button className="btn" onClick={() => camRef.current?.click()}>사진 찍기</button>
                 <button className="btn" onClick={() => albumRef.current?.click()}>사진첩/파일에서 고르기</button>
-              </div>
-              <p className="muted only-phone" style={{ margin: 0 }}>어두운 바탕 위에 영수증을 펴 놓고 찍으면 잘 인식됩니다.</p>
-              <div
-                className={`dropzone hide-phone${over ? " over" : ""}`}
-                onDragOver={(e) => {
-                  if (isCardDrag(e)) return;
-                  e.preventDefault();
-                  setOver(true);
-                }}
-                onDragLeave={() => setOver(false)}
-                onDrop={onDrop}
-              >
-                <p style={{ margin: "0 0 0.5rem" }}>영수증 사진이나 PDF를 여기에 끌어다 놓거나</p>
-                <button className="btn" onClick={() => albumRef.current?.click()}>파일 고르기</button>
               </div>
             </>
           )}
-          {photos.length > 0 && (
-            <p className="muted" style={{ margin: 0 }}>
-              사진은 흑백으로 줄여 보관합니다. 글씨가 잘 보이는지 확인해 주세요. 흐리거나 도장·형광펜 색이 중요하면 [컬러로 보관]을 눌러 주세요.
-            </p>
-          )}
-          {photos.length > 0 && (
-            <details>
-              <summary>흑백 보관 미리 보기 크게 보기</summary>
-              {photos.map((f, i) => (
-                <div key={f.key} style={{ margin: "0.5rem 0" }}>
-                  {f.colorKeep ? (
-                    <img src={f.previewUrl} alt={`사진 ${i + 1} (컬러로 보관)`} style={{ maxWidth: "100%" }} />
-                  ) : (
-                    <GrayPreview src={f.previewUrl!} maxSide={1000} label={`사진 ${i + 1} (흑백 보관 미리 보기)`} style={{ maxWidth: "100%" }} />
-                  )}
-                </div>
-              ))}
-            </details>
-          )}
-          <p className="muted" style={{ margin: 0 }}>
-            긴 영수증은 사진을 3장까지 나눠 찍어 붙이거나, [컬러로 보관]·원래 PDF를 올려 주세요. PDF는 20쪽까지 그대로 보관합니다.
-          </p>
+          {p.ocrHint && <p className="muted small-line">사진에서 날짜·상호·금액을 자동으로 읽습니다.</p>}
           {has("files") && <span className="err">{problems.find((x) => x.field === "files")?.text}</span>}
         </div>
 
         <div className="receipt-fields">
           <div className="field">
             <label htmlFor={`${r.receiptId}-date`}>영수증 날짜</label>
-            <input
-              id={`${r.receiptId}-date`}
-              type="date"
-              max={today}
-              value={r.receiptDate}
-              aria-describedby={`${r.receiptId}-receiptDate-prov`}
-              onChange={(e) => set({ receiptDate: e.target.value })}
-            />
-            {r.receiptDate && <span className="hint">{koreanDateText(r.receiptDate)}</span>}
-            <OcrFieldNote r={r} f="receiptDate" ocr={p.ocr} />
+            <input id={`${r.receiptId}-date`} type="date" max={today} value={r.receiptDate} onChange={(e) => set({ receiptDate: e.target.value })} />
             {old && <span className="hint warn">1년 넘은 영수증입니다.</span>}
             {has("receiptDate") && <span className="err">{problems.find((x) => x.field === "receiptDate")?.text}</span>}
           </div>
           <div className="field">
-            <label htmlFor={`${r.receiptId}-merchant`}>상호 (가게 이름)</label>
+            <label htmlFor={`${r.receiptId}-merchant`}>상호</label>
             <input
               id={`${r.receiptId}-merchant`}
               value={r.noMerchant ? "" : r.merchant}
               disabled={r.noMerchant}
               maxLength={LIMITS.merchantMaxLen}
               placeholder="예: Costco"
-              aria-describedby={`${r.receiptId}-merchant-prov`}
               onChange={(e) => set({ merchant: e.target.value })}
             />
-            <OcrFieldNote r={r} f="merchant" ocr={p.ocr} />
             <label className="row" style={{ fontWeight: 400 }}>
               <input type="checkbox" checked={r.noMerchant} onChange={(e) => set({ noMerchant: e.target.checked })} />
-              상호 없음 (상호가 없거나 읽을 수 없는 증빙, 재정부가 확인합니다)
+              상호 없음
             </label>
             {has("merchant") && <span className="err">{problems.find((x) => x.field === "merchant")?.text}</span>}
           </div>
           <div className="field">
-            <label htmlFor={`${r.receiptId}-amount`}>영수증 금액 (영수증에 찍힌 총액, $)</label>
+            <label htmlFor={`${r.receiptId}-amount`}>영수증 금액 ($)</label>
             <input
               id={`${r.receiptId}-amount`}
               inputMode="decimal"
               placeholder="0.00"
               value={r.receiptAmount}
-              aria-describedby={`${r.receiptId}-receiptAmount-prov`}
               onChange={(e) => set({ receiptAmount: e.target.value })}
             />
-            <OcrFieldNote r={r} f="receiptAmount" ocr={p.ocr} />
             {has("receiptAmount") && <span className="err">{problems.find((x) => x.field === "receiptAmount")?.text}</span>}
           </div>
 
@@ -458,17 +390,18 @@ export function ReceiptCard(p: Props) {
           </p>
         </div>
       </div>
-      {p.ocr && <OcrCardPanel r={r} ocr={p.ocr} onOpenFile={p.onOpenFile} />}
-      {scanFile && (
+      {job && (
         <Suspense fallback={<div role="status" className="muted">스캐너 준비 중…</div>}>
           <Scanner
-            initialFile={scanFile}
-            maxPages={Math.max(1, LIMITS.filesPerReceipt - r.files.length)}
+            key={job.id}
+            initialFile={job.file}
+            source={job.source}
+            maxPages={job.source === "camera" ? Math.max(1, room) : 1}
             onDone={(files) => {
-              setScanFile(null);
-              if (files.length) p.onAddFiles(files.slice(0, LIMITS.filesPerReceipt - r.files.length));
+              if (files.length) p.onAddFiles(files.slice(0, Math.max(0, room)));
+              nextJob();
             }}
-            onClose={() => setScanFile(null)}
+            onClose={() => setQueue([])}
           />
         </Suspense>
       )}
@@ -508,93 +441,4 @@ function GrayPreview({ src, maxSide, label, style }: { src: string; maxSide: num
     };
   }, [src, maxSide]);
   return <canvas ref={ref} role="img" aria-label={label} style={style} />;
-}
-
-/**
- * Field provenance as text (never colour only) + the read value when it differs from a filled field (6.9.1). The
- * merchant is rendered as plain text by React (never as HTML).
- */
-function OcrFieldNote({ r, f, ocr }: { r: UiReceipt; f: OcrField; ocr?: OcrCardUi | null }) {
-  const prov = provOf(r, f);
-  const id = `${r.receiptId}-${f}-prov`;
-  const showManual = prov === "manual" && !!r.ocr?.read;
-  const sug = ocr ? suggestionFor(r, f) : null;
-  return (
-    <>
-      {(prov !== "manual" || showManual) && (
-        <span id={id} className={`ocr-prov ocr-prov-${prov}`}>
-          {PROV_TEXT[prov]}
-        </span>
-      )}
-      {prov === "manual" && !showManual && <span id={id} hidden />}
-      {sug !== null && ocr && (
-        <span className="ocr-suggest">
-          {isMixedCard(r) ? "새 사진에서 읽은 값" : "영수증에서 읽은 값"}: <span className="ocr-value">{readValueText(f, sug)}</span>{" "}
-          <button type="button" className="btn ghost" onClick={() => ocr.onApply(f)}>
-            사진과 일치, 적용
-          </button>
-        </span>
-      )}
-    </>
-  );
-}
-
-/** Card-level auto-read status, [다시 읽기] / [새로 읽기], and the photo + values check with [사진과 확인했습니다]. */
-function OcrCardPanel({ r, ocr, onOpenFile }: { r: UiReceipt; ocr: OcrCardUi; onOpenFile: (f: UiFile) => void }) {
-  const text = ocr.on ? phaseText(r.ocr) : null;
-  const confirm = needsConfirm(r);
-  const photos = readablePhotos(r);
-  const mixed = isMixedCard(r);
-  return (
-    <>
-      {text && (
-        <p className="muted ocr-status" role="status" aria-live="polite" style={{ margin: 0 }}>
-          {text}{" "}
-          {ocr.on && retryVisible(r.ocr, ocr.now) && (
-            <button type="button" className="btn ghost" onClick={ocr.onRetry}>
-              다시 읽기
-            </button>
-          )}
-          {ocr.on && renewVisible(r.ocr) && (
-            <button type="button" className="btn ghost" onClick={ocr.onRenew}>
-              새로 읽기
-            </button>
-          )}
-        </p>
-      )}
-      {confirm && (
-        <div className="ocr-confirm" role="group" aria-label="자동 입력 확인">
-          <p style={{ margin: "0 0 0.4rem" }}>
-            <strong>자동 입력 · 확인 필요</strong> 사진과 값을 대조해 주세요.{mixed ? " (새 사진에서 읽은 값)" : ""}
-          </p>
-          <div className="ocr-confirm-body">
-            <div className="ocr-confirm-photos">
-              {photos.map((f, i) => (
-                <button key={f.key} type="button" className="thumb-open" onClick={() => onOpenFile(f)} aria-label={`사진 ${i + 1} 크게 보기`}>
-                  {f.previewUrl ? <img src={f.previewUrl} alt={`영수증 사진 ${i + 1}`} /> : <span>사진</span>}
-                </button>
-              ))}
-            </div>
-            <dl className="ocr-confirm-values">
-              <dt>금액</dt>
-              <dd>
-                {r.receiptAmount ? readValueText("receiptAmount", r.receiptAmount) : "(비어 있음)"} <span className="muted">· {PROV_TEXT[provOf(r, "receiptAmount")]}</span>
-              </dd>
-              <dt>날짜</dt>
-              <dd>
-                {r.receiptDate ? koreanDateText(r.receiptDate) : "(비어 있음)"} <span className="muted">· {PROV_TEXT[provOf(r, "receiptDate")]}</span>
-              </dd>
-              <dt>상호</dt>
-              <dd>
-                {r.noMerchant ? "[상호 없음]" : r.merchant || "(비어 있음)"} <span className="muted">· {PROV_TEXT[provOf(r, "merchant")]}</span>
-              </dd>
-            </dl>
-          </div>
-          <button type="button" className="btn primary" onClick={ocr.onConfirm}>
-            사진과 확인했습니다
-          </button>
-        </div>
-      )}
-    </>
-  );
 }

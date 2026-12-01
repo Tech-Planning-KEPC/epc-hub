@@ -23,7 +23,16 @@ export async function resetAll() {
   fakeInfer.reset();
 }
 
+/**
+ * Feature on. Defaults to the explicit consent mode so the 1.13 consent-flow tests keep running unchanged; the
+ * implicit mode (the 1.14 default, OCR_SETTINGS_DEFAULTS) is covered by implicit.test.ts via enableOcrImplicit.
+ */
 export async function enableOcr(over: Record<string, unknown> = {}) {
+  await db.doc("settings/ocr").set({ ...OCR_SETTINGS_DEFAULTS, enabled: true, consentMode: "explicit", ...over });
+}
+
+/** Feature on in the default (implicit) consent mode: no consent record needed, runs carry consentGen 0. */
+export async function enableOcrImplicit(over: Record<string, unknown> = {}) {
   await db.doc("settings/ocr").set({ ...OCR_SETTINGS_DEFAULTS, enabled: true, ...over });
 }
 

@@ -48,7 +48,8 @@ export interface CheckedFile {
 }
 
 export interface CheckOptions {
-  /** [컬러로 보관]: keep colour (6.11 steps 2-3 skipped). Ignored for PDFs. */
+  /** Keep colour (6.11 steps 2-3 skipped). Ignored for PDFs. The claim pipeline never sets it since 1.14 (Q46:
+   *  [컬러로 보관] removed, every archive is greyscale); kept for the imgproc version tests. */
   colorKeep?: boolean;
 }
 

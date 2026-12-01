@@ -46,7 +46,7 @@ export function ClaimantSection({ form, onChange, email, publicDevice, rememberI
   return (
     <section className="card stack" aria-label="청구인 정보">
       <h2 style={{ margin: 0 }}>청구인 정보</h2>
-      <p className="muted" style={{ margin: 0 }}>이메일: {email} (확인됨)</p>
+      <p className="muted" style={{ margin: 0 }}>{email} ✓</p>
       <div className="field">
         <label htmlFor="cl-nameko">한글 이름</label>
         <input id="cl-nameko" autoComplete="name" value={c.nameKo} onChange={(e) => setC({ nameKo: e.target.value })} />
@@ -92,7 +92,7 @@ export function ClaimantSection({ form, onChange, email, publicDevice, rememberI
       {!publicDevice && (
         <label className="row" style={{ fontWeight: 400 }}>
           <input type="checkbox" checked={rememberInfo} onChange={(e) => onRememberInfo(e.target.checked)} />
-          다음에도 이 청구인 정보를 자동으로 채우기 (이 기기에 저장)
+          다음에도 이 정보 채우기
         </label>
       )}
     </section>

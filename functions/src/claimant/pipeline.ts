@@ -5,7 +5,6 @@ import { db, Timestamp } from "../lib/firebase";
 import { invalid } from "../lib/errors";
 import { sha256Hex } from "../lib/links";
 import type { ReceiptForReservation } from "../duplicates/reserve";
-import { colorKeepOf } from "./form";
 import { checkFileBytes, downloadPinned, pinUpload, storeCopy, storedFileName, type StoredCopy } from "./files";
 import type { ClaimFormInput, FileRef, NormalizedForm } from "./form";
 import { parseRunRef, type StatReceipt } from "../ocr/stats";
@@ -57,10 +56,10 @@ export async function prepareNewFiles(args: {
   form: NormalizedForm;
   slots: Map<string, SlotDoc & { slotId: string }>;
 }): Promise<{ files: Map<string, NewFile>; copies: StoredCopy[] }> {
-  const work: { slotId: string; receiptNo: number; fileNo: number; colorKeep: boolean }[] = [];
+  const work: { slotId: string; receiptNo: number; fileNo: number }[] = [];
   args.form.receipts.forEach((r, ri) =>
     r.files.forEach((f, fi) => {
-      if ("slotId" in f) work.push({ slotId: f.slotId, receiptNo: ri + 1, fileNo: fi + 1, colorKeep: colorKeepOf(f) });
+      if ("slotId" in f) work.push({ slotId: f.slotId, receiptNo: ri + 1, fileNo: fi + 1 });
     }),
   );
   for (const w of work) {
@@ -72,7 +71,8 @@ export async function prepareNewFiles(args: {
     const slot = args.slots.get(w.slotId)!;
     const pin = await pinUpload(slot);
     const original = await downloadPinned(slot.path, pin);
-    const checked = await checkFileBytes(original, w.slotId, { colorKeep: w.colorKeep });
+    // Always greyscale (6.11, 1.14 Q46): a colorKeep flag from an older screen is ignored.
+    const checked = await checkFileBytes(original, w.slotId);
     const fileId = fileIdFor(args.draftId, w.slotId);
     const fileName = storedFileName(w.receiptNo, w.fileNo, checked.contentType);
     const copy = await storeCopy({ claimId: args.claimId, fileId, lockId: args.lockId, fileName, checked });

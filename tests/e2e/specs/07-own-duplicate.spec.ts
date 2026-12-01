@@ -59,7 +59,6 @@ async function submitPair(page: Page, tag: string): Promise<{ claimNoA: string; 
   const notice = card.locator(".own-dup-notice");
   await expect(notice).toContainText(`이전에 청구한 ${claimNoA}`, { timeout: 30_000 });
   await expect(notice).toContainText("날짜·상호·금액이 같습니다");
-  await expect(notice).toContainText("같은 영수증이면 빼 주세요.");
   await notice.getByRole("button", { name: "계속 청구" }).click();
   await card.getByPlaceholder("예: 같은 영수증의 나머지 금액을 다른 부서에 청구합니다").fill(CONTINUE_REASON);
   await fillClaimant(page, claimant);

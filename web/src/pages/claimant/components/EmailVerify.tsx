@@ -82,7 +82,7 @@ export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onV
       }
       await call("sendClaimantEmailCode", fixed ? { draftId } : { draftId, email });
       setSent(true);
-      setMsg(`${fixed ? maskedEmail : email.trim()}(으)로 6자리 확인 코드를 보냈습니다. 15분 안에 넣어 주세요. 메일이 안 보이면 스팸함도 확인해 주세요.`);
+      setMsg(`6자리 확인 코드를 보냈습니다. 안 보이면 스팸함도 확인해 주세요.`);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : "코드를 보내지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
     } finally {
@@ -109,12 +109,7 @@ export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onV
   return (
     <div className="card stack">
       <h2 style={{ margin: 0 }}>이메일 확인</h2>
-      <p className="muted" style={{ margin: 0 }}>
-        {fixed
-          ? `청구서에 적힌 이메일(${maskedEmail})로 확인 코드를 보내 본인인지 확인합니다.`
-          : "확인된 이메일로만 진행 상황과 조회 링크가 갑니다. 주소를 정확히 넣어 주세요."}
-      </p>
-      <p className="muted" style={{ margin: 0 }}>같은 이메일로 낸 청구는 같은 청구자의 청구로 보고, 중복 확인과 결재 화면의 비교에 함께 쓰입니다.</p>
+      {fixed && <p className="muted" style={{ margin: 0 }}>{maskedEmail}</p>}
       {!fixed && (
         <div className="field">
           <label htmlFor="cl-email">이메일</label>
@@ -158,10 +153,7 @@ export function EmailVerify({ draftId, maskedEmail, publicDevice, forceCode, onV
           </div>
           <label className="row">
             <input type="checkbox" checked={remember && !publicDevice} disabled={publicDevice} onChange={(e) => setRemember(e.target.checked)} />
-            <span>
-              이 기기 기억하기 (90일 동안 이 이메일은 다시 묻지 않음)
-              {publicDevice && <span className="muted"> — 공용 기기에서는 켤 수 없습니다</span>}
-            </span>
+            <span>이 기기 기억하기 (90일)</span>
           </label>
           <button className="btn primary" onClick={verify} disabled={busy || code.length !== 6}>
             확인

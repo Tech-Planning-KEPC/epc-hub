@@ -1,12 +1,13 @@
 // Design 6.11 영수증 이미지 처리 (14장 "이미지 처리·스캔"): greyscale 8-bit without thresholding, size caps
 // (short 1100 / long 4000, never upscale), EXIF rotated and stripped, JPEG q70 progressive, [컬러로 보관] colour
 // path, processing version/mode recorded, originalSha256 = upload bytes, dh1/dh2 computed from the upload,
-// stored object metadata carries them; form schema accepts colorKeep on new slots only.
+// stored object metadata carries them; form schema still accepts colorKeep (older screens) but normalisation drops
+// it (1.14 Q46: no colour archive; the claim pipeline always processes greyscale).
 import { describe, expect, it } from "vitest";
 import sharp from "sharp";
 import { PDFDocument } from "pdf-lib";
 import { checkFileBytes, storeCopy, storedObjectMetadata } from "../../src/claimant/files";
-import { claimFormSchema, colorKeepOf, fileRefSchema } from "../../src/claimant/form";
+import { claimFormSchema, fileRefSchema, validateForm, type ClaimFormInput } from "../../src/claimant/form";
 import { sha256Hex } from "../../src/lib/links";
 import { bucket } from "../../src/lib/firebase";
 import { IMGPROC, capSize, dh1InputFromUpload, dh2InputFromUpload } from "../../src/duplicates/imgproc";
@@ -188,13 +189,34 @@ describe("storeCopy metadata", () => {
   });
 });
 
-describe("form schema colorKeep", () => {
-  it("accepts colorKeep on a new slot, defaults to false, ignores it on existing files", () => {
-    const a = fileRefSchema.parse({ slotId: "s_abcdefgh", colorKeep: true });
-    expect(colorKeepOf(a)).toBe(true);
-    expect(colorKeepOf(fileRefSchema.parse({ slotId: "s_abcdefgh" }))).toBe(false);
-    expect(colorKeepOf(fileRefSchema.parse({ fileId: "f_abcdefgh", colorKeep: true }))).toBe(false);
+describe("form schema colorKeep (removed option, 1.14 Q46)", () => {
+  it("still accepts colorKeep on a new slot (backward compatible) but the normalised form drops it", () => {
+    expect(fileRefSchema.parse({ slotId: "s_abcdefgh", colorKeep: true })).toEqual({ slotId: "s_abcdefgh", colorKeep: true });
     expect(() => fileRefSchema.parse({ slotId: "s_abcdefgh", colorKeep: "yes" })).toThrow();
     expect(claimFormSchema.shape.receipts.element.shape.files.element).toBe(fileRefSchema);
+    const input = (files: ClaimFormInput["receipts"][number]["files"]): ClaimFormInput => ({
+      committeeCode: "10",
+      departmentCode: "10.1",
+      receipts: [
+        {
+          receiptId: "r1",
+          receiptDate: "2026-11-15",
+          merchant: "Costco",
+          noMerchant: false,
+          receiptAmount: "12.00",
+          files,
+          allocations: [{ itemCode: "10.102", description: "다과", amount: "12.00" }],
+          partialReason: null,
+          exceptionReason: null,
+        },
+      ],
+      claimant: { nameKo: "홍길동", nameEn: "GILDONG HONG", phone: "408-555-1234", delivery: "pickup", address: null },
+      payee: null,
+    });
+    const withFlag = validateForm(claimFormSchema.parse(input([{ slotId: "s_abcdefgh", colorKeep: true }, { fileId: "f_abcdefgh" }])), "2026-11-30");
+    const without = validateForm(claimFormSchema.parse(input([{ slotId: "s_abcdefgh" }, { fileId: "f_abcdefgh" }])), "2026-11-30");
+    expect(withFlag.receipts[0].files).toEqual([{ slotId: "s_abcdefgh" }, { fileId: "f_abcdefgh" }]);
+    // Same normalised form -> same submission key whether or not an older screen sent the flag.
+    expect(withFlag).toEqual(without);
   });
 });

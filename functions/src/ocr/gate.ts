@@ -1,12 +1,13 @@
 // The common check (design.md 6.9.3 공통 검사). Reservation, send approval and result commit all use gateCheck;
 // status uses the same function without pinned generations (6.9.3 첫 응답 유실 조회의 불변식).
+// settings/ocr.consentMode "implicit" (1.14 default) skips the consent part; "explicit" keeps the 1.13 check.
 import type { Transaction } from "firebase-admin/firestore";
 import { draftRef, slotsCol } from "../claimant/drafts";
 import { uploadPath } from "../claimant/slots";
 import type { DraftDoc, SlotDoc } from "../claimant/types";
 import { OCR_NOTICE_VERSION } from "./constants";
 import { consentRef, specHashOf, type OcrConsentDoc, type OcrRunDoc, type PinnedSlot } from "./model";
-import { getOcrSettingsInTx, type OcrSettings } from "./settings";
+import { getOcrSettingsInTx, implicitConsent, type OcrSettings } from "./settings";
 
 export interface GateSnapshot {
   draft: DraftDoc | undefined;
@@ -74,6 +75,11 @@ export function slotsOk(snap: Pick<GateSnapshot, "slots">, e: Pick<GateExpect, "
   });
 }
 
+/** The consent generation runs use under these settings: 0 in implicit mode, else the record's (-1 = none). */
+export function consentGenOf(snap: Pick<GateSnapshot, "settings" | "consent">): number {
+  return implicitConsent(snap.settings) ? 0 : snap.consent?.consentGen ?? -1;
+}
+
 export function consentOk(c: OcrConsentDoc | undefined, gen: number | null): boolean {
   return !!c && c.on === true && c.noticeVersion === OCR_NOTICE_VERSION && (gen === null || c.consentGen === gen);
 }
@@ -83,7 +89,9 @@ export function gateCheck(snap: GateSnapshot, e: GateExpect): GateFailure | null
   if (!draftOk(snap.draft, e.uid, e.nowMs)) return "draft";
   if (!slotsOk(snap, e)) return "slot";
   if (!snap.settings.enabled) return "disabled";
-  if (!consentOk(snap.consent, e.consentGen)) return "consent";
+  // Implicit mode (1.14 default): the consent part is skipped (the screen's consentGen is ignored; runs carry 0).
+  // A mode switch bumps the settings generation, so a run made under the other mode fails the settings part below.
+  if (!implicitConsent(snap.settings) && !consentOk(snap.consent, e.consentGen)) return "consent";
   if (e.settingsGen !== null && snap.settings.generation !== e.settingsGen) return "settings";
   if (e.specHash !== null && specHashOf(snap.settings) !== e.specHash) return "settings";
   if (e.run) {

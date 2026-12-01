@@ -82,8 +82,8 @@ async function seedRun(
   return key;
 }
 
-const consentOn = (draftId: string) =>
-  db.doc(`drafts/${draftId}/ocr/_consent`).set({ on: true, noticeVersion: "ocr-notice-v1", consentGen: 1, lastRequestId: "c_12345678", at: Timestamp.now() });
+/** The auto-read feature switched on (settings/ocr.enabled). "off" (켜지 않음) means the feature was off at submit (1.14). */
+const featureOn = (on = true) => db.doc("settings/ocr").set({ enabled: on }, { merge: true });
 
 async function events() {
   const snap = await db.collection("ocrStatEvents").get();
@@ -93,7 +93,7 @@ async function events() {
 describe("submit statistics (6.9.7)", () => {
   it("compares read values with submitted values per field; counts only, no values or run keys", async () => {
     const { draftId } = await verifiedDraft("anon-1", "stat@example.com");
-    await consentOn(draftId);
+    await featureOn();
     const a = await upload("anon-1", draftId, await jpeg(1));
     const b = await upload("anon-1", draftId, await jpeg(2));
     const c = await upload("anon-1", draftId, await jpeg(3));
@@ -161,15 +161,18 @@ describe("submit statistics (6.9.7)", () => {
     expect(ev.fields.totalCents).toEqual({ suggested: 0, matched: 0 });
   });
 
-  it("no runRef: 'off' when the draft never turned auto-read on, 'no result' when it did; unreadable counted", async () => {
+  it("no runRef: 'off' when the feature was disabled at submit, 'no result' when it was on; unreadable counted", async () => {
     const { draftId } = await verifiedDraft("anon-1", "off@example.com");
+    // An old explicit-mode consent record does not make it "no result" while the feature is disabled.
+    await db.doc(`drafts/${draftId}/ocr/_consent`).set({ on: true, noticeVersion: "ocr-notice-v1", consentGen: 1, lastRequestId: "c_12345678", at: Timestamp.now() });
     const a = await upload("anon-1", draftId, await jpeg(20));
     const res: any = await H.submitClaim(req({ draftId, form: form([receipt("r1", [{ slotId: a }])]) }));
     expect(res.ok).toBe(true);
     expect((await events())[0].categories.off).toBe(1);
 
+    // A per-draft consent record no longer matters: only the feature switch at submit does.
     const d2 = await verifiedDraft("anon-3", "on@example.com");
-    await consentOn(d2.draftId);
+    await featureOn();
     const x = await upload("anon-3", d2.draftId, await jpeg(21));
     const y = await upload("anon-3", d2.draftId, await jpeg(22));
     const unread = await seedRun(d2.draftId, [y], { outcome: "unreadable", result: { totalCents: null, receiptDate: null, merchant: null } });
@@ -220,7 +223,7 @@ describe("statistics never block the submit (6.9.7 복구 순서)", () => {
   it("a statistics read failure is technical: the recovery commits the claim without the event", async () => {
     expect(isTechnicalError(new OcrStatFailure(new Error("x")))).toBe(true);
     const { draftId } = await verifiedDraft("anon-1", "rec@example.com");
-    await consentOn(draftId);
+    await featureOn();
     const a = await upload("anon-1", draftId, await jpeg(50));
     const run = await seedRun(draftId, [a]);
     statsCtl.failNext = 1;
@@ -251,7 +254,7 @@ describe("statistics never block the submit (6.9.7 복구 순서)", () => {
     const s = await H.startClaimRevision(req({ token: signToken({ p: "edit", c: claimId, v: 1, r: 1, exp: expIn(100) }) }, "anon-2"));
     await H.sendClaimantEmailCode(req({ draftId: s.draftId }, "anon-2"));
     await H.verifyClaimantEmail(req({ draftId: s.draftId, code: await latestCode("hong@example.com") }, "anon-2"));
-    await consentOn(s.draftId);
+    await featureOn();
     const n = await upload("anon-2", s.draftId, await jpeg(61));
     const run = await seedRun(s.draftId, [n], { result: { totalCents: 12000, receiptDate: "2026-11-15", merchant: "Costco" } });
     const r2: any = await H.resubmitClaim(

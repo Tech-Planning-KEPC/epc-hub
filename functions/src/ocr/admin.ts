@@ -1,7 +1,8 @@
 // adminUpdateOcrSettings / adminGetOcrSettings (design.md 6.9.9, 11장 자동 읽기 설정). Admin + TOTP (requireStaff) +
 // recent sign-in for changes, audit record in the same transaction. Limits cannot exceed the code-fixed maximums.
 // The settings generation goes up by one only when enabled really changes (same transaction). The model and prompt
-// version are operator-only (settings script, ocr/operator.ts); this function refuses them.
+// version are operator-only (settings script, ocr/operator.ts); this function refuses them. So is consentMode (1.14):
+// the admin view does not carry it and a change here never touches it.
 import { z } from "zod";
 import { Timestamp, db } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
@@ -45,6 +46,7 @@ const schema = z.object({
   monthlyLimit: z.number().int().min(0).optional(),
   model: z.string().max(100).optional(),
   promptVersion: z.string().max(60).optional(),
+  consentMode: z.string().max(20).optional(),
 });
 
 export const adminUpdateOcrSettingsDef = defineCallable({ schema }, async (data, req) => {
@@ -52,6 +54,7 @@ export const adminUpdateOcrSettingsDef = defineCallable({ schema }, async (data,
   if (data.dailyLimit !== undefined && data.dailyLimit > OCR_MAX_DAILY_LIMIT) invalid("ocr_daily_limit_too_high");
   if (data.monthlyLimit !== undefined && data.monthlyLimit > OCR_MAX_MONTHLY_LIMIT) invalid("ocr_monthly_limit_too_high");
   if (data.model !== undefined || data.promptVersion !== undefined) invalid("ocr_model_operator_only");
+  if (data.consentMode !== undefined) invalid("ocr_consent_mode_operator_only");
   return db.runTransaction(async (tx) => {
     const me = await recheckStaffInTx(tx, s);
     const cur = await getOcrSettingsInTx(tx);

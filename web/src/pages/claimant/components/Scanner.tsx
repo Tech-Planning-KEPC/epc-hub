@@ -1,6 +1,8 @@
 // In-page receipt scanner, phase 1 (design.md 8.1 영수증 스캔, Q40). Loaded lazily (ReceiptCard uses
 // React.lazy), so the detection/warp code is only downloaded when someone scans.
-// Flow per page: a photo taken with the camera input → corners found automatically on a small copy (falls back to
+// Used for both [영수증 스캔] (camera, `source: "camera"`) and photos picked from the album/files or dropped
+// (`source: "file"`, one scanner per photo; 8.1 사진 (1.14)).
+// Flow per page: a photo → corners found automatically on a small copy (falls back to
 // the whole photo) → perspective-corrected crop shown as a greyscale preview (display only; the upload is the
 // colour crop and the server processes it once, 6.11) → [모서리 조정] [원래 사진 보기] [다시 찍기]
 // [다음 장 추가] (up to the card's remaining slots, max 3) [완료]. All canvases are released on close.
@@ -17,8 +19,10 @@ import { releaseCanvas } from "../lib/images";
 export const LIVE_SCAN_ENABLED = false;
 
 export interface ScannerProps {
-  /** The first photo (taken by the card's [영수증 스캔] camera input, inside the user's tap). */
+  /** The first photo (taken by the card's [영수증 스캔] camera input, or picked/dropped). */
   initialFile: File;
+  /** camera: [다시 찍기] / [다음 장 추가] use the camera; file: [다시 고르기] picks another file. */
+  source?: "camera" | "file";
   /** How many pages this receipt can still take (1-3). */
   maxPages: number;
   onDone: (files: File[]) => void;
@@ -84,7 +88,7 @@ export default function Scanner(p: ScannerProps) {
       const found = detectCorners(src);
       setCurrent({ src, quad: found ?? fullQuad(src.view.width, src.view.height), detected: !!found, file });
       setView("result");
-      if (!found) setNote("영수증 모서리를 찾지 못해 사진 전체를 씁니다. [모서리 조정]으로 직접 맞출 수 있습니다.");
+      if (!found) setNote("모서리를 찾지 못했습니다. [모서리 조정]으로 맞춰 주세요.");
     } catch {
       // The browser cannot decode it here (e.g. HEIC): use the photo as it is; the normal upload path explains.
       if (!closed.current) p.onDone([...before, file]);
@@ -132,7 +136,8 @@ export default function Scanner(p: ScannerProps) {
     p.onDone(files);
   }
 
-  const canAddPage = pages.length + 1 < p.maxPages;
+  const camera = (p.source ?? "camera") === "camera";
+  const canAddPage = camera && pages.length + 1 < p.maxPages;
 
   return (
     <div style={overlay} role="dialog" aria-modal="true" aria-label="영수증 스캔">
@@ -142,7 +147,7 @@ export default function Scanner(p: ScannerProps) {
           닫기
         </button>
       </div>
-      <p style={{ margin: "0 0.75rem", fontSize: "0.9rem" }}>어두운 바탕 위에 영수증을 펴 놓고 찍으면 잘 인식됩니다.</p>
+      {camera && <p style={{ margin: "0 0.75rem", fontSize: "0.9rem" }}>어두운 바탕 위에 펴 놓고 찍어 주세요.</p>}
       {note && <p style={{ margin: "0.25rem 0.75rem", color: "#ffd479", fontSize: "0.9rem" }}>{note}</p>}
 
       <div style={stage}>
@@ -165,7 +170,7 @@ export default function Scanner(p: ScannerProps) {
         ref={camRef}
         type="file"
         accept="image/*"
-        capture="environment"
+        capture={camera ? "environment" : undefined}
         hidden
         onChange={(e) => {
           void onPicked(e.target.files);
@@ -190,7 +195,7 @@ export default function Scanner(p: ScannerProps) {
                 <button className="btn" onClick={() => setView(view === "original" ? "result" : "original")}>
                   {view === "original" ? "자른 사진 보기" : "원래 사진 보기"}
                 </button>
-                <button className="btn" onClick={() => takePhoto("replace")}>다시 찍기</button>
+                <button className="btn" onClick={() => takePhoto("replace")}>{camera ? "다시 찍기" : "다시 고르기"}</button>
                 {canAddPage && (
                   <button className="btn" onClick={() => takePhoto("next")}>다음 장 추가</button>
                 )}
@@ -201,7 +206,7 @@ export default function Scanner(p: ScannerProps) {
         )}
         {!cur && !busy && (
           <>
-            <button className="btn" onClick={() => takePhoto("replace")}>사진 찍기</button>
+            <button className="btn" onClick={() => takePhoto("replace")}>{camera ? "다시 찍기" : "다시 고르기"}</button>
             {pages.length > 0 && (
               <button className="btn primary" onClick={() => p.onDone(pages)}>완료</button>
             )}
@@ -246,7 +251,6 @@ function ResultPreview({ cur }: { cur: Current }) {
   return (
     <figure style={{ margin: 0, maxHeight: "100%", display: "flex", flexDirection: "column", alignItems: "center" }}>
       <canvas ref={ref} aria-label="자른 영수증 (흑백 보관 미리 보기)" style={{ maxWidth: "100%", maxHeight: "60vh", background: "#fff" }} />
-      <figcaption style={{ fontSize: "0.85rem", marginTop: "0.25rem" }}>흑백으로 보관되는 모양입니다. 글씨가 잘 보이는지 확인해 주세요.</figcaption>
     </figure>
   );
 }

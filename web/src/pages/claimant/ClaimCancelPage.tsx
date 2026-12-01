@@ -94,7 +94,6 @@ export default function ClaimCancelPage() {
               <input maxLength={200} value={other} onChange={(e) => setOther(e.target.value)} placeholder="이유를 적어 주세요" />
             </div>
           )}
-          <p className="muted" style={{ margin: 0 }}>취소해도 청구서와 영수증 기록은 보관됩니다. 실수로 취소했다면 30일 안에 재정부·관리자에게 문의해 주세요.</p>
           <div className="action-bar">
             <Link className="btn" to={PATHS.home}>취소하지 않기</Link>
             <button className="btn danger" onClick={cancel} disabled={busy}>{busy ? "처리 중…" : "청구 취소하기"}</button>
@@ -104,7 +103,6 @@ export default function ClaimCancelPage() {
       {done && (
         <div className="card stack done-card">
           <h2 style={{ margin: 0 }}>청구를 취소했습니다</h2>
-          <p style={{ margin: 0 }}>확인 메일이 확인된 이메일로 갑니다.</p>
           <Link className="btn" to={PATHS.claimNew}>새 청구서 쓰기</Link>
         </div>
       )}

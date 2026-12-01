@@ -4,7 +4,7 @@
 //   - Every receipt card may carry the runRef of its last auto-read. It is never part of the submission key or the
 //     decision signatures (it is not in NormalizedForm). Only a server-format key under THIS draft is used; anything
 //     else counts as "no result" for that receipt only.
-//   - Read phase: the run docs (deduplicated) and the consent doc. A run counts only when it is done and its pinned
+//   - Read phase: the run docs (deduplicated) and settings/ocr. A run counts only when it is done and its pinned
 //     slots + generations equal the receipt's submitted new slots + original upload generations (pipeline.ts
 //     uploadGeneration). Then each read field is compared with the submitted value.
 //   - Write phase: ocrStatEvents/{claimId}_{round} with counts only (submit month, receipt categories, per-field
@@ -20,9 +20,14 @@ import { REGION } from "../shared/constants";
 import { pacificDate } from "../shared/time";
 import { normalizeMerchant } from "../shared/merchant";
 import { RUN_REF_RE } from "./constants";
-import { consentRef, runRef as runDocRef, type OcrConsentDoc, type OcrRunDoc } from "./model";
+import { runRef as runDocRef, type OcrRunDoc } from "./model";
+import { ocrSettingsRef, parseOcrSettings } from "./settings";
 import { logger } from "firebase-functions/v2";
 
+/**
+ * Receipt categories. "off" (켜지 않음, 1.14) = the feature was disabled (settings/ocr.enabled false) at submit and
+ * the receipt carries no runRef. It no longer depends on a per-draft consent record.
+ */
 export const STAT_CATEGORIES = ["off", "noResult", "unreadable", "ok", "partial"] as const;
 export type StatCategory = (typeof STAT_CATEGORIES)[number];
 export const STAT_FIELDS = ["totalCents", "receiptDate", "merchant"] as const;
@@ -112,12 +117,12 @@ export function runMatchesSlots(run: Pick<OcrRunDoc, "slots">, slots: StatReceip
 }
 
 /** Pure counting (exported for unit tests). `runs` maps a run key to its doc (undefined = missing). */
-export function countStats(receipts: StatReceipt[], runs: Map<string, OcrRunDoc | undefined>, consentOn: boolean): OcrStatCounts {
+export function countStats(receipts: StatReceipt[], runs: Map<string, OcrRunDoc | undefined>, featureOn: boolean): OcrStatCounts {
   const out = emptyCounts();
   for (const r of receipts) {
     out.receipts++;
     if (r.runRef.kind === "none") {
-      out.categories[consentOn ? "noResult" : "off"]++;
+      out.categories[featureOn ? "noResult" : "off"]++;
       continue;
     }
     const run = r.runRef.kind === "ok" ? runs.get(r.runRef.ref) : undefined;
@@ -154,16 +159,16 @@ export const statMonthOf = (ms: number) => pacificDate(new Date(ms)).slice(0, 7)
 export async function prepareOcrStats(tx: Transaction, a: { draftId: string; receipts: StatReceipt[] }) {
   const keys = [...new Set(a.receipts.flatMap((r) => (r.runRef.kind === "ok" ? [r.runRef.ref] : [])))];
   let runs: Map<string, OcrRunDoc | undefined>;
-  let consentOn: boolean;
+  let featureOn: boolean;
   try {
-    const refs = [consentRef(a.draftId) as DocumentReference, ...keys.map((k) => runDocRef(a.draftId, k) as DocumentReference)];
+    const refs = [ocrSettingsRef(), ...keys.map((k) => runDocRef(a.draftId, k) as DocumentReference)];
     const snaps = await tx.getAll(...refs);
-    consentOn = (snaps[0].data() as OcrConsentDoc | undefined)?.on === true;
+    featureOn = parseOcrSettings(snaps[0].data()).enabled;
     runs = new Map(keys.map((k, i) => [k, snaps[i + 1].data() as OcrRunDoc | undefined]));
   } catch (e) {
     throw new OcrStatFailure(e);
   }
-  const counts = countStats(a.receipts, runs, consentOn);
+  const counts = countStats(a.receipts, runs, featureOn);
   return {
     counts,
     commit(t: Transaction, w: { claimId: string; round: number; now: Timestamp }) {

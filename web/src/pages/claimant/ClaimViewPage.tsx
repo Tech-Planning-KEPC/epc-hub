@@ -92,7 +92,7 @@ export default function ClaimViewPage() {
     <main className="page narrow claimant-page">
       <h1>내 청구 확인</h1>
       <KakaoNotice />
-      {!token && <p className="muted">이메일로 받은 조회 링크로 들어오면 청구서 진행 상황을 볼 수 있습니다.</p>}
+      {!token && <p className="muted">이메일의 조회 링크로 열어 주세요.</p>}
       {err && <div className="card error">{err}</div>}
 
       {c && (
@@ -100,9 +100,7 @@ export default function ClaimViewPage() {
           {c.actions.depositToken && (
             <section className="card deposit-callout stack">
               <strong>수표가 발송되었습니다</strong>
-              <p style={{ margin: 0 }}>
-                수표를 은행에 입금하셨으면 눌러 주세요. 누르기 전까지 안내 메일이 계속 가고, 발송 30일이 지나면 새 청구를 할 수 없습니다.
-              </p>
+              <p style={{ margin: 0 }}>입금하셨으면 눌러 주세요.</p>
               <Link className="btn primary big" to={tokenHref(PATHS.claimDeposit, c.actions.depositToken)}>디파짓 완료</Link>
             </section>
           )}
@@ -125,7 +123,7 @@ export default function ClaimViewPage() {
               <strong>반려 사유</strong>
               <p style={{ margin: 0, whiteSpace: "pre-wrap" }}>{c.rejection.reason}</p>
               {c.actions.lastChance && <p className="warn" style={{ margin: 0 }}>다음 제출이 마지막 기회입니다.</p>}
-              {!c.actions.canRevise && <p className="muted" style={{ margin: 0 }}>10번째 제출까지 반려되어 더 수정할 수 없습니다. 청구 취소만 할 수 있습니다.</p>}
+              {!c.actions.canRevise && <p className="muted" style={{ margin: 0 }}>더 수정할 수 없습니다. 취소만 할 수 있습니다.</p>}
               <div className="row">
                 {c.actions.editToken && <Link className="btn primary" to={tokenHref(PATHS.claimEdit, c.actions.editToken)}>수정해서 다시 제출</Link>}
                 {c.actions.cancelToken && <Link className="btn danger" to={tokenHref(PATHS.claimCancel, c.actions.cancelToken)}>청구 취소</Link>}
@@ -201,7 +199,7 @@ export default function ClaimViewPage() {
 
       <RequestLinks />
       {anyDeviceSecrets().length > 0 && !forgot && (
-        <button className="btn ghost" onClick={forgetDevice}>이 기기 잊기 (기억된 이메일 확인 지우기)</button>
+        <button className="btn ghost" onClick={forgetDevice}>이 기기 잊기</button>
       )}
       {forgot && <p className="ok">이 기기에 기억된 이메일 확인을 지웠습니다.</p>}
     </main>

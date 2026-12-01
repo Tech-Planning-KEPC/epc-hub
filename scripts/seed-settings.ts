@@ -15,7 +15,10 @@
 //                         screen). Must be in functions/src/ocr/constants.ts OCR_ALLOWED_MODELS.
 //   --ocr-prompt-version <v>
 //                         change settings/ocr.promptVersion (must be in OCR_PROMPT_VERSIONS).
-//                         Both run the SAME code as the functions (functions/lib/ocr/operator.js; build first:
+//   --ocr-consent-mode <implicit|explicit>
+//                         change settings/ocr.consentMode (6.9.1, 1.14; operator-only, the admin screen cannot).
+//                         implicit (default) = no per-draft consent switch; explicit = the 1.13 consent flow.
+//                         All three run the SAME code as the functions (functions/lib/ocr/operator.js; build first:
 //                         npm run build -w functions): one transaction reads the current doc, applies the shared
 //                         generation rule (applyOcrSettingsChange: +1 only on a real change, never down) and writes
 //                         an audit record (action ocr.settings.operator). Needs --operator <email> or OPERATOR_EMAIL.
@@ -29,10 +32,12 @@
 //   settings/registration { mode }                        (9.2; missing = registration stopped)
 //   settings/mail    { version: 0, active: null, pending: null, previous: null }  (7.2; the operator fills
 //                    `active` at G3 with scripts/init-mail-sender.ts; the admin flow needs a working sender)
-//   settings/ocr     { enabled: false, dailyLimit: 300, monthlyLimit: 3000, model, promptVersion, generation: 1 }
+//   settings/ocr     { enabled: false, consentMode: "implicit", dailyLimit: 300, monthlyLimit: 3000, model,
+//                      promptVersion, generation: 1 }
 //                    (6.9.9; seedOcrSettings). Only created when missing: a rerun never resets or rewrites the
 //                    settings generation (only a real change moves it, by the 6.9.9 rule: the admin function for
-//                    on/off and limits, --ocr-model / --ocr-prompt-version here for the model and prompt version).
+//                    on/off and limits, --ocr-model / --ocr-prompt-version / --ocr-consent-mode here for the model,
+//                    prompt version and consent mode).
 // Real projects use Application Default Credentials (`gcloud auth application-default login`).
 import { pathToFileURL } from "node:url";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
@@ -52,6 +57,7 @@ export const SETTINGS_APP_DEFAULTS = {
 /** Keep in sync with functions/src/ocr/settings.ts OCR_SETTINGS_DEFAULTS (a test compares them). */
 export const OCR_SETTINGS_DEFAULTS = {
   enabled: false,
+  consentMode: "implicit",
   dailyLimit: 300,
   monthlyLimit: 3000,
   model: "gemini-3.1-flash-lite",
@@ -129,7 +135,9 @@ async function main() {
   const args = process.argv.slice(2);
   const model = argValue(args, "--ocr-model");
   const promptVersion = argValue(args, "--ocr-prompt-version");
-  const wantsModel = model !== undefined || promptVersion !== undefined;
+  const consentMode = argValue(args, "--ocr-consent-mode");
+  if (consentMode !== undefined && consentMode !== "implicit" && consentMode !== "explicit") throw new Error("--ocr-consent-mode must be implicit or explicit");
+  const wantsModel = model !== undefined || promptVersion !== undefined || consentMode !== undefined;
   // Validate the operator and load the functions code (its Firestore settings) BEFORE this script touches Firestore.
   const operator = wantsModel ? operatorOf(parseArgs(args)) : "";
   const opProject = argValue(args, "--project") ?? process.env.GOOGLE_CLOUD_PROJECT ?? process.env.GCLOUD_PROJECT;
@@ -148,14 +156,14 @@ async function main() {
   console.log(`${dryRun ? "[dry run] " : ""}created: ${r.created.join(", ") || "(none)"}; repaired: ${r.repaired.join(", ") || "(none)"}; already present: ${r.kept.join(", ") || "(none)"}`);
   if (ocrOp) {
     if (dryRun && ocr.created) {
-      console.log("[dry run] settings/ocr does not exist yet; run without --dry-run first, then change the model.");
+      console.log("[dry run] settings/ocr does not exist yet; run without --dry-run first, then change the model / consent mode.");
       return;
     }
-    const c = await ocrOp.operatorSetOcrModel({ model, promptVersion, operator, dryRun });
+    const c = await ocrOp.operatorSetOcrModel({ model, promptVersion, consentMode, operator, dryRun });
     console.log(
       c.changed.length
-        ? `${dryRun ? "[dry run] " : ""}settings/ocr ${c.changed.join(", ")}: model ${c.before.model} -> ${c.after.model}, prompt ${c.before.promptVersion} -> ${c.after.promptVersion}, generation ${c.before.generation} -> ${c.after.generation}`
-        : "settings/ocr model / prompt version: no change (generation kept)",
+        ? `${dryRun ? "[dry run] " : ""}settings/ocr ${c.changed.join(", ")}: model ${c.before.model} -> ${c.after.model}, prompt ${c.before.promptVersion} -> ${c.after.promptVersion}, consent mode ${c.before.consentMode} -> ${c.after.consentMode}, generation ${c.before.generation} -> ${c.after.generation}`
+        : "settings/ocr model / prompt version / consent mode: no change (generation kept)",
     );
   }
 }

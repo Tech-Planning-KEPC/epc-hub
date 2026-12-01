@@ -2,7 +2,7 @@
 .claimant-page h1 { margin-bottom: 0.75rem; }
 .claimant-page .stack > .card + .card { margin-top: 0; }
 .claimant-notice { border-color: var(--warn); background: #fffbeb; }
-.public-toggle { margin: 0 0 0.75rem; font-size: 0.95rem; }
+.public-toggle { margin: 0.25rem 0 0.75rem; font-size: 0.9rem; font-weight: 400; }
 .card.warn { border-color: var(--warn); background: #fffbeb; color: var(--fg); }
 .card.error { border-color: var(--danger); background: #fef2f2; }
 .card.ok { border-color: var(--ok); background: #f0fdf4; }
@@ -56,22 +56,17 @@
 .receipt-card.drop-before { box-shadow: 0 -3px 0 0 var(--primary); }
 .receipt-card.drop-after { box-shadow: 0 3px 0 0 var(--primary); }
 
-/* Receipt auto-read (6.9.1). Provenance is always written out as text; colour is only a second cue. */
-.ocr-notice { background: #eef6ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 0.6rem 0.75rem; }
-.ocr-prov { display: inline-block; font-size: 0.85rem; padding: 0.05rem 0.4rem; border-radius: 6px; margin-top: 0.2rem; border: 1px solid var(--line); }
-.ocr-prov-auto { background: #fff7e0; border-color: #f0c36d; font-weight: 600; }
-.ocr-prov-recheck { background: #fde8e8; border-color: #f5a3a3; font-weight: 600; }
-.ocr-prov-confirmed { background: #e8f7ee; border-color: #9fd8b4; }
-.ocr-prov-manual { color: var(--muted); }
-.ocr-suggest { display: block; font-size: 0.9rem; margin-top: 0.2rem; }
-.ocr-value { white-space: pre-wrap; font-weight: 600; }
-.ocr-confirm { border: 2px solid #f0c36d; background: #fffbeb; border-radius: 8px; padding: 0.6rem 0.75rem; }
-.ocr-confirm-body { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.5rem; }
-.ocr-confirm-photos { display: flex; gap: 0.4rem; flex-wrap: wrap; }
-.ocr-confirm-values { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.6rem; margin: 0; }
-.ocr-confirm-values dt { font-weight: 600; }
-.ocr-confirm-values dd { margin: 0; white-space: pre-wrap; }
 .receipt-card:focus { outline: 3px solid var(--primary); outline-offset: 2px; }
-.review-ocr { display: flex; gap: 0.75rem; align-items: flex-start; margin-bottom: 0.4rem; }
-.review-ocr-photos { display: flex; gap: 0.3rem; }
-.review-ocr-photos img { width: 72px; height: 72px; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; }
+
+/* Photos (8.1 사진, 1.14): [영수증 스캔] + [사진첩/파일에서 고르기]; on larger screens the area also takes dropped files. */
+.photo-buttons .btn { flex: 1; }
+.small-line { margin: 0; font-size: 0.85rem; }
+@media (min-width: 640px) {
+  .receipt-files { border: 2px dashed var(--line); border-radius: var(--radius); padding: 0.75rem; }
+  .photo-buttons .btn { flex: none; }
+}
+.receipt-files.over { border-color: var(--primary); background: #eef4ff; }
+
+/* 6.10 own-claim notice: one line + buttons. */
+.own-dup-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.25rem 0; }
+.own-dup-notice.ask { background: #fff7e0; border: 1px solid #f0c36d; border-radius: 8px; padding: 0.5rem 0.75rem; }

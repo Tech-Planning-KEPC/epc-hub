@@ -19,13 +19,12 @@ const addressSchema = z.object({
 });
 
 export const fileRefSchema = z.union([
-  // colorKeep = [컬러로 보관] for a new photo (6.11; default false = greyscale archive). Ignored for PDFs.
+  // colorKeep: the removed [컬러로 보관] option (6.11, 1.14 Q46). Still accepted so older screens keep working, but
+  // ignored: every photo is archived greyscale, and normalizeForm drops it.
   z.object({ slotId: z.string().regex(/^s_[A-Za-z0-9_-]{8,30}$/), colorKeep: z.boolean().optional() }),
   z.object({ fileId: z.string().regex(/^f_[A-Za-z0-9_-]{8,60}$/) }),
 ]);
 export type FileRef = z.infer<typeof fileRefSchema>;
-/** [컬러로 보관] of a file reference (only new uploads can choose; existing files keep their archive copy). */
-export const colorKeepOf = (f: FileRef) => "slotId" in f && f.colorKeep === true;
 
 export const receiptInputSchema = z.object({
   receiptId: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/),
@@ -213,7 +212,8 @@ export function validateForm(input: ClaimFormInput, today = pacificDate(new Date
       noMerchant,
       merchantKey,
       receiptAmountCents: receiptAmountCents ?? 0,
-      files: r.files,
+      // colorKeep is dropped (1.14): it no longer changes processing, so it must not change the submission key either.
+      files: r.files.map((f) => ("slotId" in f ? { slotId: f.slotId } : { fileId: f.fileId })),
       allocations,
       claimedCents,
       partialReason: partialReason || null,

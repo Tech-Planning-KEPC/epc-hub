@@ -33,9 +33,9 @@ import {
   type PinnedSlot,
   type SuggestResponse,
 } from "./model";
-import { consentOk, draftOk, gateCheck, readGate, slotsOk, type GateSnapshot } from "./gate";
+import { consentGenOf, consentOk, draftOk, gateCheck, readGate, slotsOk, type GateSnapshot } from "./gate";
 import { hitEntryLimit, prepareUsage } from "./quota";
-import { getOcrSettings } from "./settings";
+import { getOcrSettings, implicitConsent } from "./settings";
 import { PrepError, prepareImages } from "./prep";
 import { inferClient, inferConfigured } from "./inferClient";
 import { validateResult } from "./validate";
@@ -47,7 +47,9 @@ const runRefSchema = z.string().regex(RUN_REF_RE);
 const runIdSchema = z.string().regex(/^u_[A-Za-z0-9_-]{8,40}$/);
 
 export const suggestSchema = z.discriminatedUnion("mode", [
-  z.object({ mode: z.literal("start"), draftId: draftIdSchema, slotIds, requestId: ocrRequestIdSchema, consentGen: z.number().int().min(0) }),
+  // consentGen: the screen's consent generation. Only used in explicit consent mode (missing there = stale); ignored in
+  // implicit mode (1.14 default), where the screen may leave it out.
+  z.object({ mode: z.literal("start"), draftId: draftIdSchema, slotIds, requestId: ocrRequestIdSchema, consentGen: z.number().int().min(0).optional() }),
   z.object({ mode: z.literal("status"), draftId: draftIdSchema, slotIds, runRef: runRefSchema.nullable().optional(), requestId: ocrRequestIdSchema.optional() }),
   z.object({
     mode: z.literal("retry"),
@@ -78,7 +80,7 @@ function assertDistinct(ids: string[]) {
 
 const currentSpec = (snap: Pick<GateSnapshot, "settings" | "consent">): CurrentSpec => ({
   settingsGen: snap.settings.generation,
-  consentGen: snap.consent?.consentGen ?? -1,
+  consentGen: consentGenOf(snap),
   specHash: specHashOf(snap.settings),
 });
 
@@ -98,7 +100,7 @@ export async function statusMode(uid: string, ip: string, data: Extract<SuggestI
   assertDraft(snap.draft, uid, data.draftId, nowMs);
   if (!slotsOk(snap, { uid, draftId: data.draftId, slotIds: data.slotIds, nowMs, pins: null })) slotUnavailable();
   if (!settings.enabled) return bare(reqId, "disabled");
-  if (!consentOk(snap.consent, null)) return bare(reqId, "stale");
+  if (!implicitConsent(settings) && !consentOk(snap.consent, null)) return bare(reqId, "stale");
   const cur = currentSpec(snap);
   const paths = snap.slots.map((s) => s!.path);
   const setKey = slotSetKeyOf(paths);
@@ -178,7 +180,8 @@ async function reserve(
       slotIds: data.slotIds,
       nowMs,
       pins,
-      consentGen: data.mode === "start" ? data.consentGen : null,
+      // -1 never matches a consent record: an explicit-mode start without the screen's gen is stale.
+      consentGen: data.mode === "start" ? data.consentGen ?? -1 : null,
       settingsGen: null,
       specHash: null,
     });

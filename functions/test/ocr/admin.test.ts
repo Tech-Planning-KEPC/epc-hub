@@ -59,6 +59,9 @@ describe("adminUpdateOcrSettings", () => {
     expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ model: "gemini-ultra" })))).toBe("ocr_model_operator_only");
     expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ model: "gemini-3.1-flash-lite" })))).toBe("ocr_model_operator_only");
     expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ promptVersion: "ocr-prompt-v1", enabled: true })))).toBe("ocr_model_operator_only");
+    // 1.14: the consent mode is operator-only too.
+    expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ consentMode: "explicit" })))).toBe("ocr_consent_mode_operator_only");
+    expect(await errReason(OH.adminUpdateOcrSettings(asAdmin({ consentMode: "implicit", enabled: true })))).toBe("ocr_consent_mode_operator_only");
     expect((await db.doc("settings/ocr").get()).exists).toBe(false);
     expect(await OH.adminUpdateOcrSettings(asAdmin({ dailyLimit: 1000, monthlyLimit: 10000 }))).toMatchObject({ settings: { dailyLimit: 1000, monthlyLimit: 10000 } });
   });
@@ -85,6 +88,27 @@ describe("adminUpdateOcrSettings", () => {
     // The seed rerun never moves it back.
     expect(await seedOcrSettings(db)).toEqual({ created: false });
     expect((await getOcrSettings()).generation).toBe(6);
+  });
+
+  it("operator consent mode change (1.14): seed default implicit, validated, +1 only on a real change, audited; admin changes keep it", async () => {
+    await seedOcrSettings(db);
+    expect((await db.doc("settings/ocr").get()).get("consentMode")).toBe("implicit");
+    await expect(operatorSetOcrModel({ consentMode: "maybe", operator: "op@kepc.org" })).rejects.toThrow(/unknown consent mode/);
+    expect(await operatorSetOcrModel({ consentMode: "implicit", operator: "op@kepc.org" })).toMatchObject({ changed: [] });
+    expect((await getOcrSettings()).generation).toBe(1);
+    expect(await operatorSetOcrModel({ consentMode: "explicit", operator: "op@kepc.org", dryRun: true })).toMatchObject({ changed: ["consentMode"], after: { generation: 2 } });
+    expect((await getOcrSettings()).consentMode).toBe("implicit");
+    expect(await operatorSetOcrModel({ consentMode: "explicit", operator: "op@kepc.org" })).toMatchObject({
+      changed: ["consentMode"],
+      before: { consentMode: "implicit", generation: 1 },
+      after: { consentMode: "explicit", generation: 2 },
+    });
+    expect(await getOcrSettings()).toMatchObject({ consentMode: "explicit", generation: 2 });
+    const audits = await db.collection("auditLogs").where("action", "==", "ocr.settings.operator").get();
+    expect(audits.docs.map((d) => d.get("details.changed"))).toEqual([["consentMode"]]);
+    // An admin on/off change leaves the consent mode alone.
+    await OH.adminUpdateOcrSettings(asAdmin({ enabled: true }));
+    expect(await getOcrSettings()).toMatchObject({ enabled: true, consentMode: "explicit", generation: 3 });
   });
 
   it("adminGetOcrSettings shows the settings, limits and this Pacific day/month usage", async () => {

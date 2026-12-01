@@ -27,8 +27,6 @@ export interface UiFile {
   previewUrl?: string;
   status: "uploading" | "done" | "error";
   error?: string;
-  /** [컬러로 보관] for a new photo (6.11). Default false = the server stores a greyscale copy. */
-  colorKeep?: boolean;
   /** Object generation from the upload response (metadata.generation): part of the attachment fingerprint (6.9.2). */
   generation?: string;
 }
@@ -57,7 +55,7 @@ export interface UiReceipt {
    * exception reason. Cleared whenever the date, amount or merchant changes. Optional so older stored drafts load.
    */
   duplicateAck?: OwnDupAck | null;
-  /** 6.9 auto-read state of the card (provenance per field, last read, request bookkeeping). Never stored on the device. */
+  /** 6.9 auto-read bookkeeping of the card (invisible auto-fill marks, request ids). Never stored on the device. */
   ocr?: ReceiptOcr | null;
 }
 
@@ -92,20 +90,15 @@ export const koreanDate = (d: string | null) => {
 const matchLabel = (m: OwnCheckResult["matches"][number]) =>
   `${m.claimNo}(${m.submittedOn ? `${koreanDate(m.submittedOn)} 제출, ` : ""}${PROGRESS_TEXT[m.progress]})`;
 
-/** Notice text of 6.10 처리 흐름 5 (previous merchant is never shown). */
+/** Notice text of 6.10 처리 흐름 5, one short line (8.1 화면 문구 원칙; previous merchant is never shown). */
 export function ownDupNotice(o: OwnCheckResult): { lines: string[]; ask: boolean } | null {
   if (o.status === "invalid") return null;
   if (o.status === "unchecked") return { lines: ["본인 청구 확인을 하지 못했습니다. 제출 때 다시 확인합니다."], ask: false };
   if (!o.matches.length) return o.partial ? { lines: ["일부만 확인했습니다. 제출 때 다시 확인합니다."], ask: false } : null;
   const what = o.matches.every((m) => m.strength === "weak") ? "날짜·금액이 같습니다(한쪽이 상호 없음)" : "날짜·상호·금액이 같습니다";
-  const lines =
-    o.matches.length === 1
-      ? [`이전에 청구한 ${matchLabel(o.matches[0])}의 영수증과 ${what}.`]
-      : [`이전에 청구한 ${o.matches.map(matchLabel).join(", ")}의 영수증과 ${what}.`];
-  if (o.partial) lines.unshift("확인한 범위에서 찾은 일치입니다. 일부만 확인했습니다.");
-  else if (o.more && o.more > 0) lines.push(`외 ${o.more}건이 더 있습니다.`);
-  lines.push("같은 영수증이면 빼 주세요.");
-  return { lines, ask: true };
+  // "외 N건" only when the check was complete; a partial check says so without a count.
+  const extra = o.partial ? " (일부만 확인)" : o.more && o.more > 0 ? ` (외 ${o.more}건)` : "";
+  return { lines: [`이전에 청구한 ${o.matches.map(matchLabel).join(", ")}의 영수증과 ${what}.${extra}`], ask: true };
 }
 
 /** Card values the own-claim check depends on; a different signature means the old result no longer applies. */
@@ -126,8 +119,8 @@ export function withOwnDupReset(r: UiReceipt, patch: Partial<UiReceipt>): UiRece
 }
 
 /**
- * The same 6.10 처리 흐름 6 rule for changes made outside the card's own inputs (auto-read fill, [사진과 일치, 적용],
- * photo change / switch off clearing auto values): when date, amount or merchant changed, [계속 청구] is cleared.
+ * The same 6.10 처리 흐름 6 rule for changes made outside the card's own inputs (auto-read fill, photo change
+ * replacing or clearing auto-filled values): when date, amount or merchant changed, [계속 청구] is cleared.
  */
 export function ownDupResetAfter(prev: UiReceipt, next: UiReceipt): UiReceipt {
   if (next === prev || !next.duplicateAck || ownDupSignature(prev) === ownDupSignature(next)) return next;
@@ -272,7 +265,7 @@ export function toServerForm(f: UiForm) {
       merchant: r.noMerchant ? null : r.merchant,
       noMerchant: r.noMerchant,
       receiptAmount: r.receiptAmount,
-      files: r.files.map((x) => (x.kind === "existing" ? { fileId: x.fileId! } : { slotId: x.slotId!, colorKeep: !!x.colorKeep })),
+      files: r.files.map((x) => (x.kind === "existing" ? { fileId: x.fileId! } : { slotId: x.slotId! })),
       allocations: r.allocations.map((a) => ({
         itemCode: a.itemCode,
         description: a.description,
@@ -297,8 +290,8 @@ export function toServerForm(f: UiForm) {
 }
 
 /**
- * Text-only copy for device storage (no files, no exception or [계속 청구] reasons). Only confirmed values are kept:
- * auto-read values not yet confirmed or needing a new check, and the read results, are dropped (6.9.1 기기 임시 저장).
+ * Text-only copy for device storage (no files, no exception or [계속 청구] reasons). Form values are kept as they are,
+ * auto-filled ones included; no auto-read bookkeeping (6.9.1 기기 임시 저장).
  */
 export function textOnly(f: UiForm): UiForm {
   return { ...f, receipts: f.receipts.map((r) => ({ ...storableReceipt(r), files: [], exceptionReason: null, duplicateAck: null })) };

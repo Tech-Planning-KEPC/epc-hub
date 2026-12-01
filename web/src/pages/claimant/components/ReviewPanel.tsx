@@ -1,10 +1,10 @@
 // Review screen (design.md 8.1 step 7): the check payee and where it goes, shown large, then submit.
-// Cards that used auto-read values show their photo thumbnails next to the values (6.9.1 제출 전 막기); cards with
-// an own-claim notice show it with the [계속 청구] reason (6.10). Dates are shown as "2026년 3월 4일".
+// Cards with an own-claim notice show it with the [계속 청구] reason (6.10). Dates are shown as "2026년 3월 4일".
+// Auto-read values are plain values here like any other (6.9.1, 1.14).
 import { formatCents, parseDollarsToCents } from "@shared/money";
 import type { PubCommittee } from "../lib/codes";
 import { allocationAmounts, claimedCents, ownDupNotice, totalCents, type OwnCheckResult, type UiForm } from "../lib/formModel";
-import { cardsNeedingConfirm, hadAutoValues, isMixedCard, koreanDateText, readablePhotos } from "../lib/ocrState";
+import { koreanDateText } from "../lib/ocrState";
 
 interface Props {
   /** Current 6.10 own-claim results per card (from the form screen). */
@@ -19,7 +19,6 @@ interface Props {
 }
 
 export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, error, ownDup }: Props) {
-  const toConfirm = cardsNeedingConfirm(form);
   const committee = codes.find((c) => c.code === form.committeeCode);
   const dept = committee?.departments.find((d) => d.code === form.departmentCode);
   const itemName = (code: string) => dept?.items.find((i) => i.code === code)?.name ?? "";
@@ -43,25 +42,8 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
         </div>
         {form.receipts.map((r, i) => {
           const own = ownDup?.[r.receiptId] ? ownDupNotice(ownDup[r.receiptId]!) : null;
-          const auto = hadAutoValues(r);
-          const photos = auto ? readablePhotos(r).filter((f) => f.previewUrl) : [];
           return (
           <div key={r.receiptId} className="review-receipt">
-            {auto && (
-              <div className="review-ocr" aria-label={`영수증 ${i + 1} 사진과 값`}>
-                <div className="review-ocr-photos">
-                  {photos.map((f, j) => (
-                    <img key={f.key} src={f.previewUrl} alt={`영수증 ${i + 1} 사진 ${j + 1}`} />
-                  ))}
-                </div>
-                <div>
-                  <div className="muted">자동 입력을 사진과 확인한 값{isMixedCard(r) ? " (새 사진에서 읽은 값)" : ""}</div>
-                  <div>금액 {formatCents(parseDollarsToCents(r.receiptAmount) ?? 0)}</div>
-                  <div>날짜 {koreanDateText(r.receiptDate)}</div>
-                  <div>상호 {r.noMerchant ? "[상호 없음]" : r.merchant}</div>
-                </div>
-              </div>
-            )}
             <div className="row">
               <strong>영수증 {i + 1}</strong>
               <span className="muted">{koreanDateText(r.receiptDate)}</span>
@@ -79,7 +61,7 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
             <div className="muted">
               파일 {r.files.length}개 · 청구 {formatCents(claimedCents(r))}
               {claimedCents(r) < (parseDollarsToCents(r.receiptAmount) ?? 0) && ` (일부만 청구: ${r.partialReason})`}
-              {r.exceptionReason && ` · 다른 영수증 예외 요청: ${r.exceptionReason}`}
+              {r.exceptionReason && ` · 다른 영수증 사유: ${r.exceptionReason}`}
             </div>
             {own && (
               <div className="own-dup-notice muted">
@@ -105,17 +87,12 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
           </span>
         </div>
       </section>
-      {toConfirm.length > 0 && (
-        <div className="card warn" role="alert">
-          확인이 필요한 영수증 {toConfirm.length}개 · [고치기]를 눌러 표시된 카드에서 [사진과 확인했습니다]를 눌러 주세요.
-        </div>
-      )}
       {error && <div className="card error">{error}</div>}
       <div className="action-bar">
         <button className="btn" onClick={onBack} disabled={busy}>
           고치기
         </button>
-        <button className="btn primary big" onClick={onSubmit} disabled={busy || toConfirm.length > 0}>
+        <button className="btn primary big" onClick={onSubmit} disabled={busy}>
           {busy ? "제출하는 중…" : submitLabel}
         </button>
       </div>
