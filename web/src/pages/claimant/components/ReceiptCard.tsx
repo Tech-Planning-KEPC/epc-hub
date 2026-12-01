@@ -349,9 +349,9 @@ export function ReceiptCard(p: Props) {
           {r.allocations.map((a, i) => (
             <div key={a.key} className={`alloc${p.unavailableItems.has(a.itemCode) ? " alloc-bad" : ""}`}>
               <div className="field">
-                <label>{r.allocations.length > 1 ? `항목 ${i + 1}` : "항목"}</label>
-                <select value={a.itemCode} onChange={(e) => setAlloc(i, { itemCode: e.target.value })}>
-                  <option value="">항목을 고르세요</option>
+                <label>{r.allocations.length > 1 ? `지출 항목 ${i + 1}` : "지출 항목"}</label>
+                <select value={a.itemCode} disabled={p.items.length === 0} onChange={(e) => setAlloc(i, { itemCode: e.target.value })}>
+                  <option value="">{p.items.length === 0 ? "먼저 위쪽에서 부서를 고르세요" : "지출 항목을 고르세요"}</option>
                   {p.unavailableItems.has(a.itemCode) && <option value={a.itemCode}>{a.itemCode} (지금은 청구할 수 없음)</option>}
                   {p.items.map((it) => (
                     <option key={it.code} value={it.code}>{it.code} {it.name}</option>
