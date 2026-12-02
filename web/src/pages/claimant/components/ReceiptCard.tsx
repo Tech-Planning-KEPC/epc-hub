@@ -324,7 +324,7 @@ export function ReceiptCard(p: Props) {
               </div>
             </>
           )}
-          {p.ocrHint && <p className="muted small-line">사진에서 날짜·상호·금액을 자동으로 읽습니다.</p>}
+          {p.ocrHint && <p className="muted small-line">AI로 날짜·상호·금액을 추출합니다.</p>}
           {has("files") && <span className="err">{problems.find((x) => x.field === "files")?.text}</span>}
         </div>
 
