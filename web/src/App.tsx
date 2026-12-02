@@ -7,19 +7,24 @@ import { routes as duplicatesRoutes } from "./pages/duplicates/routes";
 import { routes as workflowRoutes } from "./pages/workflow/routes";
 import { routes as paymentsRoutes } from "./pages/payments/routes";
 import { SessionProvider } from "./lib/session";
+import { AppHeader, LinkButton } from "./ui";
 
 // URL map: see functions/src/shared/urls.ts (PATHS). Each module adds its own routes in pages/<module>/routes.tsx.
 
+/** Home `/` (design 8.3.4 ①): centered logo, title, the two claimant actions, staff login link. Nothing else. */
 function Home() {
   return (
-    <main className="page narrow">
-      <h1>임마누엘장로교회 지출청구</h1>
-      <div className="stack">
-        <Link className="btn primary big" to="/claim/new">지출 청구서 작성하기</Link>
-        <Link className="btn big" to="/claim/view">내 청구 확인하기</Link>
-        <Link className="btn ghost" to="/login">부장·위원장·재정부·관리자 로그인</Link>
-      </div>
-    </main>
+    <div className="home-page">
+      <main className="home-main">
+        <AppHeader variant="home" />
+        <h1>온라인 지출 청구</h1>
+        <div className="home-actions">
+          <LinkButton variant="primary" size="lg" block to="/claim/new">지출 청구서 작성하기</LinkButton>
+          <LinkButton variant="secondary" block to="/claim/view">내 청구 확인하기</LinkButton>
+        </div>
+      </main>
+      <Link className="home-staff-link" to="/login">부장·위원장·재정부 로그인 <span aria-hidden="true">›</span></Link>
+    </div>
   );
 }
 

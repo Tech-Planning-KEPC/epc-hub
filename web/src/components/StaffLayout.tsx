@@ -1,65 +1,174 @@
-// Layout for logged-in position accounts. Wrap staff pages with <StaffLayout allow={[...]}>.
-// Redirects to /login when there is no staff session. Menu items depend on account type.
+// Layout for logged-in position accounts (design 8.3.4 ⑩, 8.3.4-1 역할별 메뉴). Wrap staff pages with
+// <StaffLayout allow={[...]}>. Redirects to /login when there is no staff session.
+// Phone (< 640px): top bar (logo, or the square mark at <= 420px; name/initial menu with 내 정보·로그아웃) and a
+// bottom tab bar (max 4 tabs; the last one may be a menu listing the rest). The tab bar hides while the
+// on-screen keyboard is open. Larger screens: the top bar shows every menu link of the role.
 import type { ReactNode } from "react";
-import { Link, NavLink, Navigate, useLocation } from "react-router-dom";
+import { NavLink, Navigate, useLocation } from "react-router-dom";
 import type { AccountType } from "@shared/constants";
 import { PATHS } from "@shared/urls";
 import { useSession } from "../lib/session";
+import { ChurchLogo, Icon, LOGO_LABEL_ADMIN, LOGO_LABEL_QUEUE, Menu, Spinner, useKeyboardOpen, type IconName, type MenuItem } from "../ui";
 
-interface MenuItem {
+// Same values as AdminHomePage.ADMIN_QR_PATH / AdminOcrSettings.ADMIN_OCR_PATH (kept literal to avoid
+// importing page modules into the layout).
+const ADMIN_QR_PATH = "/admin/qr";
+const ADMIN_OCR_PATH = "/admin/ocr";
+
+interface Dest {
   to: string;
   label: string;
-  types: AccountType[];
 }
 
-const MENU: MenuItem[] = [
-  { to: PATHS.approverQueue, label: "결재 대기", types: ["dept", "chair", "finance", "admin"] },
-  { to: PATHS.approverHistory, label: "청구 이력", types: ["dept", "chair", "finance", "admin"] },
-  { to: PATHS.committeeDepartments, label: "우리 위원회 부서", types: ["chair", "admin"] },
-  { to: PATHS.registrations, label: "등록 승인", types: ["chair", "admin"] },
-  { to: PATHS.financePayments, label: "수표 발송", types: ["finance"] },
-  { to: PATHS.financeCodes, label: "항목 코드", types: ["finance"] },
-  { to: PATHS.financeAliases, label: "상호 별칭", types: ["finance"] },
-  { to: PATHS.financeCsv, label: "CSV", types: ["finance", "admin"] },
-  { to: PATHS.adminHome, label: "관리자 홈", types: ["admin"] },
-  { to: PATHS.adminAccounts, label: "계정", types: ["admin"] },
-  { to: PATHS.adminCodes, label: "위원회·부서", types: ["admin"] },
-  { to: PATHS.adminQueue, label: "관리자 대기열", types: ["admin"] },
-  { to: PATHS.adminMail, label: "메일 설정", types: ["admin"] },
-  { to: PATHS.adminMailJobs, label: "발송 실패", types: ["admin"] },
-  { to: PATHS.adminAudit, label: "감사 기록", types: ["admin", "finance"] },
-  { to: PATHS.me, label: "내 정보", types: ["dept", "chair", "finance", "admin"] },
-];
+const D = {
+  queue: { to: PATHS.approverQueue, label: "결재 대기" },
+  history: { to: PATHS.approverHistory, label: "청구 이력" },
+  committee: { to: PATHS.committeeDepartments, label: "우리 위원회 부서" },
+  registrations: { to: PATHS.registrations, label: "등록 승인" },
+  payments: { to: PATHS.financePayments, label: "수표 발송" },
+  financeCodes: { to: PATHS.financeCodes, label: "항목 코드" },
+  aliases: { to: PATHS.financeAliases, label: "상호 별칭" },
+  csv: { to: PATHS.financeCsv, label: "CSV" },
+  adminHome: { to: PATHS.adminHome, label: "관리자 홈" },
+  accounts: { to: PATHS.adminAccounts, label: "계정" },
+  adminCodes: { to: PATHS.adminCodes, label: "위원회·부서" },
+  adminQueue: { to: PATHS.adminQueue, label: "관리자 대기열" },
+  mail: { to: PATHS.adminMail, label: "메일 설정" },
+  mailJobs: { to: PATHS.adminMailJobs, label: "발송 실패" },
+  ocr: { to: ADMIN_OCR_PATH, label: "자동 읽기" },
+  qr: { to: ADMIN_QR_PATH, label: "QR" },
+  audit: { to: PATHS.adminAudit, label: "감사 기록" },
+  me: { to: PATHS.me, label: "내 정보" },
+} satisfies Record<string, Dest>;
+
+/** Desktop top menu: every destination of the role, in this order. */
+const TOP_MENU: Record<AccountType, Dest[]> = {
+  dept: [D.queue, D.history, D.me],
+  chair: [D.queue, D.history, D.committee, D.registrations, D.me],
+  finance: [D.queue, D.payments, D.history, D.financeCodes, D.aliases, D.csv, D.audit, D.me],
+  admin: [
+    D.adminHome, D.queue, D.history, D.adminQueue, D.accounts, D.registrations, D.adminCodes, D.committee,
+    D.mail, D.mailJobs, D.ocr, D.qr, D.csv, D.audit, D.me,
+  ],
+};
+
+/** A phone tab: a link, or a menu ("더보기", "위원회") listing more links. `short` is the visible text when it
+ *  differs from the full name (the accessible name stays the full label, e.g. "수표" → "수표 발송"). */
+type Tab =
+  | { kind: "link"; dest: Dest; icon: IconName; short?: string }
+  | { kind: "menu"; label: string; icon: IconName; items: Dest[] };
+
+const TABS: Record<AccountType, Tab[]> = {
+  dept: [
+    { kind: "link", dest: D.queue, icon: "inbox" },
+    { kind: "link", dest: D.history, icon: "list" },
+    { kind: "link", dest: D.me, icon: "user" },
+  ],
+  chair: [
+    { kind: "link", dest: D.queue, icon: "inbox" },
+    { kind: "link", dest: D.history, icon: "list" },
+    { kind: "menu", label: "위원회", icon: "users", items: [D.registrations, D.committee] },
+    { kind: "link", dest: D.me, icon: "user" },
+  ],
+  finance: [
+    { kind: "link", dest: D.queue, icon: "inbox" },
+    { kind: "link", dest: D.payments, icon: "check-card", short: "수표" },
+    { kind: "link", dest: D.history, icon: "list" },
+    { kind: "menu", label: "더보기", icon: "more-horizontal", items: [D.financeCodes, D.aliases, D.csv, D.audit, D.me] },
+  ],
+  admin: [
+    { kind: "link", dest: D.adminHome, icon: "home", short: "관리 홈" },
+    { kind: "link", dest: D.adminQueue, icon: "inbox", short: "대기열" },
+    { kind: "link", dest: D.history, icon: "list" },
+    {
+      kind: "menu", label: "더보기", icon: "more-horizontal",
+      items: [D.queue, D.accounts, D.registrations, D.adminCodes, D.committee, D.mail, D.mailJobs, D.ocr, D.qr, D.csv, D.audit, D.me],
+    },
+  ],
+};
+
+/** First letter of the holder name (or account label) for the phone initial circle. */
+export function initialOf(name: string): string {
+  return Array.from(name.trim())[0] ?? "?";
+}
 
 export function StaffLayout({ allow, children }: { allow?: AccountType[]; children: ReactNode }) {
   const { loading, account, logout } = useSession();
   const loc = useLocation();
-  if (loading) return <main className="page">불러오는 중…</main>;
+  const keyboardOpen = useKeyboardOpen();
+  if (loading) {
+    return (
+      <main className="page">
+        <Spinner /> 불러오는 중…
+      </main>
+    );
+  }
   if (!account) return <Navigate to={PATHS.login} replace state={{ from: loc.pathname }} />;
-  const items = MENU.filter((m) => m.types.includes(account.accountType));
+
+  const type = account.accountType;
+  const isAdmin = type === "admin";
+  const display = account.holderName ?? account.label;
+  const full = account.holderName ? `${account.label} · ${account.holderName}` : account.label;
+  const isHere = (to: string) => loc.pathname === to;
+  const nameMenu: MenuItem[] = [
+    { heading: full },
+    { label: <><Icon name="user" />내 정보</>, to: PATHS.me, current: isHere(PATHS.me) },
+    { label: <><Icon name="logout" />로그아웃</>, onSelect: () => void logout() },
+  ];
+
   return (
-    <>
+    <div className={keyboardOpen ? "staff-shell keyboard-open" : "staff-shell"}>
       <header className="topbar no-print">
-        <Link to={PATHS.approverQueue} className="brand">지출청구</Link>
-        <nav>
-          {items.map((m) => (
-            <NavLink key={m.to} to={m.to} end className="btn ghost">
-              {m.label}
-            </NavLink>
-          ))}
-        </nav>
-        <span className="spacer" />
-        <span className="muted">
-          {account.label}
-          {account.holderName ? ` · ${account.holderName}` : ""}
-        </span>
-        <button className="btn" onClick={() => void logout()}>로그아웃</button>
+        <div className="topbar-inner">
+          <ChurchLogo
+            linkTo={isAdmin ? PATHS.adminHome : PATHS.approverQueue}
+            linkLabel={isAdmin ? LOGO_LABEL_ADMIN : LOGO_LABEL_QUEUE}
+            markBelow={420}
+          />
+          <nav className="topbar-nav" aria-label="주 메뉴">
+            {TOP_MENU[type].map((m) => (
+              <NavLink key={m.to} to={m.to} end className="topbar-link">
+                {m.label}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="topbar-end">
+            <Menu
+              label={`${display} 메뉴`}
+              triggerClassName="ui-menu-trigger topbar-name"
+              trigger={
+                <>
+                  <span className="topbar-initial" aria-hidden="true">{initialOf(display)}</span>
+                  <span className="topbar-name-text">{display}</span>
+                  <Icon name="chevron-down" />
+                </>
+              }
+              items={nameMenu}
+            />
+          </div>
+        </div>
       </header>
-      {allow && !allow.includes(account.accountType) ? (
-        <main className="page">이 화면을 볼 권한이 없습니다.</main>
-      ) : (
-        children
-      )}
-    </>
+      <nav className="tabbar no-print" aria-label="주 메뉴">
+        {TABS[type].map((t) =>
+          t.kind === "link" ? (
+            <NavLink key={t.dest.to} to={t.dest.to} end className="tab" aria-label={t.short ? t.dest.label : undefined}>
+              <Icon name={t.icon} />
+              <span className="tab-label">{t.short ?? t.dest.label}</span>
+            </NavLink>
+          ) : (
+            <Menu
+              key={t.label}
+              label={t.label}
+              up
+              triggerClassName="tab"
+              active={t.items.some((d) => isHere(d.to))}
+              trigger={<><Icon name={t.icon} /><span className="tab-label">{t.label}</span></>}
+              items={t.items.map((d) => ({ label: d.label, to: d.to, current: isHere(d.to) }))}
+            />
+          ),
+        )}
+      </nav>
+      {allow && !allow.includes(type) ? <main className="page">이 화면을 볼 권한이 없습니다.</main> : children}
+    </div>
   );
 }
