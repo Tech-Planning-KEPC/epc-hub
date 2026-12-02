@@ -34,3 +34,4 @@ tests/e2e/playwright-report/
 !functions/.env.epc-claims-dev
 !functions/.env.epc-claims-prod
 firebase.dev-rules.json
+tests/e2e/test-results-screens/

@@ -42,7 +42,7 @@ interface Current {
 const overlay: React.CSSProperties = {
   position: "fixed",
   inset: 0,
-  background: "rgba(0,0,0,0.85)",
+  background: "#111",
   zIndex: 1000,
   display: "flex",
   flexDirection: "column",
