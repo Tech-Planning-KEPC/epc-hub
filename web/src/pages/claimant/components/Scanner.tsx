@@ -3,9 +3,10 @@
 // Used for both [영수증 스캔] (camera, `source: "camera"`) and photos picked from the album/files or dropped
 // (`source: "file"`, one scanner per photo; 8.1 사진 (1.14)).
 // Flow per page: a photo → corners found automatically on a small copy (falls back to
-// the whole photo) → perspective-corrected crop shown as a greyscale preview (display only; the upload is the
-// colour crop and the server processes it once, 6.11) → [모서리 조정] [원래 사진 보기] [다시 찍기]
-// [다음 장 추가] (up to the card's remaining slots, max 3) [완료]. All canvases are released on close.
+// the whole photo) → the corner editor is the default view (design Q55: no separate [모서리 조정] button), with
+// [원래 사진 보기] [다시 찍기 | 다시 고르기] [다음 장 추가] (camera and album, up to the card's remaining slots,
+// max 3) [완료]. [완료]/[다음 장 추가] crop the page with the current corners (the upload is the colour crop; the
+// server makes the greyscale copy once, 6.11). All canvases are released on close.
 //
 // Phase 2 hook (실시간 미리 보기·자동 촬영, after real-device checks): a `LiveCapture` step would replace the
 // camera <input> below with getUserMedia preview + per-frame detectCorners on low-res frames, and hand the
@@ -15,7 +16,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Reac
 import { createPortal } from "react-dom";
 import { trapTab } from "../../../ui/focus";
 import { dist, clampPt, fitBox, fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
-import { detectCorners, drawGrayPreview, exportPage, loadSource, releaseSource, warpCanvas, type ScanSource } from "../lib/scanImage";
+import { detectCorners, exportPage, loadSource, releaseSource, type ScanSource } from "../lib/scanImage";
 import { releaseCanvas } from "../lib/images";
 
 export const LIVE_SCAN_ENABLED = false;
@@ -31,7 +32,7 @@ export interface ScannerProps {
   onClose: () => void;
 }
 
-type View = "result" | "adjust" | "original";
+type View = "adjust" | "original";
 
 interface Current {
   src: ScanSource;
@@ -56,7 +57,7 @@ const bar: React.CSSProperties = { display: "flex", flexWrap: "wrap", gap: "0.5r
 export default function Scanner(p: ScannerProps) {
   const [cur, setCur] = useState<Current | null>(null);
   const [pages, setPages] = useState<File[]>([]);
-  const [view, setView] = useState<View>("result");
+  const [view, setView] = useState<View>("adjust");
   const [busy, setBusy] = useState<string | null>("사진을 읽는 중…");
   const [note, setNote] = useState<string | null>(null);
   const camRef = useRef<HTMLInputElement>(null);
@@ -112,8 +113,8 @@ export default function Scanner(p: ScannerProps) {
       if (closed.current) return releaseSource(src);
       const found = detectCorners(src);
       setCurrent({ src, quad: found ?? fullQuad(src.view.width, src.view.height), detected: !!found, file });
-      setView("result");
-      if (!found) setNote("모서리를 찾지 못했습니다. [모서리 조정]으로 맞춰 주세요.");
+      setView("adjust");
+      setNote(found ? null : "모서리를 찾지 못했습니다. 네 모서리를 끌어 맞춰 주세요.");
     } catch {
       // The browser cannot decode it here (e.g. HEIC): use the photo as it is; the normal upload path explains.
       if (!closed.current) p.onDone([...before, file]);
@@ -162,7 +163,8 @@ export default function Scanner(p: ScannerProps) {
   }
 
   const camera = (p.source ?? "camera") === "camera";
-  const canAddPage = camera && pages.length + 1 < p.maxPages;
+  const canAddPage = pages.length + 1 < p.maxPages;
+  const cornersOk = !!cur && isConvexQuad(cur.quad);
 
   return createPortal(
     <div ref={dialogRef} style={overlay} role="dialog" aria-modal="true" aria-label="영수증 스캔">
@@ -177,7 +179,6 @@ export default function Scanner(p: ScannerProps) {
 
       <div style={stage}>
         {busy && <p aria-live="polite">{busy}</p>}
-        {!busy && cur && view === "result" && <ResultPreview cur={cur} />}
         {!busy && cur && view === "original" && <CanvasView canvas={cur.src.view} label="원래 사진" />}
         {!busy && cur && view === "adjust" && (
           <CornerEditor
@@ -205,28 +206,14 @@ export default function Scanner(p: ScannerProps) {
       <div style={bar}>
         {cur && !busy && (
           <>
-            {view === "adjust" ? (
-              <>
-                <button className="btn" onClick={() => setCurrent({ ...cur, quad: fullQuad(cur.src.view.width, cur.src.view.height) })}>
-                  사진 전체
-                </button>
-                <button className="btn primary" disabled={!isConvexQuad(cur.quad)} onClick={() => setView("result")}>
-                  적용
-                </button>
-              </>
-            ) : (
-              <>
-                <button className="btn" onClick={() => setView("adjust")}>모서리 조정</button>
-                <button className="btn" onClick={() => setView(view === "original" ? "result" : "original")}>
-                  {view === "original" ? "자른 사진 보기" : "원래 사진 보기"}
-                </button>
-                <button className="btn" onClick={() => takePhoto("replace")}>{camera ? "다시 찍기" : "다시 고르기"}</button>
-                {canAddPage && (
-                  <button className="btn" onClick={() => takePhoto("next")}>다음 장 추가</button>
-                )}
-                <button className="btn primary" onClick={() => void done()}>완료</button>
-              </>
+            <button className="btn" onClick={() => setView(view === "original" ? "adjust" : "original")}>
+              {view === "original" ? "모서리 보기" : "원래 사진 보기"}
+            </button>
+            <button className="btn" onClick={() => takePhoto("replace")}>{camera ? "다시 찍기" : "다시 고르기"}</button>
+            {canAddPage && (
+              <button className="btn" disabled={!cornersOk} onClick={() => takePhoto("next")}>다음 장 추가</button>
             )}
+            <button className="btn primary" disabled={!cornersOk} onClick={() => void done()}>완료</button>
           </>
         )}
         {!cur && !busy && (
@@ -260,26 +247,6 @@ function CanvasView({ canvas, label, fill }: { canvas: HTMLCanvasElement; label:
   return <canvas ref={ref} aria-label={label} style={style} />;
 }
 
-/** The perspective-corrected crop as a greyscale-processing preview (display only, 6.11). */
-function ResultPreview({ cur }: { cur: Current }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const t = ref.current;
-    if (!t) return;
-    const warped = warpCanvas(cur.src.view, cur.quad, { short: 1000, long: 1600 });
-    try {
-      drawGrayPreview(warped, t);
-    } finally {
-      releaseCanvas(warped);
-    }
-    return () => releaseCanvas(t);
-  }, [cur.src, cur.quad]);
-  return (
-    <figure style={{ margin: 0, maxHeight: "100%", display: "flex", flexDirection: "column", alignItems: "center" }}>
-      <canvas ref={ref} aria-label="자른 영수증 (흑백 보관 미리 보기)" style={{ maxWidth: "100%", maxHeight: "60vh", background: "#fff" }} />
-    </figure>
-  );
-}
 
 const HANDLE_R = 22; // px on screen (finger-sized)
 
@@ -369,7 +336,8 @@ function CornerEditor({ cur, onChange }: { cur: Current; onChange: (q: Quad) => 
         ))}
       </svg>
       {/* Keyboard / screen-reader access to the corners. */}
-      <div style={{ position: "absolute", left: 0, bottom: "-2.5rem", display: "flex", gap: "0.25rem", flexWrap: "wrap" }}>
+      {/* Hidden until reached with the keyboard, so on touch screens they never cover the bottom buttons. */}
+      <div className="scan-corner-keys" style={{ position: "absolute", left: 0, top: 0, display: "flex", gap: "0.25rem", flexWrap: "wrap" }}>
         {cur.quad.map((_, i) => (
           <button
             key={i}

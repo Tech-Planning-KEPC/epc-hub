@@ -151,7 +151,9 @@ export function ReceiptCard(p: Props) {
   const isPartial = receiptCents !== null && claimed > 0 && claimed < receiptCents;
   const old = r.receiptDate && r.receiptDate < addDays(today, -365);
   const room = LIMITS.filesPerReceipt - r.files.length;
-  const canAddFile = room > 0 && queue.length === 0;
+  // One card = one receipt (design Q55): once a photo or PDF is on the card the scan/pick tiles go away; more pages of
+  // the same receipt come from the scanner's [다음 장 추가], another receipt from [+ 영수증 추가].
+  const canAddFile = r.files.length === 0 && queue.length === 0;
   const infoConflict = p.conflicts.includes("same_info") || p.conflicts.includes("same_info_in_claim");
   const id = (s: string) => `${rid}-${s}`;
 
@@ -299,7 +301,7 @@ export function ReceiptCard(p: Props) {
         </div>
       )}
 
-      {p.ocrHint && (
+      {p.ocrHint && canAddFile && (
         <p className="ocr-note">
           AI로 날짜·상호·금액을 추출합니다.{" "}
           <Button variant="text" className="small-text inline" onClick={() => setPrivacyOpen(true)}>자세히</Button>
@@ -540,7 +542,7 @@ export function ReceiptCard(p: Props) {
             key={job.id}
             initialFile={job.file}
             source={job.source}
-            maxPages={job.source === "camera" ? Math.max(1, room) : 1}
+            maxPages={Math.max(1, room)}
             onDone={(files) => {
               if (files.length) p.onAddFiles(files.slice(0, Math.max(0, room)));
               nextJob();

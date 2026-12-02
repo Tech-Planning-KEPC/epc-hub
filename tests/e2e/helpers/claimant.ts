@@ -50,10 +50,10 @@ export const receiptCard = (page: Page, n: number) => page.locator(`section.rece
 /** The in-page crop editor (8.1 영수증 스캔), opened for every picked photo. */
 export const scannerDialog = (page: Page) => page.getByRole("dialog", { name: "영수증 스캔" });
 
-/** Accept the crop editor's result for the photo it shows ([완료]). */
+/** Accept the photo in the scanner, whose default view is the corner editor (design Q55): press [완료]. */
 export async function finishScan(page: Page) {
   const dlg = scannerDialog(page);
-  await expect(dlg.getByRole("button", { name: "모서리 조정" })).toBeVisible({ timeout: 30_000 });
+  await expect(dlg.getByRole("button", { name: "완료" })).toBeEnabled({ timeout: 30_000 });
   await dlg.getByRole("button", { name: "완료" }).click();
 }
 

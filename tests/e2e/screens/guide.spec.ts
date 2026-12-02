@@ -60,7 +60,7 @@ test("guide screens", async ({ page, browser }, info) => {
   });
   await card.locator('input[type="file"][multiple]').setInputFiles(photo);
   const dlg = scannerDialog(page);
-  await expect(dlg.getByRole("button", { name: "모서리 조정" })).toBeVisible({ timeout: 30_000 });
+  await expect(dlg.getByRole("button", { name: "완료" })).toBeEnabled({ timeout: 30_000 });
   await page.waitForTimeout(800);
   await shot(page, "c06-scan");
   await finishScan(page);

@@ -550,3 +550,7 @@ table.table td.num, table.table th.num { text-align: right; font-variant-numeric
   .page { max-width: none; padding: 0; }
   .staff-shell { padding-bottom: 0; }
 }
+
+/* Scanner: keyboard access to the four corners (Scanner.tsx). Off-screen until one of them has keyboard focus. */
+.scan-corner-keys:not(:focus-within) { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.scan-corner-keys:focus-within { background: rgba(17, 17, 17, 0.85); padding: 0.25rem; border-radius: 8px; }
