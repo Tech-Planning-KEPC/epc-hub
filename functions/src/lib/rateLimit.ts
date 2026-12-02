@@ -2,20 +2,14 @@
 import { db, Timestamp } from "./firebase";
 import { tooMany } from "./errors";
 import { sha256Hex } from "./links";
+import { isDevProject } from "./env";
+
+export { DEV_PROJECT_IDS, isDevProject } from "./env";
 
 export interface Limit {
   key: string; // e.g. `emailCode:addr:${email}` — hashed before use as doc id
   max: number;
   windowSeconds: number;
-}
-
-/** The only projects where dev-only switches apply (design 9.10.1 B): an exact list, never a name pattern. */
-export const DEV_PROJECT_IDS: readonly string[] = ["epc-claims-dev"];
-
-/** True only when the function runs in a listed dev project. A missing or unlisted project id counts as production. */
-export function isDevProject(): boolean {
-  const project = process.env.GCLOUD_PROJECT ?? process.env.GCP_PROJECT ?? "";
-  return DEV_PROJECT_IDS.includes(project);
 }
 
 /**

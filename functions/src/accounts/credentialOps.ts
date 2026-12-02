@@ -2,6 +2,7 @@
 // creates a NEW Auth user per attempt and switches users/{accountId}.authUid to it in one transaction.
 //   start (tx)  -> attempt k pending (tx) -> Auth createUser(uid_k) -> confirmed (tx) -> [admin: TOTP enroll] -> switch (tx)
 // One op per account (credentialControl.opId), one winner per op, epoch guards against reset/quarantine/suspend.
+import { adminTotpOff } from "../lib/env";
 import { closeRedirectHistory } from "../claims/redirect";
 import type { Department } from "../shared/types";
 import type { Transaction } from "firebase-admin/firestore";
@@ -62,6 +63,15 @@ export const parseOperatorToken = (t: string) => {
   const m = /^op\.([A-Za-z0-9_-]{8,64})\.([A-Za-z0-9_-]{20,128})$/.exec(t);
   return m ? { id: m[1], secret: m[2] } : null;
 };
+
+/** Evidence hash of an operator link, as resolveEvidence computes it (dev TOTP-off retry path, 9.10.1 B). */
+export async function operatorEvidenceHash(token: string): Promise<string> {
+  const t = parseOperatorToken(token);
+  if (!t) denied("link_invalid");
+  const rec = (await operatorRecoveryRef(t.id).get()).data();
+  if (!rec || rec.linkHash !== sha256Hex(t.secret)) denied("link_invalid");
+  return sha256Hex(`operator|${t.id}|${rec.linkHash}`);
+}
 
 async function resolveEvidence(ev: EvidenceInput, req: CallableRequest): Promise<ResolvedEvidence> {
   if (ev.kind === "change") {
@@ -287,6 +297,8 @@ export async function runCredentialFlow(ev: EvidenceInput, req: CallableRequest,
     return { stage: "done", accountId: r.accountId, openAssignments: u?.openAssignments ?? 0, opId, opSecret };
   }
   const isAdmin = t1.accountType === "admin";
+  // 9.11 2-1 TOTP enrollment for admins; skipped in a listed dev project with ADMIN_TOTP=off (9.10.1 B).
+  const enrollTotp = isAdmin && !adminTotpOff();
 
   // 9.11 step 2: Auth user for this attempt (never reuse a UID).
   try {
@@ -300,7 +312,7 @@ export async function runCredentialFlow(ev: EvidenceInput, req: CallableRequest,
     const a = op?.attempts.find((x) => x.no === t1.k);
     if (!op || !a || a.status !== "pending" || op.status !== "open") return false;
     tx.update(opRef(opId), { attempts: op.attempts.map((x) => (x.no === t1.k ? { ...x, status: "confirmed", confirmedAt: Timestamp.now() } : x)) });
-    if (isAdmin) {
+    if (enrollTotp) {
       tx.set(authAccountRef(t1.uid), {
         accountId: op.accountId,
         accountType: op.accountType,
@@ -318,7 +330,7 @@ export async function runCredentialFlow(ev: EvidenceInput, req: CallableRequest,
   });
   if (!confirmed) precondition("op_superseded", "다른 요청이 먼저 처리되었습니다. 다시 시도해 주세요.");
 
-  if (isAdmin) {
+  if (enrollTotp) {
     return {
       stage: "enroll_totp",
       accountId: r.accountId,
@@ -395,7 +407,8 @@ export async function switchLogin(opId: string, k: number, callerUid: string | n
     assertState(op.kind, st, op.ref, op.epoch, op.startAuthUid);
     const u = st.u;
     if (u.credentialControl?.opId !== opId || epochOf(u) !== op.epoch) precondition("op_superseded");
-    if (op.accountType === "admin") {
+    const totpOff = adminTotpOff();
+    if (op.accountType === "admin" && !totpOff) {
       if (!callerUid || callerUid !== attempt.uid) denied("totp_login_required");
       if (!enrolling || enrolling.status !== "enrolling" || enrolling.opId !== opId || enrolling.attemptNo !== k) denied("totp_login_required");
       if ((enrolling.enrollingUntil?.toMillis() ?? 0) <= Date.now()) precondition("op_expired");
@@ -425,6 +438,8 @@ export async function switchLogin(opId: string, k: number, callerUid: string | n
       enrollingUntil: null,
       createdAt: FieldValue.serverTimestamp(),
       retiredAt: null,
+      // Dev rules read this (9.10.1 B); production rules and servers never trust it.
+      ...(u.accountType === "admin" && totpOff ? { mfa: "off" as const } : {}),
     });
     if (oldUid && oldUid !== newUid) {
       tx.set(authAccountRef(oldUid), { status: "retired", retiredAt: FieldValue.serverTimestamp(), needsAuthDisable: true }, { merge: true });

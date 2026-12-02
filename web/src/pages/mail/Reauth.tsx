@@ -96,13 +96,13 @@ function ReauthDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () =
         }}
       >
         <h2>본인 확인</h2>
-        <p className="muted">보안을 위해 비밀번호와 인증 앱의 6자리 코드를 다시 입력해 주세요.</p>
+        <p className="muted">보안을 위해 비밀번호를 다시 입력해 주세요. 인증 앱을 쓰면 6자리 코드도 넣어 주세요.</p>
         <div className="field">
           <label htmlFor="reauth-pw">비밀번호</label>
           <input id="reauth-pw" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
         </div>
         <div className="field">
-          <label htmlFor="reauth-code">인증 코드 (6자리)</label>
+          <label htmlFor="reauth-code">인증 코드 (인증 앱을 쓰는 경우)</label>
           <input id="reauth-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
         </div>
         {err && <p className="error">{err}</p>}

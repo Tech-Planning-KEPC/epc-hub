@@ -25,12 +25,15 @@ service cloud.firestore {
     }
 
     // Active login link (authAccounts.status == "active"; enrolling/retired/abandoned have no rights).
-    // Admins must hold a TOTP second-factor token (Q7).
+    // Admins must hold a TOTP second-factor token (Q7). This file is the production rule set: it has NO dev
+    // exception. scripts/deploy.sh fills the marker below only for a listed dev project with ADMIN_TOTP=off
+    // (design 9.10.1 B); keep the marker exactly as is.
     function staff() {
       return staffToken()
         && acct().status == 'active'
         && (acct().accountType != 'admin'
-            || request.auth.token.firebase.get('sign_in_second_factor', '') == 'totp');
+            || request.auth.token.firebase.get('sign_in_second_factor', '') == 'totp'
+            /*DEV_ADMIN_MFA_OFF*/);
     }
 
     function isType(t) { return staff() && acct().accountType == t; }

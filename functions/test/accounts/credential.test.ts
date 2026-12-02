@@ -146,6 +146,36 @@ describe("credential ops", () => {
     await expect(bootstrapAdmin({ operator: "op@kepc.org", baseUrl: BASE })).rejects.toThrow(/already exists/);
   });
 
+  it("dev ADMIN_TOTP=off (listed project only): admin link finishes without TOTP, login marked mfa:'off' (9.10.1 B)", async () => {
+    const saved = { p: process.env.GCLOUD_PROJECT, t: process.env.ADMIN_TOTP };
+    try {
+      // An unlisted project ignores the switch: still the TOTP path.
+      process.env.ADMIN_TOTP = "off";
+      const b0 = await bootstrapAdmin({ operator: "op@kepc.org", baseUrl: BASE });
+      const s0 = await completeRegistrationDef.handler(noAuthReq({ requestId: rid(), token: tokenOf(b0.link), newPassword: "a keeper safe phrase" }));
+      expect(s0.stage).toBe("enroll_totp");
+
+      process.env.GCLOUD_PROJECT = "epc-claims-dev";
+      const b = await bootstrapAdmin({ operator: "op@kepc.org", baseUrl: BASE });
+      const done = await completeRegistrationDef.handler(noAuthReq({ requestId: rid(), token: tokenOf(b.link), newPassword: "a keeper safe phrase" }));
+      expect(done.stage).toBe("done");
+      const u = await user("admin");
+      expect(u.status).toBe("active");
+      const login = await authAccount(u.authUid!);
+      expect(login.status).toBe("active");
+      expect(login.mfa).toBe("off");
+      // Password-only admin token works in dev.
+      await expect(requireStaff(fakeRequest({}, staffToken(u.authUid!)))).resolves.toMatchObject({ accountId: "admin" });
+      // Back in production the same token is refused.
+      process.env.GCLOUD_PROJECT = saved.p;
+      await expectReason(requireStaff(fakeRequest({}, staffToken(u.authUid!))), "totp_required");
+    } finally {
+      process.env.GCLOUD_PROJECT = saved.p;
+      if (saved.t === undefined) delete process.env.ADMIN_TOTP;
+      else process.env.ADMIN_TOTP = saved.t;
+    }
+  });
+
   it("operator recovery: refused if another admin is active; otherwise revokes and relinks via TOTP", async () => {
     const a1 = await seedActiveAccount("admin", "admin", null);
     await seedActiveAccount("admin-2", "admin", null);

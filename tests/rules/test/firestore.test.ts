@@ -16,6 +16,7 @@ const LOGINS = {
   retired: { accountId: "new-life-evangelism", accountType: "dept", scopeCode: "10.1", status: "retired" },
   abandoned: { accountId: "new-life-evangelism", accountType: "dept", scopeCode: "10.1", status: "abandoned" },
   enrolling: { accountId: "admin", accountType: "admin", scopeCode: null, status: "enrolling" },
+  adminOff: { accountId: "admin", accountType: "admin", scopeCode: null, status: "active", mfa: "off" },
   retiredFin: { accountId: "finance", accountType: "finance", scopeCode: null, status: "retired" },
 } as const;
 type Login = keyof typeof LOGINS;
@@ -298,6 +299,11 @@ describe("session validity (10.1.3)", () => {
     await cannotGet(as("admin", { totp: false }), "users/new-life-evangelism");
     await canGet(as("admin", { totp: true }), "payments/p1");
     await canGet(as("fin", { totp: false }), "payments/p1");
+  });
+
+  it("production rules ignore a dev mfa:'off' login (9.10.1 B)", async () => {
+    await cannotGet(as("adminOff", { totp: false }), "payments/p1");
+    await canGet(as("adminOff", { totp: true }), "payments/p1");
   });
 });
 

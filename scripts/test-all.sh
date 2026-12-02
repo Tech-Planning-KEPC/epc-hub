@@ -14,7 +14,7 @@ declare -A SUITES=(
   [duplicates]="6 npm test -w functions -- test/duplicates"
   [claims]="7 npm test -w functions -- test/claims"
   [payments]="8 npm test -w functions -- test/payments"
-  [jobs]="9 npm test -w functions -- test/jobs test/smoke"
+  [jobs]="9 npm test -w functions -- test/jobs test/smoke test/lib"
   [ocr]="0 npm test -w functions -- test/ocr"
 )
 pids=()

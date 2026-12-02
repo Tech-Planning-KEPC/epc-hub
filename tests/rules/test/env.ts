@@ -12,12 +12,20 @@ function hostPort(envName: string) {
   return { host: v.slice(0, i), port: Number(v.slice(i + 1)) };
 }
 
-export async function makeEnv(): Promise<RulesTestEnvironment> {
-  const projectId = process.env.GCLOUD_PROJECT;
-  if (!projectId) throw new Error("GCLOUD_PROJECT is not set");
+/** The dev rule set exactly as scripts/deploy.sh builds it (design 9.10.1 B). */
+export const DEV_RULES_MARKER = "/*DEV_ADMIN_MFA_OFF*/";
+export const DEV_RULES_EXCEPTION = "|| acct().get('mfa', '') == 'off'";
+export const prodFirestoreRules = () => readFileSync(root + "firestore.rules", "utf8");
+export const devFirestoreRules = () => prodFirestoreRules().replace(DEV_RULES_MARKER, DEV_RULES_EXCEPTION);
+
+/** `projectSuffix` gives a separate emulator project, so another rule set can load without clashing. */
+export async function makeEnv(opts: { firestoreRules?: string; projectSuffix?: string } = {}): Promise<RulesTestEnvironment> {
+  const base = process.env.GCLOUD_PROJECT;
+  if (!base) throw new Error("GCLOUD_PROJECT is not set");
+  const projectId = base + (opts.projectSuffix ?? "");
   return initializeTestEnvironment({
     projectId,
-    firestore: { ...hostPort("FIRESTORE_EMULATOR_HOST"), rules: readFileSync(root + "firestore.rules", "utf8") },
+    firestore: { ...hostPort("FIRESTORE_EMULATOR_HOST"), rules: opts.firestoreRules ?? prodFirestoreRules() },
     storage: { ...hostPort("FIREBASE_STORAGE_EMULATOR_HOST"), rules: readFileSync(root + "storage.rules", "utf8") },
   });
 }

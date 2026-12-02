@@ -97,6 +97,8 @@ export interface AuthAccount {
   enrollingUntil?: Ts | null;
   createdAt?: Ts;
   retiredAt?: Ts | null;
+  /** Admin login in a dev project with ADMIN_TOTP=off (9.10.1 B). Only the dev rules accept it. */
+  mfa?: "off";
 }
 
 export interface NotifyEmail {

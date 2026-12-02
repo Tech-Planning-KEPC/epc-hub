@@ -5,6 +5,7 @@ import { LIMITS, LOGIN_EMAIL_DOMAIN, type AccountType } from "../shared/constant
 import type { Actor, AuthAccount, UserAccount } from "../shared/types";
 import { db } from "./firebase";
 import { denied, fail } from "./errors";
+import { adminTotpOff } from "./env";
 
 export interface StaffSession {
   uid: string;
@@ -40,14 +41,15 @@ export interface RequireStaffOptions {
 
 /**
  * Validate a position-account session. Reads authAccounts/{uid}, which must be `active`.
- * Admin accounts additionally require a TOTP second factor (Q7).
+ * Admin accounts additionally require a TOTP second factor (Q7), unless the dev switch is on (9.10.1 B).
  */
 export async function requireStaff(req: CallableRequest, opts: RequireStaffOptions = {}): Promise<StaffSession> {
   const { uid, authTime } = checkStaffToken(req.auth);
   const snap = await db.doc(`authAccounts/${uid}`).get();
   const acc = snap.data() as AuthAccount | undefined;
   if (!acc || acc.status !== "active") denied("login_not_active");
-  if (acc.accountType === "admin") checkStaffToken(req.auth, { requireTotp: true });
+  // Q7: admins need a TOTP sign-in, except in a listed dev project with ADMIN_TOTP=off (9.10.1 B).
+  if (acc.accountType === "admin" && !adminTotpOff()) checkStaffToken(req.auth, { requireTotp: true });
   if (opts.types && !opts.types.includes(acc.accountType)) denied("wrong_account_type");
   if (opts.recentAuthSeconds && Date.now() / 1000 - authTime > opts.recentAuthSeconds) {
     fail("unauthenticated", "reauth_required");

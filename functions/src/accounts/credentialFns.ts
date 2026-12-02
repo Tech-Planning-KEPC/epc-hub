@@ -1,12 +1,13 @@
 // Callables over the credential op engine (11장): completeRegistration, completePasswordReset, changePassword,
 // resumeCredentialOp, completeCredentialOp, getCredentialOpResult.
+import { adminTotpOff } from "../lib/env";
 import { z } from "zod";
 import { defineCallable } from "../lib/callable";
 import { denied, notFound } from "../lib/errors";
 import { hitLimits } from "../lib/rateLimit";
 import { clientIp } from "../lib/session";
 import { opRef, type CredentialOpDoc } from "./model";
-import { completeAdminOp, credentialOpResult, requireRequestId, runCredentialFlow, switchLogin, type EvidenceInput } from "./credentialOps";
+import { completeAdminOp, credentialOpResult, operatorEvidenceHash, requireRequestId, runCredentialFlow, switchLogin, type EvidenceInput } from "./credentialOps";
 import { sha256Hex, verifyToken } from "../lib/links";
 
 const requestIdSchema = z.string().min(8).max(64);
@@ -70,14 +71,16 @@ export const completeCredentialOpDef = defineCallable(
     if (!data.evidence) return completeAdminOp(req, data.opId, data.attemptNo);
     const op = (await opRef(data.opId).get()).data() as CredentialOpDoc | undefined;
     if (!op) notFound("op_not_found");
-    if (op.accountType === "admin") denied("totp_login_required");
+    const totpOff = adminTotpOff();
+    if (op.accountType === "admin" && !totpOff) denied("totp_login_required");
     const ev = data.evidence;
     let hash: string;
     if (ev.kind === "change") {
       if (!req.auth) denied("unauthenticated");
       hash = sha256Hex(`change|${req.auth.uid}`);
     } else if (ev.kind === "registration" && ev.token.startsWith("op.")) {
-      denied("totp_login_required"); // operator links are admin-only
+      if (!totpOff) denied("totp_login_required"); // operator links are admin-only (TOTP path)
+      hash = await operatorEvidenceHash(ev.token);
     } else {
       const ok = verifyToken(ev.token, ev.kind === "registration" ? "register_complete" : "password_reset");
       if (!ok) denied("link_invalid");
