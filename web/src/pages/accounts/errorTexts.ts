@@ -39,7 +39,7 @@ registerErrorTexts({
   chair_decides_first: "위원장이 먼저 처리할 신청입니다. 3일이 지나면 관리자가 처리할 수 있습니다.",
   wrong_account_type: "이 계정으로는 할 수 없는 일입니다.",
   link_invalid: "링크가 만료되었거나 이미 사용되었습니다. 승인자에게 링크를 다시 보내 달라고 요청해 주세요.",
-  password_too_short: "비밀번호는 10자 이상이어야 합니다.",
+  password_too_short: "비밀번호는 6자 이상이어야 합니다.",
   password_too_long: "비밀번호가 너무 깁니다.",
   password_too_common: "너무 쉬운 비밀번호입니다. 다른 비밀번호를 정해 주세요.",
   password_contains_id: "비밀번호에 아이디를 넣을 수 없습니다.",

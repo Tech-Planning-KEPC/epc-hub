@@ -162,7 +162,7 @@ export function NewPasswordFlow({
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (pw.length < 10) return setErr("비밀번호는 10자 이상이어야 합니다.");
+    if (pw.length < 6) return setErr("비밀번호는 6자 이상이어야 합니다.");
     if (pw !== pw2) return setErr("두 비밀번호가 서로 다릅니다.");
     setBusy(true);
     setErr(null);
@@ -195,7 +195,7 @@ export function NewPasswordFlow({
       <div className="field">
         <label htmlFor="np1">새 비밀번호</label>
         <input id="np1" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
-        <span className="hint">10자 이상. 아이디나 흔한 비밀번호(예: 1234567890)는 쓸 수 없습니다. 짧은 문장도 좋습니다.</span>
+        <span className="hint">6자 이상. 아이디나 흔한 비밀번호(예: 123456)는 쓸 수 없습니다.</span>
       </div>
       <div className="field">
         <label htmlFor="np2">새 비밀번호 확인</label>
