@@ -14,7 +14,7 @@ import { operatorSetOcrModel } from "../../src/ocr/operator";
 import { OCR_ALLOWED_MODELS } from "../../src/ocr/constants";
 import { fake } from "../claimant/fakes";
 import { H, form, jpeg, latestCode, receipt, req as creq, seedOrg, upload, verifiedDraft } from "../claimant/util";
-import { OH, consentOff, consentOn, enableOcr, errReason, resetAll } from "./util";
+import { OH, consentOff, consentOn, enableOcr, enableOcrImplicit, errReason, resetAll } from "./util";
 
 let adminUid: string;
 const asAdmin = <T>(data: T, opts: { totp?: boolean; authTimeSec?: number } = {}) =>
@@ -126,7 +126,12 @@ describe("ocrAvailable (6.9.1): same meaning on new, resumed and revision drafts
   it("createDraft (new and resumed) and startClaimRevision / getClaimForEdit", async () => {
     await seedOrg();
     expect((await H.createDraft(creq({}))).ocrAvailable).toBe(false); // settings missing = off
+    // 8.3.0 I4: explicit consent mode = not available to this build's screens (no 1.13 consent screen).
     await enableOcr();
+    expect((await H.createDraft(creq({}))).ocrAvailable).toBe(false);
+    await resetAll();
+    await seedOrg();
+    await enableOcrImplicit();
     const a = await H.createDraft(creq({ prepareRequestId: "p_abcdefghij0123" }));
     const b = await H.createDraft(creq({ prepareRequestId: "p_abcdefghij0123" }));
     expect([a.ocrAvailable, b.reused, b.ocrAvailable]).toEqual([true, true, true]);
@@ -153,7 +158,9 @@ describe("ocrAvailable (6.9.1): same meaning on new, resumed and revision drafts
     expect(await H.getClaimForEdit(creq({ draftId: s.draftId }))).toMatchObject({ ocrAvailable: true, ocrConsentGen: 0 });
     await consentOn("anon-1", s.draftId);
     expect((await H.getClaimForEdit(creq({ draftId: s.draftId }))).ocrConsentGen).toBe(1);
-    await db.doc("settings/ocr").update({ enabled: false });
+    await db.doc("settings/ocr").update({ consentMode: "explicit" });
+    expect((await H.getClaimForEdit(creq({ draftId: s.draftId }))).ocrAvailable).toBe(false);
+    await db.doc("settings/ocr").update({ consentMode: "implicit", enabled: false });
     expect((await H.getClaimForEdit(creq({ draftId: s.draftId }))).ocrAvailable).toBe(false);
   });
 });

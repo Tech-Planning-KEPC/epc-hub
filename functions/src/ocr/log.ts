@@ -22,13 +22,18 @@ export interface OcrLogFields {
   approveMs?: number;
   inferMs?: number;
   finishMs?: number;
-  bytes?: number;
+  /** Coarse size class of the images sent (upper bound in KB: 256/512/1024/2048/4096/8192), never an exact size. */
+  sizeKbBucket?: number;
 }
 
-const NUMERIC = ["latencyMs", "inputTokens", "outputTokens", "images", "httpStatus", "totalMs", "checksMs", "pinMs", "reserveMs", "prepMs", "approveMs", "inferMs", "finishMs", "bytes"] as const;
+const SIZE_BUCKETS_KB = [256, 512, 1024, 2048, 4096, 8192];
+/** Size class for logs (22nd review I3: time, size class, result code only). */
+export const sizeKbBucket = (bytes: number): number => SIZE_BUCKETS_KB.find((kb) => bytes <= kb * 1024) ?? 8192;
+
+const NUMERIC = ["latencyMs", "inputTokens", "outputTokens", "images", "httpStatus", "totalMs", "checksMs", "pinMs", "reserveMs", "prepMs", "approveMs", "inferMs", "finishMs", "sizeKbBucket"] as const;
 const CODE = /^[a-z_]{1,40}$/;
 
-export function ocrLog(event: "ocr_infer" | "ocr_run" | "ocr_error" | "ocr_timing", f: OcrLogFields): void {
+export function ocrLog(event: "ocr_infer" | "ocr_run" | "ocr_error" | "ocr_timing" | "ocr_warm", f: OcrLogFields): void {
   const out: Record<string, string | number> = {};
   for (const k of NUMERIC) {
     const v = f[k];

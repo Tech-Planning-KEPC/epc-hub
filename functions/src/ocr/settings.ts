@@ -1,4 +1,5 @@
-// settings/ocr (design.md 5.9, 6.9.9). Browsers never read it; ocrAvailable in claimant responses carries `enabled`.
+// settings/ocr (design.md 5.9, 6.9.9). Browsers never read it; ocrAvailable in claimant responses carries `enabled`
+// in the implicit consent mode only (8.3.0 I4: explicit mode = not available to this build's screens).
 // Leaf module (no claimant imports) so claimant/drafts.ts and revision.ts can import it without a cycle.
 import type { Transaction } from "firebase-admin/firestore";
 import { db } from "../lib/firebase";
@@ -70,10 +71,18 @@ export async function getOcrSettingsInTx(tx: Transaction) {
   return parseOcrSettings((await tx.get(ocrSettingsRef())).data());
 }
 
-/** ocrAvailable for createDraft / startClaimRevision / getClaimForEdit / resume (6.9.1 기능 표시). */
+/**
+ * Whether the screens of this build can use the auto-read under these settings: the feature is on AND the consent
+ * mode is implicit. The 1.13 consent screen is not in this build, so in "explicit" mode the screens must not read
+ * photos at all (photos are uploaded but not sent; manual entry), design 8.3.0 I4 / 6.9.1. setOcrConsent and consent
+ * generations stay on the server for a later build that ships the consent screen again.
+ */
+export const ocrUsableByScreens = (s: Pick<OcrSettings, "enabled" | "consentMode">) => s.enabled && implicitConsent(s);
+
+/** ocrAvailable for createDraft / startClaimRevision / getClaimForEdit / resume (6.9.1 기능 표시, 8.3.0 I4). */
 export async function ocrAvailable(): Promise<boolean> {
   try {
-    return (await getOcrSettings()).enabled;
+    return ocrUsableByScreens(await getOcrSettings());
   } catch {
     return false; // never block drafting on this
   }

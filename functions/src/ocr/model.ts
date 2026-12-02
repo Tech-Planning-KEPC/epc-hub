@@ -9,6 +9,7 @@ import {
   OCR_PREPROC_VERSION,
   OCR_RESPONSE_SCHEMA_VERSION,
   OCR_USAGE_DOC,
+  OCR_WARM_DOC,
 } from "./constants";
 import type { OcrSettings } from "./settings";
 
@@ -71,6 +72,7 @@ export interface OcrRunDoc {
 export const ocrCol = (draftId: string) => db.collection(`drafts/${draftId}/ocr`);
 export const consentRef = (draftId: string) => ocrCol(draftId).doc(OCR_CONSENT_DOC) as DocumentReference<OcrConsentDoc>;
 export const draftUsageRef = (draftId: string) => ocrCol(draftId).doc(OCR_USAGE_DOC) as DocumentReference<OcrDraftUsageDoc>;
+export const warmRef = (draftId: string) => ocrCol(draftId).doc(OCR_WARM_DOC) as DocumentReference<{ lastWarmAt: Timestamp }>;
 export const runRef = (draftId: string, key: string) => ocrCol(draftId).doc(key) as DocumentReference<OcrRunDoc>;
 
 /** The spec part of the run (6.9.3 실행 사양): model, endpoint, prompt, preprocessing and response schema versions. */

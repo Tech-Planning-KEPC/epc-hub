@@ -9,7 +9,7 @@ export const OCR_LOCATION = "us";
 export const OCR_ENDPOINT_HOST = "aiplatform.us.rep.googleapis.com";
 
 /** Version of the image preparation for the model (6.11 greyscale steps + model input fit). */
-export const OCR_PREPROC_VERSION = "ocr-prep-v3"; // v2: a small, metadata-free JPEG from the screen goes to the model as is
+export const OCR_PREPROC_VERSION = "ocr-prep-v4"; // v2: a small, metadata-free JPEG goes as is; v4: only after a full SOI-to-EOI structure check (I2)
 /** Version of the fixed response schema (6.9.4). */
 export const OCR_RESPONSE_SCHEMA_VERSION = "ocr-schema-v1";
 /** Prompt versions the code knows (the prompt text itself is fixed inside ocrInfer). */
@@ -68,6 +68,8 @@ export const OCR_LIMITS = {
   /** Warm-up pings (design 6.9.3 깨우기): no Storage, no model, no usage counters. */
   entryWarmUid: 6,
   entryWarmIp: 60,
+  /** One real warm-up per draft in this window; requests inside it answer {warm:true} at once (22nd review I3). */
+  warmCoalesceMs: 60_000,
   /** ocrQuota docs are deleted this long after creation (6.9.8). */
   quotaRetentionDays: 40,
   /** Images decoded at the same time per instance (6.9.4 용량). */
@@ -77,6 +79,8 @@ export const OCR_LIMITS = {
 /** Doc ids under drafts/{draftId}/ocr that are not runs. */
 export const OCR_CONSENT_DOC = "_consent";
 export const OCR_USAGE_DOC = "_usage";
+/** Last real warm-up of the draft (6.9.3 깨우기, coalescing). */
+export const OCR_WARM_DOC = "_warm";
 
 /** Run keys (runRef) issued by the server: "r_" + 48 hex chars. Phase 3 (6.9.7) checks this exact form. */
 export const RUN_REF_RE = /^r_[0-9a-f]{48}$/;

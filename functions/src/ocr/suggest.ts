@@ -27,6 +27,7 @@ import {
   runRef as runDocRef,
   runState,
   slotSetKeyOf,
+  warmRef,
   specHashOf,
   type CurrentSpec,
   type OcrRunDoc,
@@ -35,12 +36,12 @@ import {
 } from "./model";
 import { consentGenOf, consentOk, draftOk, gateCheck, readGate, slotsOk, type GateSnapshot } from "./gate";
 import { hitEntryLimit, prepareUsage } from "./quota";
-import { getOcrSettings, implicitConsent } from "./settings";
+import { getOcrSettings, getOcrSettingsInTx, implicitConsent, ocrUsableByScreens } from "./settings";
 import { PrepError, preloadImageLib, prepareImages } from "./prep";
 import { inferClient, inferConfigured } from "./inferClient";
 import { validateResult } from "./validate";
 import { ocrRequestIdSchema } from "./consent";
-import { guarded, ocrLog } from "./log";
+import { guarded, ocrLog, sizeKbBucket } from "./log";
 
 const slotIds = z.array(slotIdSchema).min(1).max(OCR_LIMITS.slotsPerRun);
 const runRefSchema = z.string().regex(RUN_REF_RE);
@@ -366,7 +367,7 @@ async function execute(uid: string, draftId: string, key: string, mine: OcrRunDo
     inferMs: latencyMs,
     finishMs: Date.now() - tFinish,
     images: images.length,
-    bytes: images.reduce((n, b) => n + b.length, 0),
+    sizeKbBucket: sizeKbBucket(images.reduce((n, b) => n + b.length, 0)),
   });
   return out;
 }
@@ -404,20 +405,43 @@ export async function startOrRetry(uid: string, ip: string, data: Extract<Sugges
   return execute(uid, data.draftId, r.key, r.run, reqId, deadlineMs, { t0, checksMs: nowMs - t0, pinMs: tPinned - nowMs, reserveMs: Date.now() - tPinned });
 }
 
-/** Warm-up: entry limit, then a no-op ping to ocrInfer (keeps the ID token client and both instances warm). */
-export async function warmMode(uid: string, ip: string, nowMs = Date.now()): Promise<{ warm: boolean }> {
-  if (!(await hitEntryLimit("warm", uid, ip, nowMs))) return { warm: false };
-  const settings = await getOcrSettings();
-  if (!settings.enabled || !inferConfigured()) return { warm: false };
+export type WarmCode = "warmed" | "coalesced" | "limited" | "not_available" | "no_draft";
+
+/**
+ * Warm-up (6.9.3 깨우기, 22nd review I3). Order: entry limit (App Check is enforced by the callable) -> one
+ * transaction that checks the caller's own open new/revision draft and the feature, and claims the draft's warm slot
+ * -> a no-op ping to ocrInfer (no Storage, model or usage counters). At most one real ping per draft per
+ * warmCoalesceMs; a request inside the window answers {warm:true} at once. Logs carry time, result code only.
+ */
+export async function warmMode(uid: string, ip: string, draftId: string, nowMs = Date.now()): Promise<{ warm: boolean }> {
+  const t0 = Date.now();
+  const done = (code: WarmCode, warm: boolean) => {
+    ocrLog("ocr_warm", { code, totalMs: Date.now() - t0 });
+    return { warm };
+  };
+  if (!(await hitEntryLimit("warm", uid, ip, nowMs))) return done("limited", false);
+  if (!inferConfigured()) return done("not_available", false);
+  const claim = await db.runTransaction(async (tx): Promise<WarmCode> => {
+    const [draftSnap, settings, warmSnap] = await Promise.all([tx.get(draftRef(draftId)), getOcrSettingsInTx(tx), tx.get(warmRef(draftId))]);
+    // Only the caller's own open new/revision draft ("lookup" and every other kind are refused), unlocked, unexpired.
+    if (!draftOk(draftSnap.data() as DraftDoc | undefined, uid, nowMs)) return "no_draft";
+    if (!ocrUsableByScreens(settings)) return "not_available";
+    const last = warmSnap.data()?.lastWarmAt?.toMillis() ?? 0;
+    if (last && nowMs - last < OCR_LIMITS.warmCoalesceMs && last <= nowMs) return "coalesced";
+    tx.set(warmRef(draftId), { lastWarmAt: Timestamp.fromMillis(nowMs) });
+    return "warmed";
+  });
+  if (claim === "coalesced") return done("coalesced", true);
+  if (claim !== "warmed") return done(claim, false);
   await Promise.all([inferClient().warm?.(5000), preloadImageLib().catch(() => undefined)]);
-  return { warm: true };
+  return done("warmed", true);
 }
 
 export async function suggest(req: CallableRequest, data: SuggestInput): Promise<SuggestResponse | { warm: boolean }> {
   const t0 = Date.now();
   const { uid } = requireAnonymous(req);
   const ip = clientIp(req);
-  if (data.mode === "warm") return guarded(() => warmMode(uid, ip, t0));
+  if (data.mode === "warm") return guarded(() => warmMode(uid, ip, data.draftId, t0));
   if (data.mode === "status") return guarded(() => statusMode(uid, ip, data, t0));
   return guarded(() => startOrRetry(uid, ip, data, t0));
 }

@@ -1,10 +1,13 @@
-// Dev only (design 9.10.1 B, Q47): turn admin TOTP off in a listed dev project, or turn it back on.
-//   off    : functions/.env.<project> must have ADMIN_TOTP=off and be deployed (scripts/deploy.sh dev). Removes every
-//            second factor from each active admin login and marks it mfa:"off" (only the dev rules accept it).
+// Dev only (design 9.10.1 B, Q47; 22nd review I7): turn admin TOTP off in a listed dev project, or turn it back on.
+//   off    : set ADMIN_TOTP=off in functions/.env.<project> and run scripts/deploy.sh dev (rules AND functions). This
+//            then checks the DEPLOYED pair (Firestore rules == dev rules built from firestore.rules, deployed function
+//            env has ADMIN_TOTP=off), removes every second factor from each active admin login and marks it mfa:"off".
 //   revert : remove ADMIN_TOTP=off from functions/.env.<project>, run scripts/deploy.sh dev (rules AND functions),
-//            then run this with --revert. It checks the deployed rules have no dev exception, clears mfa, and the
-//            admin re-enrols TOTP through scripts/recover-admin.ts.
-// Refused for any project not on DEV_PROJECT_IDS (functions/src/lib/env.ts). Safe to run again.
+//            then run this with --revert. It checks the deployed Firestore rules equal this repository's
+//            firestore.rules (whitespace-normalized) and the deployed function env has no ADMIN_TOTP=off, clears mfa,
+//            and the admin re-enrols TOTP through scripts/recover-admin.ts.
+// Refused for any project not on DEV_PROJECT_IDS (functions/src/lib/env.ts). Progress is kept in ops/devAdminMfa:
+// an interrupted run continues where it stopped; running it again is safe.
 //
 // Usage:
 //   npm run build -w functions
@@ -31,8 +34,9 @@ async function main() {
   if (!revert && setting !== "off") throw new Error(`functions/.env.${project} must have ADMIN_TOTP=off (and be deployed) first`);
   if (revert && setting === "off") throw new Error(`remove ADMIN_TOTP=off from functions/.env.${project} and deploy first`);
   const { devAdminMfa } = loadFunctionsModule(project, "accounts/devMfa.js");
-  const r = await devAdminMfa({ mode: revert ? "revert" : "off", operator });
-  process.stdout.write(`${r.mode} on ${r.project}\n`);
+  const canonicalRules = readFileSync(resolve(ROOT, "firestore.rules"), "utf8");
+  const r = await devAdminMfa({ mode: revert ? "revert" : "off", operator, canonicalRules });
+  process.stdout.write(`${r.mode} on ${r.project} (run ${r.runId}${r.resumed ? ", resumed" : ""})\n`);
   for (const a of r.admins) {
     process.stdout.write(`  ${a.accountId}: second factors ${a.factorsBefore} -> ${a.factorsAfter}, mfa=${a.mfa ?? "(none)"}\n`);
   }

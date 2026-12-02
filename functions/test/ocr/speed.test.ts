@@ -5,8 +5,9 @@ import sharp from "sharp";
 import { db } from "../../src/lib/firebase";
 import { setInferClient } from "../../src/ocr/inferClient";
 import { jpegHasMetadata, passThrough, prepareOne } from "../../src/ocr/prep";
+import { warmMode } from "../../src/ocr/suggest";
 import { OCR_LIMITS } from "../../src/ocr/constants";
-import { enableOcrImplicit, fakeInfer, newDraft, newRid, OH, req, resetAll, runDocs, uploadPhoto } from "./util";
+import { enableOcrImplicit, fakeInfer, IP, newDraft, newRid, OH, req, resetAll, runDocs, uploadPhoto } from "./util";
 
 const warmCalls: number[] = [];
 function useWarmCounter() {
@@ -48,13 +49,55 @@ describe("warm-up mode", () => {
     expect(warmCalls).toHaveLength(0);
   });
 
-  it("is limited per user (entry limit)", async () => {
+  it("does nothing in explicit consent mode (this build has no consent screen, 8.3.0 I4)", async () => {
+    await enableOcrImplicit({ consentMode: "explicit" });
+    const draftId = await newDraft();
+    expect(await OH.suggestReceiptFields(req({ mode: "warm", draftId }))).toEqual({ warm: false });
+    expect(warmCalls).toHaveLength(0);
+  });
+
+  it("only for the caller's own open new/revision draft (lookup, other kinds, others' and closed drafts refused)", async () => {
+    await enableOcrImplicit();
+    const draftId = await newDraft();
+    // someone else's draft
+    expect(await OH.suggestReceiptFields(req({ mode: "warm", draftId }, "anon-2"))).toEqual({ warm: false });
+    // a draft that does not exist
+    expect(await OH.suggestReceiptFields(req({ mode: "warm", draftId: "d_doesnotexist0001" }))).toEqual({ warm: false });
+    for (const kind of ["lookup", "cancel"]) {
+      await db.doc(`drafts/${draftId}`).update({ kind });
+      expect(await OH.suggestReceiptFields(req({ mode: "warm", draftId }))).toEqual({ warm: false });
+    }
+    await db.doc(`drafts/${draftId}`).update({ kind: "new", status: "submitted" });
+    expect(await OH.suggestReceiptFields(req({ mode: "warm", draftId }))).toEqual({ warm: false });
+    expect(warmCalls).toHaveLength(0);
+    await db.doc(`drafts/${draftId}`).update({ kind: "revision", status: "open" });
+    expect(await OH.suggestReceiptFields(req({ mode: "warm", draftId }))).toEqual({ warm: true });
+    expect(warmCalls).toHaveLength(1);
+  });
+
+  it("coalesces: one real ping per draft per 60 s, later requests answer warm at once", async () => {
+    await enableOcrImplicit();
+    const draftId = await newDraft();
+    const t = Date.now();
+    expect(await warmMode("anon-1", IP, draftId, t)).toEqual({ warm: true });
+    expect(await warmMode("anon-1", IP, draftId, t + 1_000)).toEqual({ warm: true });
+    expect(await warmMode("anon-1", IP, draftId, t + OCR_LIMITS.warmCoalesceMs - 1)).toEqual({ warm: true });
+    expect(warmCalls).toHaveLength(1);
+    expect(await warmMode("anon-1", IP, draftId, t + OCR_LIMITS.warmCoalesceMs + 1)).toEqual({ warm: true });
+    expect(warmCalls).toHaveLength(2);
+    // another draft has its own window
+    const other = await newDraft();
+    expect(await warmMode("anon-1", IP, other, t + 2_000)).toEqual({ warm: true });
+    expect(warmCalls).toHaveLength(3);
+  });
+
+  it("is limited per user (entry limit), coalesced requests still count", async () => {
     await enableOcrImplicit();
     const draftId = await newDraft();
     const answers = [];
     for (let i = 0; i < OCR_LIMITS.entryWarmUid + 2; i++) answers.push(await OH.suggestReceiptFields(req({ mode: "warm", draftId })));
     expect(answers.filter((a: any) => a.warm).length).toBe(OCR_LIMITS.entryWarmUid);
-    expect(warmCalls).toHaveLength(OCR_LIMITS.entryWarmUid);
+    expect(warmCalls).toHaveLength(1);
   });
 });
 
