@@ -124,8 +124,8 @@ test("own duplicate: comparison is unavailable once the earlier claim is cancell
   await page.goto(linkTo(mail, "/claim/cancel"));
   await expect(page.getByRole("heading", { name: "청구 취소" })).toBeVisible();
   await verifyEmail(page, email, { fixed: true });
-  page.once("dialog", (d) => void d.accept());
   await page.getByRole("button", { name: "청구 취소하기" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "취소하기" }).click();
   await expect(page.getByRole("heading", { name: "청구를 취소했습니다" })).toBeVisible();
   await expect.poll(async () => (await getClaim(claimIdA)).status).toBe("cancelled");
 

@@ -1,16 +1,17 @@
-// /claim/edit#t=<edit token> — 반려된 청구의 수정과 다시 제출 (design.md 6.6).
-// Email is re-checked first (remembered device allowed, except payee/address changes need a fresh code).
+// /claim/edit#t=<edit token> — 반려된 청구의 수정과 다시 제출 (design.md 6.6, 8.3.4 ③④).
+// The email is always re-checked with a code (8.1: 수정·취소는 늘 코드로 확인; mode "revision"), then the same form
+// as a new claim (filled with this claim's values; no prefill, nothing saved on the device).
 import { useEffect, useState } from "react";
 import { warmOcr } from "./lib/ocrWarm";
-import { Link } from "react-router-dom";
 import { PATHS } from "@shared/urls";
+import { AppHeader, Icon, LinkButton, Notice, PageTitle, Section } from "../../ui";
 import { call, ApiError } from "../../lib/api";
 import { useHashToken } from "./lib/hashToken";
 import { ensureAnonymous, StaffSessionError } from "./lib/anon";
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
 import { centsToInput, emptyAddress, newKey, toServerForm, type OwnCheckResult, type UiAddress, type UiFile, type UiForm } from "./lib/formModel";
 import { STAGE_TEXT } from "./lib/labels";
-import { EmailVerify } from "./components/EmailVerify";
+import { EmailVerify, type EmailVerifiedResult } from "./components/EmailVerify";
 import { ClaimForm } from "./components/ClaimForm";
 import { ReviewPanel } from "./components/ReviewPanel";
 import { KakaoNotice } from "./components/KakaoNotice";
@@ -118,8 +119,8 @@ export default function ClaimEditPage() {
     })();
   }, [token]);
 
-  async function onVerified(verifiedEmail: string) {
-    setEmail(verifiedEmail);
+  async function onVerified(res: EmailVerifiedResult) {
+    setEmail(res.email);
     if (step === "reverify") return void submit();
     try {
       const d = await call<ForEdit>("getClaimForEdit", { draftId: start!.draftId });
@@ -178,71 +179,89 @@ export default function ClaimEditPage() {
   }
 
   return (
-    <main className="page narrow claimant-page">
-      <h1>청구서 수정해서 다시 제출</h1>
-      <KakaoNotice />
-      {startErr === "staff" && <StaffNotice />}
-      {startErr && startErr !== "staff" && (
-        <>
-          <div className="card error">{startErr}</div>
-          <RequestLinks title="새 링크 받기" />
-        </>
-      )}
-      {start && (
-        <div className="card stack">
-          <div>청구 번호 <strong>{start.claimNo}</strong> · 지금 {start.round}회차가 반려되었습니다</div>
-          {info?.rejection && (
-            <div className="rejection-box">
-              <strong>{STAGE_TEXT[info.rejection.stage] ?? ""} 반려 사유</strong>
-              <p style={{ margin: 0, whiteSpace: "pre-wrap" }}>{info.rejection.reason}</p>
+    <>
+      {/* 수정 중에는 로고를 링크로 만들지 않는다 (8.0). */}
+      <AppHeader linkTo={step === "done" ? PATHS.home : undefined} />
+      <main className="page narrow claimant-page">
+        {step !== "done" && (
+          <PageTitle sub={step === "form" ? "(선택)이 없는 칸은 꼭 채워 주세요" : undefined}>청구서 수정해서 다시 제출</PageTitle>
+        )}
+        <KakaoNotice />
+        {startErr === "staff" && <StaffNotice />}
+        {startErr && startErr !== "staff" && (
+          <>
+            <Notice tone="error" live>{startErr}</Notice>
+            <RequestLinks title="새 링크 받기" />
+          </>
+        )}
+        {start && step !== "done" && (
+          <Section className="revision-info" aria-label="반려 정보">
+            <p className="revision-head">청구 번호 <strong>{start.claimNo}</strong> · 지금 {start.round}회차가 반려되었습니다</p>
+            {info?.rejection && (
+              <Notice tone="error" title={`${STAGE_TEXT[info.rejection.stage] ?? ""} 반려 사유`} className="rejection-box">
+                <p className="pre-wrap">{info.rejection.reason}</p>
+              </Notice>
+            )}
+            {start.lastChance && (
+              <Notice tone="warn">
+                <strong>다음 제출이 마지막 기회입니다.</strong>
+              </Notice>
+            )}
+          </Section>
+        )}
+        {start && (step === "email" || step === "reverify") && (
+          <>
+            {step === "reverify" && <Notice tone="warn" live>수표 수취인이나 주소가 바뀌어 이메일을 한 번 더 확인합니다.</Notice>}
+            <EmailVerify key={step} mode="revision" draftId={start.draftId} maskedEmail={start.maskedEmail} onVerified={(r) => void onVerified(r)} />
+          </>
+        )}
+        {notice && step === "form" && <Notice tone="warn">{notice}</Notice>}
+        {/* Kept mounted (hidden) on the review step so auto-read and own-claim state survive [고치기]. */}
+        {start && form && (step === "form" || step === "review") && (
+          <div hidden={step !== "form"}>
+            <ClaimForm
+              draftId={start.draftId}
+              codes={codes}
+              form={form}
+              setForm={setForm as React.Dispatch<React.SetStateAction<UiForm>>}
+              serverConflicts={conflicts}
+              serverUnavailableItems={badItems}
+              email={email}
+              onOpenFile={openFile}
+              onKeptFilesChanged={(keptFileIds) => void call("updateRevisionFiles", { draftId: start.draftId, keptFileIds }).catch(() => undefined)}
+              onNext={() => {
+                setStep("review");
+                window.scrollTo({ top: 0 });
+              }}
+              nextLabel="확인 화면으로"
+              ocrAvailable={ocrAvailable}
+              onOwnDupChange={setOwnDup}
+            />
+          </div>
+        )}
+        {form && step === "review" && (
+          <ReviewPanel form={form} codes={codes} busy={busy} submitLabel="다시 제출하기" onBack={() => setStep("form")} onSubmit={() => void submit()} error={submitError} ownDup={ownDup} />
+        )}
+        {step === "done" && (
+          <section className="done-card" aria-labelledby="done-title">
+            <span className="done-icon" aria-hidden="true">
+              <Icon name="check" />
+            </span>
+            <h1 id="done-title">다시 제출했습니다 ({doneRound}회차)</h1>
+            {start && (
+              <>
+                <p className="done-label">청구 번호</p>
+                <p className="total-big">{start.claimNo}</p>
+              </>
+            )}
+            <p className="done-sub">부장부터 다시 결재합니다.</p>
+            <div className="done-actions">
+              <LinkButton to={PATHS.claimView}>내 청구 확인하기</LinkButton>
+              <LinkButton variant="text" to={PATHS.home}>처음으로</LinkButton>
             </div>
-          )}
-          {start.lastChance && <p className="warn" style={{ margin: 0 }}><strong>다음 제출이 마지막 기회입니다.</strong></p>}
-        </div>
-      )}
-      {start && (step === "email" || step === "reverify") && (
-        <>
-          {step === "reverify" && <div className="card warn">수취인·주소가 바뀌어 이메일을 한 번 더 확인합니다.</div>}
-          <EmailVerify key={step} draftId={start.draftId} maskedEmail={start.maskedEmail} publicDevice={false} forceCode={step === "reverify"} onVerified={onVerified} />
-        </>
-      )}
-      {notice && step === "form" && <div className="card warn">{notice}</div>}
-      {/* Kept mounted (hidden) on the review step so auto-read and own-claim state survive [고치기]. */}
-      {start && form && (step === "form" || step === "review") && (
-        <div hidden={step !== "form"}>
-        <ClaimForm
-          draftId={start.draftId}
-          codes={codes}
-          form={form}
-          setForm={setForm as React.Dispatch<React.SetStateAction<UiForm>>}
-          serverConflicts={conflicts}
-          serverUnavailableItems={badItems}
-          email={email}
-          publicDevice
-          rememberInfo={false}
-          onRememberInfo={() => undefined}
-          onOpenFile={openFile}
-          onKeptFilesChanged={(keptFileIds) => void call("updateRevisionFiles", { draftId: start.draftId, keptFileIds }).catch(() => undefined)}
-          onNext={() => {
-            setStep("review");
-            window.scrollTo({ top: 0 });
-          }}
-          nextLabel="확인 화면으로"
-          ocrAvailable={ocrAvailable}
-          onOwnDupChange={setOwnDup}
-        />
-        </div>
-      )}
-      {form && step === "review" && (
-        <ReviewPanel form={form} codes={codes} busy={busy} submitLabel="다시 제출하기" onBack={() => setStep("form")} onSubmit={submit} error={submitError} ownDup={ownDup} />
-      )}
-      {step === "done" && (
-        <div className="card stack done-card">
-          <h2 style={{ margin: 0 }}>다시 제출했습니다 ({doneRound}회차)</h2>
-          <p style={{ margin: 0 }}>부장부터 다시 결재합니다.</p>
-          <Link className="btn" to={PATHS.home}>처음으로</Link>
-        </div>
-      )}
-    </main>
+          </section>
+        )}
+      </main>
+    </>
   );
 }

@@ -7,6 +7,7 @@ import { PATHS } from "@shared/urls";
 import { Link } from "react-router-dom";
 import { call, ApiError } from "../../lib/api";
 import { newRequestKey } from "./Modal";
+import { BottomBar, Button, Empty, Field, Notice, Section, Skeleton } from "../../ui";
 import type { PendingGroup } from "./types";
 
 const MAX_PER_CHECK = 20;
@@ -44,47 +45,46 @@ export function PendingTab({ onSent }: { onSent: () => void }) {
     setSelected(new Set(ids));
   }
 
-  if (loadError) return <p className="error">{loadError}</p>;
-  if (!groups) return <p>불러오는 중…</p>;
+  if (loadError) return <Notice tone="error">{loadError}</Notice>;
+  if (!groups) return <Skeleton rows={3} variant="row" />;
 
   return (
-    <div className="split">
-      <section>
-        <div className="row">
-          <h2 className="spacer" style={{ margin: 0 }}>발송 대기 ({groups.reduce((n, g) => n + g.claims.length, 0)}건)</h2>
-          <button className="btn ghost" onClick={() => void load()}>새로 고침</button>
+    <div className="pay-split">
+      <section aria-labelledby="pay-pending-title">
+        <div className="row pay-list-head">
+          <h2 id="pay-pending-title" className="spacer">발송 대기 ({groups.reduce((n, g) => n + g.claims.length, 0)}건)</h2>
+          <Button variant="text" onClick={() => void load()}>새로 고침</Button>
         </div>
-        {groups.length === 0 && <p className="muted">수표 발송을 기다리는 청구가 없습니다.</p>}
+        {groups.length === 0 && <div className="ui-list"><Empty>수표 발송을 기다리는 청구가 없습니다.</Empty></div>}
         {groups.map((g) => (
-          <div key={g.key} className="card" style={g.key === groupKey ? { borderColor: "var(--primary)" } : undefined}>
-            <div className="row">
+          <div key={g.key} className={g.key === groupKey ? "card pay-group selected" : "card pay-group"}>
+            <div className="row pay-group-head">
               <strong className="spacer">{g.payeeNameEn}</strong>
-              <span>{formatCents(g.totalCents)}</span>
+              <strong className="pay-amount">{formatCents(g.totalCents)}</strong>
             </div>
             <div className="muted">
               {g.delivery === "mail" ? `우편: ${g.address || "(주소 없음)"}` : "교회에서 수령"} · {g.claimantEmail}
             </div>
-            <ul style={{ listStyle: "none", padding: 0, margin: "0.5rem 0" }}>
+            <ul className="pay-claims">
               {g.claims.map((c) => {
                 const blocked = c.blockedByVoid.length > 0;
                 return (
-                  <li key={c.claimId} style={{ padding: "0.25rem 0" }}>
-                    <label className="row" style={{ cursor: blocked ? "not-allowed" : "pointer" }}>
+                  <li key={c.claimId}>
+                    <label className={blocked ? "row pay-claim blocked" : "row pay-claim"}>
                       <input
                         type="checkbox"
                         disabled={blocked}
                         checked={g.key === groupKey && selected.has(c.claimId)}
                         onChange={() => toggle(g, c.claimId)}
-                        style={{ width: 22, height: 22 }}
                       />
                       <span className="spacer">
                         <Link to={PATHS.approverClaim(c.claimId)}>{c.claimNo}</Link>
                         {c.round > 1 && <span className="badge">{c.round}회차</span>} {c.departmentName} · {c.claimantNameKo}
                       </span>
-                      <span>{formatCents(c.totalCents)}</span>
+                      <span className="pay-amount">{formatCents(c.totalCents)}</span>
                     </label>
                     {blocked && (
-                      <div className="warn" style={{ fontSize: "0.85rem", marginLeft: 30 }}>
+                      <div className="warn pay-blocked">
                         이전 수표 {c.blockedByVoid.join(", ")}번이 무효 처리된 뒤 회수·지급 중지 확인이 아직 없습니다. [디파짓 대기·기록] 탭에서 먼저 기록해 주세요.
                       </div>
                     )}
@@ -92,11 +92,11 @@ export function PendingTab({ onSent }: { onSent: () => void }) {
                 );
               })}
             </ul>
-            <button className="btn" onClick={() => selectGroup(g)}>이 수취인 모두 선택</button>
+            <Button onClick={() => selectGroup(g)}>이 수취인 모두 선택</Button>
           </div>
         ))}
       </section>
-      <section>
+      <section className="pay-panel" aria-label="수표 발송">
         {group && selected.size > 0 ? (
           <SendForm
             key={`${group.key}:${[...selected].sort().join()}`}
@@ -110,7 +110,9 @@ export function PendingTab({ onSent }: { onSent: () => void }) {
             }}
           />
         ) : (
-          <div className="card muted hide-phone">왼쪽 목록에서 한 수표로 보낼 청구를 고르세요. 같은 수취인·보낼 곳·청구인 이메일끼리만 묶을 수 있습니다.</div>
+          <div className="ui-section hide-phone">
+            <Empty icon="check-card">왼쪽 목록에서 한 수표로 보낼 청구를 고르세요. 같은 수취인·보낼 곳·청구인 이메일끼리만 묶을 수 있습니다.</Empty>
+          </div>
         )}
       </section>
     </div>
@@ -156,43 +158,38 @@ function SendForm({ group, claimIds, onDone }: { group: PendingGroup; claimIds: 
   }
 
   return (
-    <div className="card has-action-bar">
-      <h2 style={{ marginTop: 0 }}>수표 발송</h2>
-      <div className="card" style={{ background: "#f8fafc" }}>
-        <div style={{ fontSize: "1.15rem" }}>
+    <Section title="수표 발송" className="pay-send">
+      {/* Summary of the chosen claims (8.3.4 ⑬); a light box, not a nested card. */}
+      <div className="pay-summary">
+        <div className="pay-summary-payee">
           수표 수취인: <strong>{group.payeeNameEn}</strong>
         </div>
         <div>보낼 곳: {group.delivery === "mail" ? group.address : "교회에서 수령"}</div>
         <div className="muted">청구 {claims.length}건: {claims.map((c) => c.claimNo).join(", ")}</div>
-        <div style={{ fontSize: "1.15rem", marginTop: "0.5rem" }}>
+        <div className="pay-summary-total">
           합계: <strong>{formatCents(total)}</strong>
         </div>
       </div>
-      <div className="field" style={{ marginTop: "0.75rem" }}>
-        <label htmlFor="checkNumber">수표 번호</label>
+      <Field label="수표 번호" hint="숫자만 넣습니다. 앞의 0은 빼고 저장합니다. 이미 쓴 번호(무효 수표 포함)는 쓸 수 없습니다.">
         <input id="checkNumber" inputMode="numeric" value={checkNumber} onChange={(e) => setCheckNumber(e.target.value)} />
-        <span className="hint">숫자만 넣습니다. 앞의 0은 빼고 저장합니다. 이미 쓴 번호(무효 수표 포함)는 쓸 수 없습니다.</span>
-      </div>
-      <div className="field">
-        <label htmlFor="issuedDate">발행일</label>
+      </Field>
+      <Field label="발행일">
         <input id="issuedDate" type="date" value={issuedDate} onChange={(e) => setIssuedDate(e.target.value)} />
-      </div>
-      <div className="field">
-        <label htmlFor="amount">수표에 쓴 금액 (확인)</label>
+      </Field>
+      <Field label="수표에 쓴 금액 (확인)" error={amount && !amountOk ? `합계 ${formatCents(total)}와 다릅니다.` : undefined}>
         <input id="amount" inputMode="decimal" placeholder="예: 123.45" value={amount} onChange={(e) => setAmount(e.target.value)} />
-        {amount && !amountOk && <span className="err">합계 {formatCents(total)}와 다릅니다.</span>}
-      </div>
-      <div className="field">
-        <label htmlFor="memo">메모 (선택)</label>
+      </Field>
+      <Field label="메모" optional>
         <input id="memo" maxLength={200} value={memo} onChange={(e) => setMemo(e.target.value)} />
-      </div>
-      {error && <p className="error">{error}</p>}
-      {result && <p className="ok">{result}</p>}
-      <div className="action-bar">
-        <button className="btn primary big" disabled={busy || !amountOk || !numberOk || !!result} onClick={() => void submit()}>
+      </Field>
+      {error && <Notice tone="error" live>{error}</Notice>}
+      {result && <Notice tone="success" live>{result}</Notice>}
+      {/* Phones: fixed bottom bar; computers: end of the panel. */}
+      <BottomBar summary={<>청구 {claims.length}건 · <strong>{formatCents(total)}</strong></>}>
+        <Button variant="primary" block={false} disabled={busy || !amountOk || !numberOk || !!result} onClick={() => void submit()}>
           {busy ? "처리 중…" : `수표 발송 (${formatCents(total)})`}
-        </button>
-      </div>
-    </div>
+        </Button>
+      </BottomBar>
+    </Section>
   );
 }

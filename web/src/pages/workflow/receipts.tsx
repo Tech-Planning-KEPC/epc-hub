@@ -59,6 +59,39 @@ export function ReceiptCards({
 
   return (
     <div>
+      {/* Gallery (8.3.4 ⑫): every picture in one horizontal strip; tap to open the large viewer. */}
+      {allFiles.length > 0 && (
+        <div className="wf-gallery" role="list" aria-label="영수증 사진">
+          {entries.flatMap((e, i) =>
+            (e.fileIds ?? []).map((f, k) => {
+              const u = urls[f];
+              const idx = allFiles.indexOf(f);
+              const caption = `영수증 ${i + 1}${(e.fileIds ?? []).length > 1 ? ` (${k + 1})` : ""}`;
+              let thumb;
+              if (!u) thumb = <div className="wf-thumb muted">…</div>;
+              else if (u === "error") thumb = <div className="wf-thumb error">열 수 없음</div>;
+              else if (isPdf(u))
+                thumb = (
+                  <button type="button" className="wf-thumb" onClick={() => setOpen(idx)} title={u.fileName}>
+                    PDF{u.pages > 1 ? ` ${u.pages}쪽` : ""}
+                  </button>
+                );
+              else
+                thumb = (
+                  <button type="button" className="wf-thumb" onClick={() => setOpen(idx)} title="크게 보기">
+                    <img src={u.url} alt={`영수증 ${i + 1}`} />
+                  </button>
+                );
+              return (
+                <div key={f} className="wf-gallery-item" role="listitem">
+                  {thumb}
+                  <span className="wf-gallery-caption">{caption}</span>
+                </div>
+              );
+            }),
+          )}
+        </div>
+      )}
       {entries.map((e, i) => {
         const w = (warnings ?? []).filter((x) => x.receiptId === e.receiptId);
         return (
@@ -112,25 +145,6 @@ export function ReceiptCards({
                 </tr>
               </tbody>
             </table>
-            <div className="wf-thumbs">
-              {(e.fileIds ?? []).map((f) => {
-                const u = urls[f];
-                const idx = allFiles.indexOf(f);
-                if (!u) return <div key={f} className="wf-thumb muted">…</div>;
-                if (u === "error") return <div key={f} className="wf-thumb error">열 수 없음</div>;
-                if (isPdf(u))
-                  return (
-                    <button key={f} className="wf-thumb" onClick={() => setOpen(idx)} title={u.fileName}>
-                      PDF{u.pages > 1 ? ` ${u.pages}쪽` : ""}
-                    </button>
-                  );
-                return (
-                  <button key={f} className="wf-thumb" onClick={() => setOpen(idx)} title="크게 보기">
-                    <img src={u.url} alt={`영수증 ${i + 1}`} />
-                  </button>
-                );
-              })}
-            </div>
           </div>
         );
       })}

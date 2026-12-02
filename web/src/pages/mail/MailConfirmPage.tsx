@@ -8,6 +8,7 @@ import { StaffLayout } from "../../components/StaffLayout";
 import { useReauth } from "./Reauth";
 import { SenderSummary } from "./SenderSummary";
 import type { MailSettingsView } from "./types";
+import { PageTitle } from "../../ui";
 
 const KEY = "mailSenderConfirmToken";
 
@@ -51,14 +52,14 @@ function Inner({ token }: { token: string | null }) {
   if (done != null)
     return (
       <main className="page narrow stack">
-        <h1>적용했습니다</h1>
+        <PageTitle>적용했습니다</PageTitle>
         <p className="ok">새 발송 설정(버전 {done})으로 메일을 보냅니다.</p>
         <Link className="btn" to={PATHS.adminMail}>메일 발송 설정으로</Link>
       </main>
     );
   return (
     <main className="page narrow stack">
-      <h1>발송 설정 변경 확인</h1>
+      <PageTitle>발송 설정 변경 확인</PageTitle>
       {reauth.dialog}
       {err && <p className="error">{err}</p>}
       {!view ? (

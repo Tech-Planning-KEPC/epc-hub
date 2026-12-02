@@ -12,6 +12,8 @@ import type { UiFile, UiForm, UiReceipt } from "./formModel";
 export const POLL_DELAYS_MS = [2000, 4000, 8000, 16000] as const;
 export const POLL_STOP_MS = 45_000;
 export const MAX_PHOTOS_PER_READ = 3;
+/** 6.9.1 읽는 동안 (I1): the card's date/merchant/amount are locked at most this long from the upload start. */
+export const OCR_LOCK_MS = 20_000;
 
 export type OcrField = "receiptAmount" | "receiptDate" | "merchant";
 export const OCR_FIELDS: readonly OcrField[] = ["receiptAmount", "receiptDate", "merchant"];
@@ -54,9 +56,14 @@ export interface ReceiptOcr {
   reqId: string | null;
   /** When the current start was sent (for the 45 s stop). */
   startedAt: number | null;
+  /**
+   * Input lock deadline of the current photo set (I1): set when a photo upload starts (upload start + 20 s), cleared
+   * on the result, a failure, a photo removal or when the deadline passes. null = not locked.
+   */
+  lockUntil?: number | null;
 }
 
-export const emptyOcr = (fp = ""): ReceiptOcr => ({ auto: {}, autoFp: "", fp, runRef: null, runId: null, phase: "idle", reqId: null, startedAt: null });
+export const emptyOcr = (fp = ""): ReceiptOcr => ({ auto: {}, autoFp: "", fp, runRef: null, runId: null, phase: "idle", reqId: null, startedAt: null, lockUntil: null });
 
 /** The field holds an auto-read value the user has not touched. */
 export const isAutoFilled = (r: UiReceipt, f: OcrField) => !!r.ocr?.auto[f];
@@ -77,17 +84,36 @@ export function fingerprintOf(r: Pick<UiReceipt, "files">): string {
 }
 
 /**
- * The card's date/merchant/amount are being read right now (photo uploading, or a read for the CURRENT photos is in
- * flight). The screen shows "읽는 중…" and locks those fields. Never true once the read ends: ok/partial/unreadable,
- * an error, the 45 s "slow" mark, or when the photos change (the next read sets it again).
+ * The card's date/merchant/amount are locked because its photos are being read (6.9.1 읽는 동안, I1). The lock of a
+ * photo set starts with its upload (startLock) and ends with the result, a failure, a photo removal, the feature being
+ * off, or 20 seconds after the upload started, whichever comes first. Other fields and other cards are never locked.
  */
-export function isOcrBusy(r: Pick<UiReceipt, "files" | "ocr">, available: boolean): boolean {
+export function isOcrBusy(r: Pick<UiReceipt, "ocr">, available: boolean, nowMs: number = Date.now()): boolean {
   if (!available) return false;
-  if (r.files.some((f) => f.kind === "new" && f.status === "uploading" && f.contentType.startsWith("image/"))) return true;
-  const fp = fingerprintOf(r);
-  const o = r.ocr;
-  return !!fp && !!o && o.fp === fp && (o.phase === "reading" || o.phase === "pending");
+  const until = r.ocr?.lockUntil;
+  return typeof until === "number" && nowMs < until;
 }
+
+/** A photo upload of this card starts: lock its read fields until upload start + 20 s (a new photo set, a new deadline). */
+export function startLock(r: UiReceipt, nowMs: number): UiReceipt {
+  const o = r.ocr ?? emptyOcr(fingerprintOf(r));
+  return { ...r, ocr: { ...o, lockUntil: nowMs + OCR_LOCK_MS } };
+}
+
+/** Release the lock now (result, failure, photo removed or upload failed). */
+export function releaseLock(r: UiReceipt): UiReceipt {
+  return r.ocr?.lockUntil != null ? { ...r, ocr: { ...r.ocr, lockUntil: null } } : r;
+}
+
+/** The 20-second deadline passed: release (a later result still fills only empty / untouched auto fields). */
+export function expireLock(r: UiReceipt, nowMs: number): UiReceipt {
+  const until = r.ocr?.lockUntil;
+  return typeof until === "number" && nowMs >= until ? releaseLock(r) : r;
+}
+
+/** A new photo of the card is still uploading (a newer photo set is on its way). */
+const uploadingPhoto = (r: Pick<UiReceipt, "files">) =>
+  r.files.some((f) => f.kind === "new" && f.status === "uploading" && f.contentType.startsWith("image/"));
 
 export const slotIdsToRead = (r: Pick<UiReceipt, "files">) => readablePhotos(r).slice(0, MAX_PHOTOS_PER_READ).map((f) => f.slotId!);
 
@@ -121,7 +147,11 @@ function clearAuto(r: UiReceipt, o: ReceiptOcr): UiReceipt {
 /** Record a request about to be sent; only its response will be applied. Auto-fill marks carry over. */
 export function beginRequest(r: UiReceipt, a: { reqId: string; nowMs: number; kind: "start" | "status" }): UiReceipt {
   const fp = fingerprintOf(r);
-  const base = r.ocr ? (r.ocr.fp === fp ? r.ocr : { ...emptyOcr(fp), auto: r.ocr.auto, autoFp: r.ocr.autoFp }) : emptyOcr(fp);
+  const base = r.ocr
+    ? r.ocr.fp === fp
+      ? r.ocr
+      : { ...emptyOcr(fp), auto: r.ocr.auto, autoFp: r.ocr.autoFp, lockUntil: r.ocr.lockUntil ?? null }
+    : emptyOcr(fp);
   const sending = a.kind === "start";
   return {
     ...r,
@@ -182,6 +212,9 @@ export function applyResponse(r: UiReceipt, resp: SuggestResponse): UiReceipt {
       phase: resp.status,
       runRef: resp.runRef ?? (resp.status === "stale" ? null : o.runRef),
       runId: resp.runId ?? o.runId,
+      // Any answer but "pending" ends the read of this photo set: release the input lock (I1), unless a newer
+      // photo is still uploading (its own set keeps the lock).
+      lockUntil: resp.status === "pending" || uploadingPhoto(r) ? (o.lockUntil ?? null) : null,
     },
   };
 }
@@ -189,7 +222,7 @@ export function applyResponse(r: UiReceipt, resp: SuggestResponse): UiReceipt {
 /** The call itself failed (no response): fields stay as they are, except stale auto values of other photos. */
 export function applyCallError(r: UiReceipt, requestId: string): UiReceipt {
   if (!r.ocr || r.ocr.reqId !== requestId) return r;
-  const o = { ...r.ocr, phase: "error" as const };
+  const o = { ...r.ocr, phase: "error" as const, lockUntil: uploadingPhoto(r) ? (r.ocr.lockUntil ?? null) : null };
   return o.autoFp && o.autoFp !== o.fp ? clearAuto({ ...r, ocr: o }, o) : { ...r, ocr: o };
 }
 
@@ -224,7 +257,8 @@ export function markManual(prev: UiReceipt, next: UiReceipt): UiReceipt {
 export function syncPhotos(r: UiReceipt): UiReceipt {
   const fp = fingerprintOf(r);
   if (!r.ocr || r.ocr.fp === fp) return r;
-  const o: ReceiptOcr = { ...emptyOcr(fp), auto: r.ocr.auto, autoFp: r.ocr.autoFp };
+  // The lock stays: the photo set's own upload just finished (its read starts next). Removals release it (releaseLock).
+  const o: ReceiptOcr = { ...emptyOcr(fp), auto: r.ocr.auto, autoFp: r.ocr.autoFp, lockUntil: r.ocr.lockUntil ?? null };
   return fp ? { ...r, ocr: o } : clearAuto({ ...r, ocr: o }, o);
 }
 

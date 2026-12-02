@@ -6,6 +6,7 @@ import { createItem, deleteItem, updateItem } from "./api";
 import { messageOf, useCodeTree } from "./useCodeTree";
 import type { ListedItem } from "./types";
 import "./codes.css";
+import { PageTitle } from "../../ui";
 
 export default function FinanceCodesPage() {
   return (
@@ -48,7 +49,7 @@ function FinanceCodes() {
 
   return (
     <main className="page">
-      <h1>항목 코드</h1>
+      <PageTitle>항목 코드</PageTitle>
       <p className="muted">
         청구서에 고르는 항목을 관리합니다. 한 번도 쓰이지 않은 코드는 [삭제]하면 지워지고, 이미 쓰인 코드는 사용 중지만 됩니다
         (지난 청구서에는 원래 이름이 남습니다).
@@ -114,7 +115,7 @@ function FinanceCodes() {
             <div className="card muted">왼쪽(휴대폰은 위)에서 부서를 고르세요.</div>
           ) : (
             <div className="card">
-              <h2 style={{ marginTop: 0 }}>
+              <h2 className="card-title">
                 {current.code} {current.name}
               </h2>
               {current.status !== "active" && (
@@ -165,7 +166,7 @@ function AddItemForm({ deptCode, onAdd }: { deptCode: string; onAdd: (code: stri
         setName("");
       }}
     >
-      <h3 style={{ marginTop: 0 }}>새 항목 추가</h3>
+      <h3 className="card-title">새 항목 추가</h3>
       <div className="row">
         <div className="field" style={{ flex: "0 0 10rem" }}>
           <label htmlFor="new-code">코드</label>

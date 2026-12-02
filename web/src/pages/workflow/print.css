@@ -2,6 +2,10 @@
 @page { size: letter; margin: 0.45in; }
 .pr-sheet { background: #fff; color: #000; max-width: 8.5in; margin: 0 auto; padding: 0.3in; font-size: 11pt; }
 .pr-sheet h1 { text-align: center; font-size: 20pt; margin: 0.1in 0 0.05in; }
+/* Title row with the church logo on the left (12.1): same total height as the old title (0.1in + 0.36in + 0.05in). */
+.pr-head { display: flex; align-items: center; gap: 0.1in; height: 0.45in; margin: 0.03in 0 0.03in; }
+.pr-head h1 { flex: 1; margin: 0; line-height: 1.2; }
+.pr-logo { display: block; height: 0.45in; width: auto; flex: none; }
 .pr-sheet h1 small { font-size: 13pt; font-weight: 400; }
 .pr-formno { text-align: right; font-size: 8pt; }
 .pr-sheet table { width: 100%; border-collapse: collapse; }
@@ -27,5 +31,7 @@
 @media screen { .pr-receipt-page { border-top: 2px dashed #bbb; margin-top: 0.4in; } }
 @media print {
   .pr-sheet { padding: 0; max-width: none; }
+  /* Black and white: no color from the logo either. */
+  .pr-logo { filter: grayscale(100%); }
   .pr-toolbar { display: none !important; }
 }

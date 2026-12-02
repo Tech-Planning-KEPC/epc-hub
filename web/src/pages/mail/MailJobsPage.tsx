@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { call, ApiError } from "../../lib/api";
 import { StaffLayout } from "../../components/StaffLayout";
 import { fmtTime, type MailJobRow } from "./types";
+import { PageTitle } from "../../ui";
 
 const STATUS: Record<string, string> = { failed: "실패", retry: "다시 시도 예정", unknown: "확인 안 됨" };
 const TYPE: Record<string, string> = {
@@ -61,7 +62,7 @@ function Inner() {
 
   return (
     <main className="page">
-      <h1>발송 실패</h1>
+      <PageTitle>발송 실패</PageTitle>
       <p className="muted">오늘 보낸 메일 {today.toLocaleString()}통. 받는 주소가 거부된 메일은 주소를 고친 뒤 다시 보내 주세요.</p>
       <div className="row">
         {(["all", "failed", "retry", "unknown"] as const).map((f) => (

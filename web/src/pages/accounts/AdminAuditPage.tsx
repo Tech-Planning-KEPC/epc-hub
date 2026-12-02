@@ -4,6 +4,7 @@ import { call } from "../../lib/api";
 import { StaffLayout } from "../../components/StaffLayout";
 import { ErrorLine } from "./components";
 import { fmtTime, messageOf } from "./flows";
+import { PageTitle } from "../../ui";
 
 interface Log {
   id: string;
@@ -82,7 +83,7 @@ export function AdminAuditPage() {
   return (
     <StaffLayout allow={["admin", "finance"]}>
       <main className="page">
-        <h1>감사 기록</h1>
+        <PageTitle>감사 기록</PageTitle>
         <form
           className="row"
           onSubmit={(e) => {
@@ -90,7 +91,7 @@ export function AdminAuditPage() {
             void load(true);
           }}
         >
-          <input placeholder="대상 (예: 계정 아이디 또는 departments/10.1)" value={target} onChange={(e) => setTarget(e.target.value)} style={{ flex: 1, minWidth: 220, padding: "0.55rem", fontSize: 16, border: "1px solid var(--line)", borderRadius: 8 }} />
+          <input placeholder="대상 (예: 계정 아이디 또는 departments/10.1)" value={target} onChange={(e) => setTarget(e.target.value)} className="ui-input" style={{ flex: 1, minWidth: 220 }} />
           <button className="btn" disabled={busy}>찾기</button>
         </form>
         <ErrorLine msg={err} />

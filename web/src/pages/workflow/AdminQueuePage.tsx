@@ -9,6 +9,7 @@ import { ReassignForm } from "./AdminClaimTools";
 import { ACCOUNT_STATUS_LABEL, type AdminQueueResult, type QueueItem } from "./adminApi";
 import { STAGE_LABEL, STATUS_LABEL, fmtDate, fmtDateTime, formatCents } from "./format";
 import type { ClaimStatus } from "@shared/constants";
+import { PageTitle } from "../../ui";
 
 export default function AdminQueuePage() {
   const [data, setData] = useState<AdminQueueResult | null>(null);
@@ -31,7 +32,7 @@ export default function AdminQueuePage() {
   return (
     <StaffLayout allow={["admin"]}>
       <main className="page">
-        <h1>관리자 대기열</h1>
+        <PageTitle>관리자 대기열</PageTitle>
         {err && <p className="error">{err}</p>}
         {msg && <p className="ok">{msg}</p>}
         {noFinance && (

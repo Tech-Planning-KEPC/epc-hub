@@ -10,6 +10,7 @@ import { useSession } from "../../lib/session";
 import { StaffLayout } from "../../components/StaffLayout";
 import { ErrorLine, NewPasswordFlow, isCancelled, useReauth, type FlowResult } from "./components";
 import { ACCOUNT_TYPE_TEXT, messageOf } from "./flows";
+import { Field, PageTitle } from "../../ui";
 
 interface MyEmail {
   emailId: string;
@@ -54,7 +55,7 @@ function Profile({ me }: { me: MeInfo | null }) {
   if (!account) return null;
   return (
     <form className="card" onSubmit={save}>
-      <h2 style={{ marginTop: 0 }}>내 정보</h2>
+      <h2 className="acct-card-title">내 정보</h2>
       <p className="muted">
         {account.label} · {ACCOUNT_TYPE_TEXT[account.accountType]} 계정 · 계정 코드 <code>{account.accountId}</code>
       </p>
@@ -63,14 +64,12 @@ function Profile({ me }: { me: MeInfo | null }) {
           로그인 아이디 <code>{me.loginId}</code> (관리자만 바꿀 수 있습니다)
         </p>
       )}
-      <div className="field">
-        <label htmlFor="me-name">담당자 이름</label>
+      <Field label="담당자 이름">
         <input id="me-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} />
-      </div>
-      <div className="field">
-        <label htmlFor="me-phone">전화번호</label>
+      </Field>
+      <Field label="전화번호">
         <input id="me-phone" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} />
-      </div>
+      </Field>
       {msg && <p className="ok">{msg}</p>}
       <ErrorLine msg={err} />
       <button className="btn primary" disabled={!name.trim()}>저장</button>
@@ -112,7 +111,7 @@ function NotifyEmails({ reloadKey, onChanged }: { reloadKey: number; onChanged: 
   return (
     <div className="card">
       {dialog}
-      <h2 style={{ marginTop: 0 }}>알림 이메일</h2>
+      <h2 className="acct-card-title">알림 이메일</h2>
       <p className="muted">결재 요청 같은 알림이 확인된 주소 전부로 갑니다. 최대 {LIMITS.maxNotifyEmails}개. 추가·삭제할 때는 비밀번호를 다시 입력합니다.</p>
       {emails.length === 0 && <p className="warn">등록된 알림 이메일이 없습니다. 이 계정으로 오는 알림을 아무도 받지 못합니다.</p>}
       {emails.map((e) => (
@@ -157,7 +156,7 @@ function NotifyEmails({ reloadKey, onChanged }: { reloadKey: number; onChanged: 
             }, "확인 코드를 보냈습니다. 메일의 6자리 코드를 넣어 주세요.");
           }}
         >
-          <input type="email" inputMode="email" autoCapitalize="none" placeholder="새 알림 이메일" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} style={{ flex: 1, minWidth: 200, padding: "0.55rem", fontSize: 16, border: "1px solid var(--line)", borderRadius: 8 }} />
+          <input type="email" inputMode="email" autoCapitalize="none" placeholder="새 알림 이메일" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="ui-input" style={{ flex: 1, minWidth: 200 }} />
           <button className="btn" disabled={busy || !newEmail.trim()}>추가</button>
         </form>
       )}
@@ -182,7 +181,7 @@ function ChangePassword() {
   return (
     <div className="card">
       {dialog}
-      <h2 style={{ marginTop: 0 }}>비밀번호 변경</h2>
+      <h2 className="acct-card-title">비밀번호 변경</h2>
       <p className="muted">바꾸면 다른 기기의 로그인도 모두 끝나고, 새 비밀번호로 다시 로그인합니다.</p>
       {!open ? (
         <button className="btn" onClick={() => setOpen(true)}>비밀번호 바꾸기</button>
@@ -191,6 +190,7 @@ function ChangePassword() {
           start={start}
           submitLabel="비밀번호 바꾸기"
           persistKey="change"
+          bare
           scope={auth.currentUser?.uid ?? "none"}
           onDone={() => void signOut(auth).finally(() => nav(PATHS.login, { replace: true, state: { notice: "비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요." } }))}
         />
@@ -243,9 +243,9 @@ function LoginMailCheck({ me, prompt, onDone, onLater }: { me: MeInfo; prompt: b
   }
 
   return (
-    <div className={`card ${prompt ? "notice" : ""}`}>
+    <div className={`card ${prompt ? "acct-prompt" : ""}`}>
       {dialog}
-      <h2 style={{ marginTop: 0 }}>{prompt ? "새 로그인 메일을 확인해 주세요" : "로그인 메일 확인"}</h2>
+      <h2 className="acct-card-title">{prompt ? "새 로그인 메일을 확인해 주세요" : "로그인 메일 확인"}</h2>
       <p>
         로그인 아이디 <code>{me.loginId}</code>는 아직 확인되지 않았습니다. 확인 코드로 확인하면 이 주소로도 알림과 비밀번호 재설정 링크를 받을 수 있습니다.
       </p>
@@ -292,8 +292,9 @@ export function MePage() {
   const prompt = !!loc.state?.loginMailPrompt;
   return (
     <StaffLayout>
-      <main className="page narrow stack">
-        <h1>내 정보</h1>
+      <main className="page narrow">
+        <PageTitle>내 정보</PageTitle>
+        <div className="stack">
         {me && me.loginId && !me.loginMailVerified && (me.loginMailPrompt || !prompt) && (
           <LoginMailCheck
             me={me}
@@ -321,6 +322,7 @@ export function MePage() {
         <Profile key={account?.accountId} me={me} />
         <NotifyEmails reloadKey={reloadKey} onChanged={() => void loadMe()} />
         <ChangePassword />
+        </div>
       </main>
     </StaffLayout>
   );

@@ -1,21 +1,62 @@
 /* Workflow screens (queue, history, claim detail, committee, admin queue). */
-.wf-list .list-item { display: block; padding: 0.75rem; border-bottom: 1px solid var(--line); color: inherit; text-decoration: none; }
-.wf-list .list-item:last-child { border-bottom: none; }
-.wf-list .list-item.active { background: #eef4ff; }
-.wf-tabs { display: flex; gap: 0.25rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
-.wf-tabs .btn.on { background: #eef4ff; border-color: var(--primary); color: var(--primary); }
 
-.wf-receipt { border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem; background: #fff; }
-.wf-receipt + .wf-receipt { margin-top: 0.75rem; }
-.wf-thumbs { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.5rem; }
-.wf-thumb { width: 96px; height: 96px; border: 1px solid var(--line); border-radius: 8px; background: #f0f2f5; display: flex; align-items: center; justify-content: center; overflow: hidden; cursor: zoom-in; padding: 0; }
+/* Staff page heads (all staff modules load eagerly, so these helpers are shared): title row with actions, and
+   the in-card section title (same size as ui/Section). */
+.page-head { margin: var(--space-5) 0 var(--space-4); }
+.page-head h1 { margin: 0; }
+.card-title { margin: 0 0 var(--section-title-gap); font-size: var(--font-section); }
+
+/* List rows: ListRow keeps the legacy .list-item class for E2E; undo the legacy .split .list-item block style. */
+.ui-list .ui-listrow.list-item { display: flex; padding: var(--space-3) var(--space-4); border-bottom: 0; min-height: var(--listrow-min-height); }
+.ui-list .ui-listrow.list-item.active { background: var(--color-primary-weak); }
+.wf-tabs { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-bottom: var(--space-3); align-items: center; }
+.wf-tabs .btn.on { background: var(--color-primary-weak); border-color: var(--color-primary); color: var(--color-primary); font-weight: var(--weight-label); }
+.wf-queue-head { align-items: baseline; }
+.wf-count { color: var(--color-text-muted); font-size: var(--font-secondary); font-weight: var(--weight-label); }
+.wf-detail-empty { align-self: start; background: var(--color-surface); border: 1px solid var(--color-line); border-radius: var(--radius-card); margin-top: var(--space-5); }
+.wf-mt { margin-top: var(--space-3); }
+.wf-block { margin-bottom: var(--card-gap); }
+.wf-back { margin-bottom: var(--space-2); }
+
+/* Claim detail (8.3.4 ⑫) */
+.wf-split { align-items: start; }
+.wf-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.wf-head .wf-claimno { margin: 0; font-size: var(--font-big); line-height: var(--line-height-heading); margin-right: var(--space-1); }
+.wf-summary { margin: var(--space-4) 0 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.wf-summary > div { display: grid; grid-template-columns: 4.5em 1fr; gap: var(--space-3); }
+.wf-summary dt { color: var(--color-text-muted); font-size: var(--font-secondary); padding-top: 2px; }
+.wf-summary dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.wf-total { font-size: var(--font-section); }
+.wf-meta { margin: var(--space-2) 0 var(--space-3); }
+.wf-detail .ui-section + .ui-notice, .wf-detail .ui-section + details, .wf-detail details + .card { margin-top: var(--card-gap); }
+.wf-detail .ui-notice + .ui-section { margin-top: 0; }
+.wf-claim-total { display: flex; justify-content: flex-end; margin-top: var(--space-3); font-size: var(--font-body); }
+.wf-removed { margin-top: var(--space-3); }
+.wf-payee { background: var(--color-bg); border-color: transparent; }
+.wf-diff-list { padding-left: var(--space-5); }
+.wf-history > summary { cursor: pointer; font-size: var(--font-section); font-weight: var(--weight-bold); min-height: var(--touch-min); display: flex; align-items: center; }
+.wf-history[open] > summary { margin-bottom: var(--space-3); }
+.wf-history-title { font-size: var(--font-secondary); color: var(--color-text-muted); margin: var(--space-4) 0 var(--space-2); }
+.wf-approval-line { padding: var(--space-1) 0; flex-wrap: nowrap; align-items: baseline; }
+.wf-approval-line > strong { min-width: 4rem; }
+
+/* Receipt gallery: one horizontal strip, scroll sideways; each picture opens the large viewer. */
+.wf-gallery { display: flex; gap: var(--space-3); overflow-x: auto; padding-bottom: var(--space-2); margin-bottom: var(--space-3); scroll-snap-type: x proximity; }
+.wf-gallery-item { flex: none; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); scroll-snap-align: start; }
+.wf-gallery-caption { font-size: var(--font-small); color: var(--color-text-muted); }
+
+.wf-receipt { border-top: 1px solid var(--color-line); padding: var(--space-3) 0; }
+.wf-receipt:last-of-type { border-bottom: 1px solid var(--color-line); }
+.wf-thumbs { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-2); }
+.wf-thumb { width: 120px; height: 120px; border: 1px solid var(--color-line); border-radius: var(--radius-thumb); background: var(--color-bg); display: flex; align-items: center; justify-content: center; overflow: hidden; cursor: zoom-in; padding: 0; color: var(--color-text-muted); font: inherit; }
+.wf-thumb.error { color: var(--color-danger); cursor: default; }
 .wf-thumb img { width: 100%; height: 100%; object-fit: cover; }
 @media (min-width: 1024px) { .wf-thumb { width: 160px; height: 160px; } }
 .wf-kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; }
 .wf-kv dt { color: var(--muted); }
 .wf-kv dd { margin: 0; }
-.wf-alloc { width: 100%; border-collapse: collapse; margin-top: 0.5rem; font-size: 0.95rem; }
-.wf-alloc td { padding: 0.25rem 0.25rem; border-top: 1px dashed var(--line); vertical-align: top; }
+.wf-alloc { width: 100%; border-collapse: collapse; margin-top: var(--space-2); font-size: var(--font-secondary); }
+.wf-alloc td { padding: var(--space-1) var(--space-1); border-top: 1px solid var(--color-line); vertical-align: top; }
 .wf-alloc td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .wf-lightbox { position: fixed; inset: 0; background: rgba(0,0,0,0.85); z-index: 50; display: flex; flex-direction: column; }
@@ -24,19 +65,18 @@
 .wf-lightbox .stage { flex: 1; overflow: auto; display: flex; align-items: flex-start; justify-content: center; }
 .wf-lightbox .stage img { max-width: none; transform-origin: top center; background: #fff; }
 
-.wf-modal-back { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 40; display: flex; align-items: center; justify-content: center; padding: 1rem; }
-.wf-modal { background: #fff; border-radius: var(--radius); padding: 1rem; width: 100%; max-width: 480px; }
-.wf-modal textarea { width: 100%; min-height: 96px; font-size: 16px; padding: 0.5rem; border: 1px solid var(--line); border-radius: 8px; }
+/* Dialogs (Modal.tsx) use the ui/Sheet look; buttons sit at the right, full width on phones. */
+.wf-modal .row { justify-content: flex-end; }
+@media (max-width: 639px) { .wf-modal .row > .btn { flex: 1; } .wf-modal .row > .spacer { display: none; } }
 
-.wf-detail-actions { margin: 0.5rem 0 1rem; }
 @media (max-width: 1023px) { .wf-side-list { display: none; } }
 @media (min-width: 1024px) { .wf-detail-pane { min-width: 0; } }
 
 .wf-events { list-style: none; padding: 0; margin: 0; }
-.wf-events li { padding: 0.4rem 0; border-bottom: 1px solid var(--line); }
-.wf-diff-changed { background: #fff7e0; }
-.wf-diff-added { background: #e8f8ec; }
-.wf-diff-removed { background: #fdecec; text-decoration: line-through; }
+.wf-events li { padding: var(--space-2) 0; border-bottom: 1px solid var(--color-line); font-size: var(--font-secondary); }
+.wf-diff-changed { background: var(--status-wait-bg); }
+.wf-diff-added { background: var(--status-done-bg); }
+.wf-diff-removed { background: var(--status-rejected-bg); text-decoration: line-through; }
 .wf-only-wide { display: none; }
 @media (min-width: 1024px) { .wf-only-wide { display: block; } }
 
@@ -52,8 +92,7 @@
 }
 
 /* 6.10 / 8.2 own-claim duplicate suspicion and the side-by-side comparison. */
-.wf-own-dup { margin-top: 0.4rem; padding: 0.4rem 0.6rem; border-radius: 8px; background: #fdecec; }
-.wf-own-dup-banner { border-color: #e5a0a0; }
+.wf-own-dup { margin-top: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-thumb); background: var(--status-rejected-bg); font-size: var(--font-secondary); }
 .wf-compare-back { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 35; display: flex; align-items: stretch; justify-content: center; padding: 0.5rem; overflow: auto; }
 .wf-compare { background: #fff; border-radius: var(--radius); padding: 0.75rem; width: 100%; max-width: 1200px; display: flex; flex-direction: column; gap: 0.5rem; }
 .wf-compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
@@ -67,3 +106,25 @@
 .wf-compare-info { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
 .wf-compare-info th, .wf-compare-info td { text-align: left; padding: 0.25rem; border-top: 1px solid var(--line); vertical-align: top; }
 .wf-compare-info tbody th { color: var(--muted); font-weight: 400; white-space: nowrap; }
+
+/* Admin home (8.3.4 ⑭): to-do cards with counts, then a grid of menu tiles (icon + one-line name). */
+.adm-gap { margin: 0 0 var(--space-4); }
+.adm-todos { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-3); margin-bottom: var(--space-4); }
+.adm-todo {
+  display: flex; align-items: center; gap: var(--space-3); min-height: var(--listrow-min-height); padding: var(--space-3) var(--space-4);
+  background: var(--status-wait-bg); border-radius: var(--radius-card); color: var(--color-text); text-decoration: none;
+}
+.adm-todo:hover { filter: brightness(0.98); }
+.adm-todo-count { font-size: var(--font-big); font-weight: var(--weight-bold); color: var(--status-wait-fg); font-variant-numeric: tabular-nums; min-width: 1.5em; }
+.adm-todo-label { flex: 1; font-weight: var(--weight-label); }
+.adm-todo-chevron { color: var(--color-text-muted); }
+.adm-section-title { font-size: var(--font-section); margin: var(--space-5) 0 var(--space-3); }
+.adm-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--space-3); }
+.adm-tile {
+  display: flex; align-items: center; gap: var(--space-3); min-height: var(--tile-height); padding: var(--space-3) var(--space-4);
+  background: var(--color-surface); border: 1px solid var(--color-line); border-radius: var(--radius-card); color: var(--color-text); text-decoration: none;
+  font-weight: var(--weight-label); font-size: var(--font-secondary);
+}
+.adm-tile:hover { border-color: var(--color-primary); }
+.adm-tile .ui-icon { color: var(--color-primary); }
+@media (max-width: 639px) { .adm-tiles { grid-template-columns: 1fr 1fr; } }

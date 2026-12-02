@@ -1,11 +1,14 @@
 // Claimant deposit page (/claim/deposit#t=<deposit token>), design 8.1 and 10.3:
-// opening the link changes nothing; [디파짓 완료] + confirm sends a POST through the callable.
+// opening the link changes nothing; [디파짓 완료] + a confirmation Sheet sends a POST through the callable.
+// Layout 8.3.4 ⑧: one check-info card + the fixed [디파짓 완료] bar.
 // The token is read from the URL fragment and removed from the address bar right away.
 import { useEffect, useMemo, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { formatCents } from "@shared/money";
 import { call, ApiError } from "../../lib/api";
+import { AppHeader, BottomBar, Button, LinkButton, Notice, PageTitle, Section, Sheet, Skeleton } from "../../ui";
 import type { DepositInfo } from "./types";
+import "../claimant/view.css";
 
 function parseToken(hash: string): string | null {
   const m = /(?:^#|&)t=([^&]+)/.exec(hash);
@@ -47,6 +50,7 @@ function DepositView({ token }: { token: string | null }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [asking, setAsking] = useState(false);
 
   useEffect(() => {
     if (!token) return;
@@ -57,7 +61,6 @@ function DepositView({ token }: { token: string | null }) {
 
   async function confirm() {
     if (!token || !info) return;
-    if (!window.confirm(`수표 ${info.checkNumber} (${formatCents(info.totalCents)})를 은행에 입금하셨나요?\n[확인]을 누르면 디파짓 완료로 처리됩니다.`)) return;
     setBusy(true);
     setError(null);
     try {
@@ -69,85 +72,94 @@ function DepositView({ token }: { token: string | null }) {
       if (e instanceof ApiError && e.reason === "payment_void") setInfo({ ...info, status: "void" });
     } finally {
       setBusy(false);
+      setAsking(false);
     }
   }
 
   if (!token) {
     return (
-      <main className="page narrow">
-        <h1>디파짓 완료</h1>
-        <div className="card stack">
-          <p>링크 정보가 없습니다. 보안을 위해 주소의 링크 정보는 화면을 연 직후 지워집니다.</p>
-          <p>메일의 [디파짓 완료] 링크를 다시 눌러 주세요.</p>
-          <Link to="/">처음으로</Link>
-        </div>
-      </main>
+      <>
+        <AppHeader linkTo="/" />
+        <main className="page narrow claimant-page view-page">
+          <PageTitle>디파짓 완료</PageTitle>
+          <Notice tone="warn">
+            <p>링크 정보가 없습니다. 보안을 위해 주소의 링크 정보는 화면을 연 직후 지워집니다.</p>
+            <p>메일의 [디파짓 완료] 링크를 다시 눌러 주세요.</p>
+          </Notice>
+          <div className="view-action-buttons">
+            <LinkButton variant="secondary" to="/">처음으로</LinkButton>
+          </div>
+        </main>
+      </>
     );
   }
 
   return (
-    <main className="page narrow has-action-bar">
-      <h1>수표 디파짓 완료</h1>
-      {error && <p className="error card">{error}</p>}
-      {!info && !error && <p>불러오는 중…</p>}
-      {info && (
-        <div className="stack">
-          {info.status === "void" && (
-            <div className="card">
-              <strong className="error">이 수표는 무효 처리되었습니다.</strong>
-              <p>이 링크로는 처리할 수 없습니다. 새 수표가 발송되면 새로 받는 메일의 링크를 사용해 주세요.</p>
-            </div>
-          )}
-          {info.status === "deposited" && (
-            <div className="card">
-              <strong className="ok">{done ? "디파짓 완료로 처리했습니다. 감사합니다." : "이미 디파짓 완료로 처리된 수표입니다."}</strong>
-              <p className="muted">더 이상 안내 메일이 가지 않습니다.</p>
-            </div>
-          )}
-          {info.status === "sent" && (
-            <div className="card">
-              <p>
-                수표를 은행에 입금하셨으면 아래 <strong>[디파짓 완료]</strong>를 눌러 주세요. 누르기 전까지 안내 메일이 계속 가고, 발송 30일이 지나면
-                새 청구를 할 수 없습니다.
+    <>
+      <AppHeader linkTo="/" />
+      <main className="page narrow claimant-page view-page">
+        <PageTitle>수표 디파짓 완료</PageTitle>
+        {error && <Notice tone="error" live>{error}</Notice>}
+        {!info && !error && <Skeleton rows={4} label="수표 정보를 불러오는 중" />}
+        {info && (
+          <div className="view-detail">
+            {info.status === "void" && (
+              <Notice tone="warn" title="이 수표는 무효 처리되었습니다.">
+                이 링크로는 처리할 수 없습니다. 새 수표가 발송되면 새로 받는 메일의 링크를 사용해 주세요.
+              </Notice>
+            )}
+            {info.status === "deposited" && (
+              <Notice tone="success" live title={done ? "디파짓 완료로 처리했습니다. 감사합니다." : "이미 디파짓 완료로 처리된 수표입니다."}>
+                더 이상 안내 메일이 가지 않습니다.
+              </Notice>
+            )}
+            {info.status === "sent" && (
+              <p className="muted view-line">
+                은행에 입금하셨으면 [디파짓 완료]를 눌러 주세요. 누르기 전까지 안내 메일이 계속 가고, 발송 30일이 지나면 새 청구를 할 수 없습니다.
               </p>
-            </div>
-          )}
-          <div className="card">
-            <h2 style={{ marginTop: 0 }}>수표 정보</h2>
-            <dl className="stack" style={{ margin: 0 }}>
-              <div className="row"><dt className="muted">수표 번호</dt><dd style={{ margin: 0 }}>{info.checkNumber}</dd></div>
-              <div className="row"><dt className="muted">금액</dt><dd style={{ margin: 0 }}><strong>{formatCents(info.totalCents)}</strong></dd></div>
-              <div className="row"><dt className="muted">수취인</dt><dd style={{ margin: 0 }}>{info.payeeName}</dd></div>
-              <div className="row"><dt className="muted">받는 방법</dt><dd style={{ margin: 0 }}>{info.delivery === "mail" ? "우편" : "교회에서 수령"}</dd></div>
-              <div className="row"><dt className="muted">발행일</dt><dd style={{ margin: 0 }}>{info.issuedDate}</dd></div>
-            </dl>
-          </div>
-          <div className="card">
-            <h2 style={{ marginTop: 0 }}>이 수표에 포함된 청구</h2>
-            <table className="table">
-              <thead>
-                <tr><th>청구 번호</th><th>부서</th><th className="num">금액</th></tr>
-              </thead>
-              <tbody>
+            )}
+            <Section title="수표 정보">
+              <dl className="view-dl">
+                <dt>수표 번호</dt>
+                <dd>{info.checkNumber}</dd>
+                <dt>금액</dt>
+                <dd><strong>{formatCents(info.totalCents)}</strong></dd>
+                <dt>받는 사람</dt>
+                <dd>{info.payeeName}</dd>
+                <dt>받는 방법</dt>
+                <dd>{info.delivery === "mail" ? "우편" : "교회에서 수령"}</dd>
+                <dt>발행일</dt>
+                <dd>{info.issuedDate}</dd>
+              </dl>
+              <hr className="ui-divider" />
+              <h3 className="view-subtitle">이 수표에 포함된 청구</h3>
+              <ul className="view-claims">
                 {info.claims.map((c) => (
-                  <tr key={c.claimNo}>
-                    <td>{c.claimNo}</td>
-                    <td>{c.departmentName}</td>
-                    <td className="num">{formatCents(c.totalCents)}</td>
-                  </tr>
+                  <li key={c.claimNo}>
+                    <span>{c.claimNo} <span className="muted">· {c.departmentName}</span></span>
+                    <strong>{formatCents(c.totalCents)}</strong>
+                  </li>
                 ))}
-              </tbody>
-            </table>
+              </ul>
+            </Section>
+            {info.status === "sent" && (
+              <BottomBar summary={<>수표 {info.checkNumber} · <strong>{formatCents(info.totalCents)}</strong></>}>
+                <Button variant="primary" busy={busy} onClick={() => setAsking(true)}>디파짓 완료</Button>
+              </BottomBar>
+            )}
           </div>
-          {info.status === "sent" && (
-            <div className="action-bar">
-              <button className="btn primary big" disabled={busy} onClick={() => void confirm()}>
-                {busy ? "처리 중…" : "디파짓 완료"}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </main>
+        )}
+        <Sheet
+          open={asking}
+          title="은행에 입금하셨나요?"
+          confirmLabel="확인"
+          busy={busy}
+          onConfirm={() => void confirm()}
+          onCancel={() => setAsking(false)}
+        >
+          {info && <p>수표 {info.checkNumber} ({formatCents(info.totalCents)})를 디파짓 완료로 처리합니다.</p>}
+        </Sheet>
+      </main>
+    </>
   );
 }

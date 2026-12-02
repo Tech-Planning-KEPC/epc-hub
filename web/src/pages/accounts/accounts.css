@@ -1,7 +1,8 @@
 /* accounts module styles (reuse shared classes first). */
-.modal-back { position: fixed; inset: 0; background: rgba(20, 24, 33, 0.45); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 1rem; }
-.modal-back .card { width: 100%; max-width: 440px; max-height: 90vh; overflow: auto; }
-.secret-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.05rem; letter-spacing: 0.08em; word-break: break-all; background: #f1f3f6; padding: 0.6rem; border-radius: 8px; }
+/* Dialogs use the ui/Sheet look (.ui-sheet); the accounts Modal only adds this class. */
+.acct-modal .row { justify-content: flex-end; }
+.acct-error { margin: var(--space-3) 0; }
+.secret-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.05rem; letter-spacing: 0.08em; word-break: break-all; background: var(--color-bg); padding: var(--space-3); border-radius: var(--radius-thumb); }
 .code-input { font-size: 1.4rem !important; letter-spacing: 0.3em; text-align: center; font-variant-numeric: tabular-nums; }
 .acct-list .list-item { cursor: pointer; }
 .acct-list .list-item .row { justify-content: space-between; }
@@ -17,5 +18,20 @@
 @media (min-width: 1024px) {
   .acct-detail-back { display: none; }
 }
-.kakao-notice { border-color: var(--warn); background: #fffbeb; margin-bottom: 1rem; }
-.totp-qr { display: block; margin: 0.25rem auto; image-rendering: pixelated; background: #fff; padding: 6px; border-radius: 8px; }
+.kakao-notice { border-color: transparent; background: var(--status-wait-bg); margin-bottom: var(--space-4); }
+.totp-qr { display: block; margin: 0.25rem auto; image-rendering: pixelated; background: var(--color-surface); padding: 6px; border-radius: var(--radius-thumb); }
+
+/* Login / register / password screens (design 8.3.4 ⑨): centered logo, one card, two small links below. */
+.auth-page { padding-top: 0; }
+.auth-title { text-align: center; margin: var(--space-4) 0 var(--space-5); }
+.auth-page .ui-header-center { padding-bottom: var(--space-5); }
+.auth-page .ui-header-center + .auth-title { margin-top: 0; }
+.auth-links { display: flex; justify-content: center; flex-wrap: wrap; gap: var(--space-1) var(--space-5); margin-top: var(--space-4); font-size: var(--font-secondary); }
+.auth-links a { display: inline-flex; align-items: center; min-height: var(--touch-min); }
+.auth-sub { font-size: var(--font-section); margin: var(--space-6) 0 var(--space-3); }
+.auth-keep { font-size: var(--font-secondary); margin-bottom: var(--space-4); }
+.auth-page .acct-error { margin: 0 0 var(--space-4); }
+.acct-card-title { margin: 0 0 var(--section-title-gap); font-size: var(--font-section); }
+.acct-submit { margin-top: var(--space-4); }
+.auth-intro { text-align: center; margin: 0 0 var(--space-4); }
+.acct-prompt { border-color: var(--color-primary); box-shadow: 0 0 0 1px var(--color-primary); }

@@ -21,7 +21,7 @@ async function verifyAndReachForm(page: Page, email: string) {
   await expect(sendButton(page)).toBeEnabled();
   const since = Date.now();
   await sendButton(page).click();
-  await expect(box.getByText("6자리 확인 코드를 보냈습니다")).toBeVisible();
+  await expect(box.getByText("6자리 코드를 보냈어요")).toBeVisible();
   await page.locator("#cl-code").fill(await claimantEmailCode(email, since));
   await box.getByRole("button", { name: "확인", exact: true }).click();
   await expect(page.locator("#cl-committee")).toBeVisible();

@@ -1,0 +1,26 @@
+/* Finance payment screens (design 8.3.4 ⑬). Computers: pending list on the left, sticky send panel on the right.
+   Phones: stacked; the send button sits in the fixed bottom bar (ui/BottomBar). */
+.pay-tabs { margin-bottom: var(--space-4); gap: var(--space-2); }
+.pay-tabs .btn.on { background: var(--color-primary-weak); border-color: var(--color-primary); color: var(--color-primary); font-weight: var(--weight-label); }
+.pay-split { display: grid; grid-template-columns: 1fr; gap: var(--space-4); align-items: start; }
+@media (min-width: 1024px) {
+  .pay-split { grid-template-columns: minmax(0, 1fr) 400px; }
+  .pay-panel { position: sticky; top: calc(var(--topbar-desktop) + var(--space-4)); }
+}
+.pay-list-head { margin-bottom: var(--space-3); }
+.pay-list-head h2, .pay-section-title { margin: 0; font-size: var(--font-section); }
+.pay-section-title { margin-top: var(--space-4); }
+.pay-group.selected { border-color: var(--color-primary); box-shadow: 0 0 0 1px var(--color-primary); }
+.pay-group-head { font-size: var(--font-body); }
+.pay-amount { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pay-claims { list-style: none; padding: 0; margin: var(--space-2) 0 var(--space-3); }
+.pay-claims li + li { border-top: 1px solid var(--color-line); }
+.pay-claim { flex-wrap: nowrap; min-height: var(--touch-min); padding: var(--space-1) 0; cursor: pointer; }
+.pay-claim.blocked { cursor: not-allowed; }
+.pay-claim input[type="checkbox"] { width: 22px; height: 22px; flex: none; accent-color: var(--color-primary); }
+.pay-blocked { font-size: var(--font-small); margin: 0 0 var(--space-2) 30px; }
+.pay-summary { background: var(--color-bg); border-radius: var(--radius-control); padding: var(--space-3) var(--space-4); margin-bottom: var(--space-4); display: flex; flex-direction: column; gap: var(--space-1); }
+.pay-summary-payee, .pay-summary-total { font-size: var(--font-body); }
+.pay-summary-total strong { font-size: var(--font-section); }
+.pay-modal .row { justify-content: flex-end; }
+.pay-modal fieldset { border: 0; padding: 0; margin: 0 0 var(--field-gap); }

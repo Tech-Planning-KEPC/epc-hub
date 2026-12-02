@@ -61,8 +61,9 @@ test("rejection, edit and resubmit as round 2", async ({ page, browser }, info) 
   const card1 = receiptCard(page, 1);
   await expect(card1.getByPlaceholder("예: Costco")).toHaveValue(r1.merchant);
   await card1.getByPlaceholder("0.00").first().fill(newAmount1);
-  page.once("dialog", (d) => void d.accept());
-  await receiptCard(page, 2).getByRole("button", { name: "영수증 삭제" }).click();
+  await receiptCard(page, 2).getByRole("button", { name: "영수증 2 옵션" }).click();
+  await receiptCard(page, 2).getByRole("menuitem", { name: "이 영수증 삭제" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "삭제", exact: true }).click();
   await expect(page.locator("section.receipt-card")).toHaveCount(1);
   await page.getByRole("button", { name: "+ 영수증 추가" }).click();
   const card2 = receiptCard(page, 2);
@@ -100,11 +101,10 @@ test("rejection, edit and resubmit as round 2", async ({ page, browser }, info) 
   await expectThumbsLoaded(leader, 2);
 });
 
-test("remembered device skips the email code on the edit link", async ({ page, browser }, info) => {
+test("edit link always asks for the email code, even on a remembered device (6.6, Q53)", async ({ page, browser }, info) => {
   const email = uniqueEmail(`s3d-${info.project.name}`);
   const { claimNo } = await submitNewClaim(page, {
     email,
-    remember: true,
     committee: COMMITTEE.code,
     dept: COMMITTEE.deptCode,
     receipts: [{ file: await receiptJpeg("s3d"), date: pastDate(11), merchant: randomMerchant("Costco"), amount: randomAmount(), itemCode: COMMITTEE.itemCode, description: "기억된 기기" }],
@@ -118,9 +118,10 @@ test("remembered device skips the email code on the edit link", async ({ page, b
 
   const mail = await readMail({ type: "claim_rejected", claimId, address: email });
   await page.goto(linkTo(mail, "/claim/edit"));
-  // Same browser, device remembered at the first verification: straight to the form, no code mail.
+  // Same browser, device remembered at the first verification (Q53), but a revision always needs a fresh code.
+  await expect(page.getByRole("heading", { name: "이메일 확인" })).toBeVisible();
+  await verifyEmail(page, email, { fixed: true });
   await expect(page.locator("section.receipt-card")).toHaveCount(1);
-  await expect(page.getByRole("heading", { name: "이메일 확인" })).toHaveCount(0);
   const drafts = await db.collection("drafts").where("claimId", "==", claimId).get();
-  expect(drafts.docs.map((d) => d.get("emailVerifiedBy"))).toContain("device");
+  expect(drafts.docs.map((d) => d.get("emailVerifiedBy"))).toContain("code");
 });

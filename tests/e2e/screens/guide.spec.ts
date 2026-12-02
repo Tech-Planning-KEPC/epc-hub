@@ -35,7 +35,7 @@ test("guide screens", async ({ page, browser }, info) => {
   await shot(page, "c02-email");
   const since = Date.now();
   await box.getByRole("button", { name: /확인 코드 받기|코드 다시 받기/ }).click();
-  await expect(box.getByText("6자리 확인 코드를 보냈습니다")).toBeVisible();
+  await expect(box.getByText("6자리 코드를 보냈어요")).toBeVisible();
   const code = await claimantEmailCode(email, since);
   await page.locator("#cl-code").fill(code);
   await shot(page, "c03-code");

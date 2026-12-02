@@ -4,6 +4,7 @@ import { formatCents } from "@shared/money";
 import { call, ApiError } from "../../lib/api";
 import { Modal } from "./Modal";
 import { PHYSICAL_TEXT, type PaymentRow } from "./types";
+import { Notice, Skeleton } from "../../ui";
 
 type Action = { kind: "deposit" | "void" | "physical"; p: PaymentRow } | null;
 
@@ -25,8 +26,8 @@ export function SentTab({ reloadKey }: { reloadKey: number }) {
   }
   useEffect(() => void load(), [reloadKey]);
 
-  if (error) return <p className="error">{error}</p>;
-  if (!rows) return <p>불러오는 중…</p>;
+  if (error) return <Notice tone="error">{error}</Notice>;
+  if (!rows) return <Skeleton rows={3} variant="row" />;
   const sent = rows.filter((r) => r.status === "sent").sort((a, b) => a.sentOn.localeCompare(b.sentOn));
   const voidPending = rows.filter((r) => r.status === "void" && r.void?.physicalStatus === "pending");
   const history = rows.filter((r) => r.status !== "sent");
@@ -34,7 +35,7 @@ export function SentTab({ reloadKey }: { reloadKey: number }) {
   return (
     <div className="stack">
       <div className="row">
-        <h2 className="spacer" style={{ margin: 0 }}>디파짓 대기 ({sent.length}장)</h2>
+        <h2 className="spacer">디파짓 대기 ({sent.length}장)</h2>
         <button className="btn ghost" onClick={() => void load()}>새로 고침</button>
       </div>
       {sent.length === 0 && <p className="muted">디파짓을 기다리는 수표가 없습니다.</p>}
@@ -61,14 +62,14 @@ export function SentTab({ reloadKey }: { reloadKey: number }) {
           </div>
           <div className="row" style={{ marginTop: "0.5rem" }}>
             <button className="btn" onClick={() => setAction({ kind: "deposit", p })}>대리 디파짓 완료</button>
-            <button className="btn danger" onClick={() => setAction({ kind: "void", p })}>수표 무효</button>
+            <button className="btn danger-text" onClick={() => setAction({ kind: "void", p })}>수표 무효</button>
           </div>
         </div>
       ))}
 
       {voidPending.length > 0 && (
         <>
-          <h2>회수·지급 중지 확인이 필요한 무효 수표</h2>
+          <h2 className="pay-section-title">회수·지급 중지 확인이 필요한 무효 수표</h2>
           <p className="muted">확인이 기록되기 전에는 이 수표에 묶였던 청구로 새 수표를 보낼 수 없습니다.</p>
           {voidPending.map((p) => (
             <div key={p.paymentId} className="card">
@@ -85,7 +86,7 @@ export function SentTab({ reloadKey }: { reloadKey: number }) {
         </>
       )}
 
-      <h2>최근 기록 (90일)</h2>
+      <h2 className="pay-section-title">최근 기록 (90일)</h2>
       <div className="table-wrap">
         <table className="table">
           <thead>
@@ -210,7 +211,7 @@ function ActionDialog({ action, onClose, onDone }: { action: NonNullable<Action>
           <input id="pmemo" maxLength={200} value={text} onChange={(e) => setText(e.target.value)} />
         </div>
       )}
-      {error && <p className="error">{error}</p>}
+      {error && <Notice tone="error" live>{error}</Notice>}
       <div className="row">
         <span className="spacer" />
         <button className="btn" onClick={onClose} disabled={busy}>닫기</button>

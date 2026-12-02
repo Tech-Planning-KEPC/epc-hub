@@ -223,8 +223,8 @@ export function RegistrationsPage() {
   return (
     <StaffLayout allow={["chair", "admin"]}>
       <main className="page narrow">
-        <div className="row">
-          <h1 style={{ margin: 0 }}>등록 승인</h1>
+        <div className="row page-head">
+          <h1>등록 승인</h1>
           <span className="spacer" />
           <button className="btn ghost" onClick={() => void load()}>새로 고침</button>
         </div>

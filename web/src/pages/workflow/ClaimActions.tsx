@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import { call } from "../../lib/api";
 import type { MyAccount } from "../../lib/session";
-import { Modal } from "./Modal";
+import { BottomBar, Button, Field, Notice, Sheet } from "../../ui";
 import { formatCents, type WorkflowClaim } from "./format";
 
 /** Whether this account acts on the claim now (same test as the server's, which is authoritative). */
@@ -40,26 +40,25 @@ export function ClaimActions({ claim, me }: { claim: WorkflowClaim; me: MyAccoun
 
   return (
     <>
-      <div className="action-bar wf-detail-actions">
-        <button className="btn danger" onClick={() => { setMode("reject"); setErr(null); }}>반려</button>
-        <button className="btn primary" onClick={() => { setMode("approve"); setErr(null); }}>승인</button>
-      </div>
-      {mode === "approve" && (
-        <Modal title="승인" onClose={() => setMode(null)}>
-          <p>
-            영수증 {claim.entries.length}장, 합계 <strong>{formatCents(claim.totalCents)}</strong>를 승인합니다.
-            <br />처리자: {me.holderName ?? me.label}
-          </p>
-          {err && <p className="error">{err}</p>}
-          <div className="row">
-            <span className="spacer" />
-            <button className="btn" onClick={() => setMode(null)} disabled={busy}>취소</button>
-            <button className="btn primary" disabled={busy} onClick={() => run(() => call("approveClaim", base), `${claim.claimNo} 승인했습니다.`)}>
-              {busy ? "처리 중…" : "승인하기"}
-            </button>
-          </div>
-        </Modal>
-      )}
+      {/* Phones: fixed bottom bar above the tab bar; larger screens: at the content end, right (8.3.4 ⑫). */}
+      <BottomBar className="wf-detail-actions" summary={<>합계 <strong>{formatCents(claim.totalCents)}</strong></>}>
+        <Button variant="danger" onClick={() => { setMode("reject"); setErr(null); }}>반려</Button>
+        <Button variant="primary" block={false} onClick={() => { setMode("approve"); setErr(null); }}>승인</Button>
+      </BottomBar>
+      <Sheet
+        open={mode === "approve"}
+        title="승인"
+        confirmLabel="승인하기"
+        busy={busy}
+        onCancel={() => !busy && setMode(null)}
+        onConfirm={() => run(() => call("approveClaim", base), `${claim.claimNo} 승인했습니다.`)}
+      >
+        <p style={{ margin: 0 }}>
+          영수증 {claim.entries.length}장, 합계 <strong>{formatCents(claim.totalCents)}</strong>를 승인합니다.
+          <br />처리자: {me.holderName ?? me.label}
+        </p>
+        {err && <Notice tone="error" live className="wf-mt">{err}</Notice>}
+      </Sheet>
       {mode === "reject" && <RejectDialog claim={claim} onClose={() => setMode(null)} />}
     </>
   );
@@ -89,20 +88,21 @@ export function RejectDialog({ claim, initialReason = "", onClose }: { claim: Wo
     }
   }
   return (
-    <Modal title="반려" onClose={onClose}>
-      <div className="field">
-        <label htmlFor="wf-reason">반려 사유 (5자 이상)</label>
-        <textarea id="wf-reason" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} autoFocus />
-        <span className="hint">청구인에게 메일로 전달됩니다. {trimmed.length}/200</span>
-      </div>
-      {err && <p className="error">{err}</p>}
-      <div className="row">
-        <span className="spacer" />
-        <button className="btn" onClick={onClose} disabled={busy}>취소</button>
-        <button className="btn danger" disabled={busy || trimmed.length < 5} onClick={reject}>
-          {busy ? "처리 중…" : "반려하기"}
-        </button>
-      </div>
-    </Modal>
+    <Sheet
+      open
+      title="반려"
+      destructive
+      confirmLabel="반려하기"
+      busy={busy}
+      confirmDisabled={trimmed.length < 5}
+      initialFocusId="wf-reason"
+      onCancel={() => !busy && onClose()}
+      onConfirm={() => void reject()}
+    >
+      <Field label="반려 사유 (5자 이상)" hint={`청구인에게 메일로 전달됩니다. ${trimmed.length}/200`}>
+        <textarea id="wf-reason" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} />
+      </Field>
+      {err && <Notice tone="error" live>{err}</Notice>}
+    </Sheet>
   );
 }

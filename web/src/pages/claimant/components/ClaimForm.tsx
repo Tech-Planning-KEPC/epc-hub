@@ -1,16 +1,22 @@
-// The editable part of the claim form (design.md 8.1 steps 2–6), shared by the new-claim and revision screens.
-import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+// The editable part of the claim form (design.md 8.1 steps 2–6, 8.3.4 ③), shared by the new-claim and revision screens:
+// 분류 card, receipt cards, [+ 영수증 추가], 청구인 card, and the bottom bar "영수증 N개 · $합계" + [확인 화면으로].
+// [확인 화면으로] with missing fields shows the error summary at the top (each line links to its field) and moves the
+// focus to the first field to fix (8.3.3 Field).
+import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { LIMITS } from "@shared/constants";
 import { formatCents } from "@shared/money";
 import { call } from "../../../lib/api";
+import { BottomBar, Button, Field, Notice, Section } from "../../../ui";
 import type { PubCommittee } from "../lib/codes";
 import {
-  formProblems,
+  formProblemList,
   newKey,
   newReceipt,
   ownDupReady,
   ownDupSignature,
+  receiptFieldId,
   totalCents,
+  type FormProblem,
   type OwnCheckResult,
   type UiFile,
   type UiForm,
@@ -22,6 +28,7 @@ import { errorText } from "../../../lib/errors";
 import { ApiError } from "../../../lib/api";
 import { ReceiptCard, type ConflictKind } from "./ReceiptCard";
 import { useReceiptOcr } from "../lib/useReceiptOcr";
+import { releaseLock, startLock } from "../lib/ocrState";
 import { ClaimantSection } from "./ClaimantSection";
 import { dropIndex, moveTo } from "../lib/reorder";
 
@@ -33,9 +40,6 @@ interface Props {
   serverConflicts: Record<string, ConflictKind[]>;
   serverUnavailableItems?: Set<string>;
   email: string;
-  publicDevice: boolean;
-  rememberInfo: boolean;
-  onRememberInfo: (v: boolean) => void;
   onOpenFile: (f: UiFile) => void;
   /** Revision screen: existing files kept in the round changed (server budget, 6.6). */
   onKeptFilesChanged?: (keptFileIds: string[]) => void;
@@ -45,6 +49,27 @@ interface Props {
   ocrAvailable?: boolean;
   /** The current 6.10 own-claim results per card (shown again on the review screen). */
   onOwnDupChange?: (m: Record<string, OwnCheckResult | null>) => void;
+  /** Shown above the 분류 card (e.g. "지난 청구 정보로 채웠어요 [지우기]"). */
+  top?: ReactNode;
+  /** Shown after the 청구인 card, before the bottom bar (e.g. the 이 기기 설정 line). */
+  beforeBar?: ReactNode;
+}
+
+const isImage = (t: string) => t.startsWith("image/");
+
+/** Move the focus (and the view) to a field; fall back to its card. */
+function focusField(target?: string, fallback?: string) {
+  const el = (target && document.getElementById(target)) || (fallback && document.getElementById(fallback));
+  if (!el) return;
+  const focusable = el as HTMLElement;
+  if ((focusable as HTMLInputElement).disabled) {
+    const card = fallback ? document.getElementById(fallback) : null;
+    card?.focus();
+    card?.scrollIntoView({ block: "center" });
+    return;
+  }
+  focusable.focus();
+  focusable.scrollIntoView({ block: "center" });
 }
 
 export function ClaimForm(p: Props) {
@@ -60,6 +85,18 @@ export function ClaimForm(p: Props) {
     form.receipts.forEach((r) => r.allocations.forEach((a) => a.itemCode && !valid.has(a.itemCode) && s.add(a.itemCode)));
     return s;
   }, [items, form.receipts, p.serverUnavailableItems]);
+  const formRef = useRef(form);
+  formRef.current = form;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  /** Attachments removed from the form; a late upload result for them is not applied (I8). */
+  const removedKeys = useRef(new Set<string>());
+  const addRef = useRef<HTMLButtonElement>(null);
 
   const updateReceipt = (rid: string, fn: (r: UiReceipt) => UiReceipt) =>
     setForm((f) => ({ ...f, receipts: f.receipts.map((r) => (r.receiptId === rid ? fn(r) : r)) }));
@@ -67,21 +104,44 @@ export function ClaimForm(p: Props) {
     setForm((f) => ({ ...f, receipts: f.receipts.map((r) => ({ ...r, files: r.files.map((x) => (x.key === key ? { ...x, ...patch } : x)) })) }));
 
   const keptIds = (f: UiForm) => f.receipts.flatMap((r) => r.files.filter((x) => x.kind === "existing").map((x) => x.fileId!));
+  const isLive = (key: string) =>
+    mounted.current && !removedKeys.current.has(key) && formRef.current.receipts.some((r) => r.files.some((x) => x.key === key));
 
   function addFiles(rid: string, files: File[]) {
     for (const file of files) {
       const key = newKey("f");
-      updateReceipt(rid, (r) => ({ ...r, files: [...r.files, { key, kind: "new", contentType: file.type, sizeBytes: file.size, status: "uploading" }] }));
+      // I1: a photo upload starts the card's input lock (date/merchant/amount, at most 20 s) when auto-read is on.
+      const lock = !!p.ocrAvailable && isImage(file.type);
+      updateReceipt(rid, (r) => {
+        const next: UiReceipt = { ...r, files: [...r.files, { key, kind: "new", contentType: file.type, sizeBytes: file.size, status: "uploading" }] };
+        return lock ? startLock(next, Date.now()) : next;
+      });
       uploadReceiptFile(p.draftId, file)
-        .then((u) => updateFile(key, { status: "done", slotId: u.slotId, contentType: u.contentType, sizeBytes: u.sizeBytes, sha256: u.sha256, previewUrl: u.previewUrl, generation: u.generation }))
+        .then((u) => {
+          // I8: removed while uploading → do not apply; give back the slot and the preview.
+          if (!isLive(key)) {
+            void releaseSlot(p.draftId, u.slotId);
+            if (u.previewUrl) URL.revokeObjectURL(u.previewUrl);
+            return;
+          }
+          updateFile(key, { status: "done", slotId: u.slotId, contentType: u.contentType, sizeBytes: u.sizeBytes, sha256: u.sha256, previewUrl: u.previewUrl, generation: u.generation });
+        })
         .catch((e) => {
+          if (!isLive(key)) return;
           const reason = e instanceof PrepareError ? e.reason : e instanceof ApiError ? e.reason : "upload_failed";
           updateFile(key, { status: "error", error: reason === "upload_failed" ? "올리지 못했습니다. 다시 시도해 주세요." : errorText(reason) });
+          // The upload failed: nothing will be read for it. Keep the lock only for another photo still uploading.
+          if (lock) {
+            updateReceipt(rid, (r) =>
+              r.files.some((x) => x.key !== key && x.status === "uploading" && isImage(x.contentType)) ? r : releaseLock(r),
+            );
+          }
         });
     }
   }
 
   function removeFile(rid: string, file: UiFile) {
+    removedKeys.current.add(file.key);
     if (file.kind === "new" && file.slotId) void releaseSlot(p.draftId, file.slotId);
     if (file.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(file.previewUrl);
     setForm((f) => {
@@ -90,8 +150,9 @@ export function ClaimForm(p: Props) {
         receipts: f.receipts.map((r) => {
           if (r.receiptId !== rid) return r;
           const files = r.files.filter((x) => x.key !== file.key);
-          // Deleting the card's last photo clears the whole receipt block (date, merchant, amount, items, ...).
-          return files.length ? { ...r, files } : { ...newReceipt(), receiptId: r.receiptId };
+          // Deleting the card's last attachment clears the whole receipt block (asked first when it had values, I8).
+          // Any other removal is a photo change: the input lock ends (I1).
+          return files.length ? releaseLock({ ...r, files }) : { ...newReceipt(), receiptId: r.receiptId };
         }),
       };
       if (file.kind === "existing") p.onKeptFilesChanged?.(keptIds(next));
@@ -99,11 +160,19 @@ export function ClaimForm(p: Props) {
     });
   }
 
-  function removeReceipt(r: UiReceipt) {
-    r.files.forEach((f) => f.kind === "new" && f.slotId && void releaseSlot(p.draftId, f.slotId));
-    // Free the removed photos' previews (card delete and [이 영수증 삭제]), like removeFile does.
+  /** Focus after a card is removed: the card now at that place, else [+ 영수증 추가]. */
+  const focusAfterRemove = (index: number) => () => {
+    const cards = document.querySelectorAll<HTMLElement>("section.receipt-card");
+    return cards[Math.min(index, cards.length - 1)] ?? addRef.current;
+  };
+
+  function removeReceipt(r: UiReceipt, index: number) {
     const latest = form.receipts.find((x) => x.receiptId === r.receiptId) ?? r;
-    new Set([...r.files, ...latest.files].map((f) => f.previewUrl)).forEach((u) => u?.startsWith("blob:") && URL.revokeObjectURL(u));
+    const all = [...r.files, ...latest.files];
+    all.forEach((f) => removedKeys.current.add(f.key));
+    all.forEach((f) => f.kind === "new" && f.slotId && void releaseSlot(p.draftId, f.slotId));
+    // Free the removed photos' previews (card delete and [이 영수증 삭제]), like removeFile does.
+    new Set(all.map((f) => f.previewUrl)).forEach((u) => u?.startsWith("blob:") && URL.revokeObjectURL(u));
     setForm((f) => {
       const rest = f.receipts.filter((x) => x.receiptId !== r.receiptId);
       // [삭제] on the only card clears it: an empty card to fill in (a claim needs at least one).
@@ -111,9 +180,14 @@ export function ClaimForm(p: Props) {
       if (r.files.some((x) => x.kind === "existing")) p.onKeptFilesChanged?.(keptIds(next));
       return next;
     });
+    // The menu or notice button that was used is gone with the card.
+    requestAnimationFrame(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body || !a.isConnected) focusAfterRemove(index)()?.focus();
+    });
   }
 
-  // 카드 순서 = 출력물의 영수증 순서 (8.1). 위/아래 버튼(휴대폰·키보드)과 끌어서 옮기기가 같은 함수를 쓴다.
+  // 카드 순서 = 출력물의 영수증 순서 (8.1). [⋯] 메뉴의 위로·아래로 옮기기와 끌어서 옮기기(컴퓨터)가 같은 함수를 쓴다.
   function moveReceipt(rid: string, to: (from: number) => number) {
     setForm((f) => {
       const from = f.receipts.findIndex((x) => x.receiptId === rid);
@@ -232,33 +306,73 @@ export function ClaimForm(p: Props) {
   // 6.9 receipt auto-read: photos are read in the background and fill empty fields (nothing else on screen).
   useReceiptOcr({ draftId: p.draftId, available: !!p.ocrAvailable, form, setForm });
 
-  const problems = formProblems(form);
+  const problems: FormProblem[] = formProblemList(form);
+  if (unavailable.size) {
+    const bad = form.receipts.flatMap((r) => r.allocations.map((a, i) => (unavailable.has(a.itemCode) ? receiptFieldId(r.receiptId, `alloc.${i}.item`) : null))).find(Boolean);
+    problems.push({ text: "사용이 중지된 항목이 있습니다. 표시된 영수증의 항목을 다시 골라 주세요.", target: bad ?? undefined });
+  }
   const total = totalCents(form);
   const conflictsFor = (rid: string) => [...new Set([...(p.serverConflicts[rid] ?? []), ...(draftConflicts[rid] ?? [])])];
+  const claimantErrors = showErrors
+    ? Object.fromEntries(problems.filter((x) => x.target?.startsWith("cl-")).map((x) => [x.target!, x.text]))
+    : {};
+
+  function next() {
+    setShowErrors(true);
+    if (!problems.length) return p.onNext();
+    // Error summary on top + focus on the first field to fix (after the errors are drawn).
+    const first = problems.find((x) => x.target) ?? problems[0];
+    window.setTimeout(() => {
+      if (first.target || first.fallback) focusField(first.target, first.fallback);
+      else document.getElementById("claim-error-summary")?.scrollIntoView({ block: "start" });
+    }, 0);
+  }
 
   return (
-    <div className="stack has-action-bar">
-      <section className="card stack" aria-label="분류">
-        <h2 style={{ margin: 0 }}>분류</h2>
-        <div className="field">
-          <label htmlFor="cl-committee">위원회</label>
+    <div className="claim-form">
+      {showErrors && problems.length > 0 && (
+        <Notice tone="error" title="아래 칸을 확인해 주세요" id="claim-error-summary" className="error-summary" live>
+          <ul>
+            {problems.map((x) => (
+              <li key={x.text + (x.target ?? "")}>
+                {x.target || x.fallback ? (
+                  <a
+                    href={`#${x.target ?? x.fallback}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      focusField(x.target, x.fallback);
+                    }}
+                  >
+                    {x.text}
+                  </a>
+                ) : (
+                  x.text
+                )}
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      )}
+      {p.top}
+
+      <Section title="분류" aria-label="분류">
+        <Field label="위원회" required error={showErrors && !form.committeeCode ? "위원회를 골라 주세요." : undefined}>
           <select id="cl-committee" value={form.committeeCode} onChange={(e) => setForm((f) => ({ ...f, committeeCode: e.target.value, departmentCode: "" }))}>
             <option value="">위원회를 고르세요</option>
             {p.codes.map((c) => (
               <option key={c.code} value={c.code}>{c.name}</option>
             ))}
           </select>
-        </div>
-        <div className="field">
-          <label htmlFor="cl-dept">부서</label>
+        </Field>
+        <Field label="부서" required error={showErrors && form.committeeCode && !form.departmentCode ? "부서를 골라 주세요." : undefined}>
           <select id="cl-dept" value={form.departmentCode} disabled={!committee} onChange={(e) => setForm((f) => ({ ...f, departmentCode: e.target.value }))}>
             <option value="">{committee ? "부서를 고르세요" : "먼저 위원회를 고르세요"}</option>
             {committee?.departments.map((d) => (
               <option key={d.code} value={d.code}>{d.name}</option>
             ))}
           </select>
-        </div>
-      </section>
+        </Field>
+      </Section>
 
       {form.receipts.map((r, i) => (
         <ReceiptCard
@@ -272,7 +386,8 @@ export function ClaimForm(p: Props) {
           unavailableItems={unavailable}
           showErrors={showErrors}
           onChange={(nr) => updateReceipt(r.receiptId, () => nr)}
-          onRemove={() => removeReceipt(r)}
+          onRemove={() => removeReceipt(r, i)}
+          fallbackFocus={focusAfterRemove(i)}
           onMove={(d) => moveReceipt(r.receiptId, (from) => from + d)}
           dragging={dragId === r.receiptId}
           dropMark={dragId && dragId !== r.receiptId && dropMark?.rid === r.receiptId ? (dropMark.after ? "after" : "before") : null}
@@ -286,48 +401,32 @@ export function ClaimForm(p: Props) {
           onRemoveFile={(f) => removeFile(r.receiptId, f)}
           onOpenFile={p.onOpenFile}
           ownDup={ownFor(r)}
-          onDropReceipt={() => removeReceipt(r)}
+          onDropReceipt={() => removeReceipt(r, i)}
           ocrHint={!!p.ocrAvailable}
         />
       ))}
       {form.receipts.length < LIMITS.receiptsPerClaim && (
-        <button className="btn big" onClick={() => setForm((f) => ({ ...f, receipts: [...f.receipts, newReceipt()] }))}>
+        <button ref={addRef} type="button" className="add-receipt" onClick={() => setForm((f) => ({ ...f, receipts: [...f.receipts, newReceipt()] }))}>
           + 영수증 추가
         </button>
       )}
 
-      <ClaimantSection
-        form={form}
-        onChange={(f) => setForm(f)}
-        email={p.email}
-        publicDevice={p.publicDevice}
-        rememberInfo={p.rememberInfo}
-        onRememberInfo={p.onRememberInfo}
-      />
+      <ClaimantSection form={form} onChange={(f) => setForm(f)} email={p.email} errors={claimantErrors} />
 
-      {showErrors && problems.length > 0 && (
-        <div className="card">
-          {problems.map((t) => (
-            <p key={t} className="error" style={{ margin: "0.2rem 0" }}>{t}</p>
-          ))}
-        </div>
-      )}
+      {p.beforeBar}
 
-      <div className="action-bar claim-total-bar">
-        <div className="claim-total">
-          영수증 {form.receipts.length}개 · 청구 합계 <strong>{formatCents(total)}</strong>
-        </div>
-        <button
-          className="btn primary"
-          onClick={() => {
-            setShowErrors(true);
-            if (!problems.length && !unavailable.size) p.onNext();
-            else window.scrollTo({ top: 0, behavior: "smooth" });
-          }}
-        >
+      <BottomBar
+        className="claim-total-bar"
+        summary={
+          <span className="claim-total">
+            영수증 {form.receipts.length}개 · <strong>{formatCents(total)}</strong>
+          </span>
+        }
+      >
+        <Button variant="primary" onClick={next}>
           {p.nextLabel}
-        </button>
-      </div>
+        </Button>
+      </BottomBar>
     </div>
   );
 }

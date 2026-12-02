@@ -12,6 +12,7 @@ import { pacificDate } from "@shared/time";
 import { StaffLayout } from "../../components/StaffLayout";
 import { auth } from "../../lib/firebase";
 import { call, ApiError } from "../../lib/api";
+import { Notice, PageTitle } from "../../ui";
 
 type Req = { kind: "monthly"; month: string } | { kind: "open" };
 
@@ -53,10 +54,10 @@ export default function FinanceCsvPage() {
   return (
     <StaffLayout allow={["finance", "admin"]}>
       <main className="page narrow">
-        <h1>CSV 내려받기</h1>
+        <PageTitle>CSV 내려받기</PageTitle>
         <p className="muted">개인정보가 들어 있는 파일입니다. 보안을 위해 내려받기 전에 비밀번호를 다시 확인하고, 내려받은 기록이 남습니다.</p>
         <div className="card stack">
-          <h2 style={{ margin: 0 }}>월별 지출 CSV</h2>
+          <h2 className="card-title">월별 지출 CSV</h2>
           <p className="muted" style={{ margin: 0 }}>
             수표 발송일(태평양 시간)이 그 달인 수표 기준입니다. 무효 수표는 빠집니다. 합계는 '줄 금액' 열만 더하세요.
           </p>
@@ -69,12 +70,12 @@ export default function FinanceCsvPage() {
           </button>
         </div>
         <div className="card stack">
-          <h2 style={{ margin: 0 }}>미처리 CSV</h2>
+          <h2 className="card-title">미처리 CSV</h2>
           <p className="muted" style={{ margin: 0 }}>오늘 기준 끝나지 않은 청구(결재 중, 수표 발송 대기, 디파짓 대기, 청구자 수정 대기)와 현재 단계입니다.</p>
           <button className="btn" disabled={busy} onClick={() => void run({ kind: "open" })}>미처리 CSV 내려받기</button>
         </div>
         {msg && <p className="ok">{msg}</p>}
-        {error && <p className="error">{error}</p>}
+        {error && <Notice tone="error" live>{error}</Notice>}
         {pendingReq && (
           <Reauth
             onCancel={() => setPendingReq(null)}
@@ -125,7 +126,7 @@ function Reauth({ onDone, onCancel }: { onDone: () => void; onCancel: () => void
 
   return (
     <div className="card stack">
-      <h2 style={{ margin: 0 }}>비밀번호 다시 확인</h2>
+      <h2 className="card-title">비밀번호 다시 확인</h2>
       {!resolver ? (
         <div className="field">
           <label htmlFor="pw">비밀번호</label>
@@ -137,7 +138,7 @@ function Reauth({ onDone, onCancel }: { onDone: () => void; onCancel: () => void
           <input id="totp" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
         </div>
       )}
-      {error && <p className="error">{error}</p>}
+      {error && <Notice tone="error" live>{error}</Notice>}
       <div className="row">
         <button className="btn" onClick={onCancel} disabled={busy}>취소</button>
         <button className="btn primary" disabled={busy || (!resolver ? !password : code.trim().length !== 6)} onClick={() => void submit()}>

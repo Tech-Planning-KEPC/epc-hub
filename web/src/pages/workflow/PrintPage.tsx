@@ -15,6 +15,7 @@ import { PdfPages } from "./PdfPages";
 import { useClaim } from "./useClaims";
 import { fmtAddress } from "./ClaimDetail";
 import { approvalLine, fmtDate, formatCents, type WorkflowClaim } from "./format";
+import { CHURCH_NAME } from "../../ui";
 import "./print.css";
 
 interface Contact {
@@ -118,7 +119,12 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
       </div>
       <div className="pr-sheet">
         <div className="pr-formno">임마누엘장로교회 Form ERR-V2 · 전자 결재본 · {c.claimNo}{c.round > 1 ? ` (${c.round}회차)` : ""}</div>
-        <h1>지출 청구서 <small>Expense Reimbursement Report</small></h1>
+        {/* 12.1 / 8.0: logo at the left of the title row (0.45in <img>, not a CSS background); the row stays as tall
+            as the title so the first page does not shift. */}
+        <div className="pr-head">
+          <img className="pr-logo" src="/brand/church-logo.png" alt={CHURCH_NAME} />
+          <h1>지출 청구서 <small>Expense Reimbursement Report</small></h1>
+        </div>
         <table>
           <thead>
             <tr>

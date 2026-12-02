@@ -222,7 +222,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
       {resetResults && <BlockedList results={resetResults} />}
 
       <div className="card">
-        <h3 style={{ marginTop: 0 }}>관리 작업</h3>
+        <h3 className="card-title">관리 작업</h3>
         <div className="row">
           {a.status !== "closed" && (
             <button className="btn" disabled={busy} onClick={() => setAction({ kind: "reset" })}>
@@ -275,7 +275,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
       </div>
 
       <div className="card">
-        <h3 style={{ marginTop: 0 }}>알림 이메일</h3>
+        <h3 className="card-title">알림 이메일</h3>
         {d.emails.length === 0 && <p className="muted">없음</p>}
         {d.emails.map((e) => (
           <div key={e.emailId} className="email-row">
@@ -291,7 +291,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
       </div>
 
       <div className="card">
-        <h3 style={{ marginTop: 0 }}>담당 회차 이력</h3>
+        <h3 className="card-title">담당 회차 이력</h3>
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -535,7 +535,7 @@ const BULK_RESULT_TEXT: Record<string, string> = { changed: "변경함", unchang
 function LoginIdResults({ results }: { results: BulkRowResult[] }) {
   return (
     <div className="card">
-      <h3 style={{ marginTop: 0 }}>로그인 아이디 일괄 변경 결과</h3>
+      <h3 className="card-title">로그인 아이디 일괄 변경 결과</h3>
       <div className="table-wrap">
         <table className="table">
           <thead>
@@ -670,8 +670,8 @@ export function AdminAccountsPage() {
     <StaffLayout allow={["admin"]}>
       {dialog}
       <main className="page">
-        <div className="row">
-          <h1 style={{ margin: 0 }}>계정 관리</h1>
+        <div className="row page-head">
+          <h1>계정 관리</h1>
           <span className="spacer" />
           <button className="btn" disabled={busy} onClick={() => void bulkCreate()}>계정 일괄 생성</button>
           <button className="btn" onClick={() => setModal("create")}>재정부·관리자 계정 추가</button>
@@ -687,7 +687,7 @@ export function AdminAccountsPage() {
         <div className="split" style={{ marginTop: "1rem" }}>
           <div className={selected ? "hide-phone" : ""}>
             <div className="card stack">
-              <input placeholder="아이디·이름·부서 코드 검색" value={q} onChange={(e) => setQ(e.target.value)} style={{ padding: "0.55rem", fontSize: 16, border: "1px solid var(--line)", borderRadius: 8 }} />
+              <input placeholder="아이디·이름·부서 코드 검색" value={q} onChange={(e) => setQ(e.target.value)} className="ui-input" />
               <div className="row">
                 <select value={type} onChange={(e) => setType(e.target.value)}>
                   <option value="">모든 종류</option>

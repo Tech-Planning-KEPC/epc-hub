@@ -5,6 +5,7 @@ import { StaffLayout } from "../../components/StaffLayout";
 import { call, ApiError } from "../../lib/api";
 import type { AliasItem } from "./types";
 import "./duplicates.css";
+import { PageTitle } from "../../ui";
 
 interface Editing {
   id?: string;
@@ -69,7 +70,7 @@ export default function AliasesPage() {
   return (
     <StaffLayout allow={["finance"]}>
       <main className="page narrow stack">
-        <h1>상호 별칭</h1>
+        <PageTitle>상호 별칭</PageTitle>
         <p className="muted" style={{ margin: 0 }}>
           같은 가게의 다른 표기(예: Costco, Costco Wholesale)를 한 묶음으로 등록합니다. 중복 비교 화면에서 참고 후보로만 쓰이고, 제출을 막거나 허용하지는 않습니다.
         </p>

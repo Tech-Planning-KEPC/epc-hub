@@ -1,100 +1,100 @@
-// Claimant info and payee (design.md 8.1 steps 5–6). Phone and addresses are only shown to finance/admin.
-import type { UiAddress, UiForm } from "../lib/formModel";
+// 청구인 card (design.md 8.1 steps 5–6, 8.3.4 ③): names, phone, 수표 받는 방법 (ChoiceTiles), mail address, and the
+// folded "수표 수령인이 다를 때" area. Opening that area means a different payee (payeeOn); closing it means the
+// payee values are not submitted. Phone and addresses are only shown to finance/admin.
+import { ChoiceTiles, Field, Icon, Section } from "../../../ui";
+import type { Delivery, UiAddress, UiForm } from "../lib/formModel";
 
-function AddressFields({ value, onChange, idPrefix }: { value: UiAddress; onChange: (a: UiAddress) => void; idPrefix: string }) {
+function AddressFields({ value, onChange, idPrefix, errors }: { value: UiAddress; onChange: (a: UiAddress) => void; idPrefix: string; errors: Errors }) {
+  const e = (k: string) => errors[`${idPrefix}-${k}`];
   const set = (k: keyof UiAddress) => (e: { target: { value: string } }) => onChange({ ...value, [k]: e.target.value });
   return (
-    <div className="stack" style={{ gap: 0 }}>
-      <div className="field">
-        <label htmlFor={`${idPrefix}-l1`}>주소 (Street)</label>
+    <div className="address-fields">
+      <Field label="주소 (Street)" required error={e("l1")}>
         <input id={`${idPrefix}-l1`} autoComplete="address-line1" value={value.line1} onChange={set("line1")} />
-      </div>
-      <div className="field">
-        <label htmlFor={`${idPrefix}-l2`}>주소 2 (Apt, Suite 등, 선택)</label>
+      </Field>
+      <Field label="주소 2 (Apt, Suite 등)" optional>
         <input id={`${idPrefix}-l2`} autoComplete="address-line2" value={value.line2} onChange={set("line2")} />
-      </div>
-      <div className="row address-row">
-        <div className="field" style={{ flex: 2 }}>
-          <label htmlFor={`${idPrefix}-city`}>도시 (City)</label>
+      </Field>
+      <div className="address-row">
+        <Field label="도시 (City)" required className="grow" error={e("city")}>
           <input id={`${idPrefix}-city`} autoComplete="address-level2" value={value.city} onChange={set("city")} />
-        </div>
-        <div className="field" style={{ flex: 1 }}>
-          <label htmlFor={`${idPrefix}-st`}>주 (State)</label>
+        </Field>
+        <Field label="주 (State)" required error={e("st")}>
           <input id={`${idPrefix}-st`} autoComplete="address-level1" maxLength={2} value={value.state} onChange={set("state")} />
-        </div>
-        <div className="field" style={{ flex: 1 }}>
-          <label htmlFor={`${idPrefix}-zip`}>우편번호</label>
+        </Field>
+        <Field label="우편번호" required error={e("zip")}>
           <input id={`${idPrefix}-zip`} autoComplete="postal-code" inputMode="numeric" value={value.zip} onChange={set("zip")} />
-        </div>
+        </Field>
       </div>
     </div>
   );
 }
 
+/** Error text per field DOM id (shown after [확인 화면으로]). */
+type Errors = Record<string, string | undefined>;
+
 interface Props {
+  errors?: Errors;
   form: UiForm;
   onChange: (f: UiForm) => void;
+  /** The verified email, shown as a small line. */
   email: string;
-  publicDevice: boolean;
-  rememberInfo: boolean;
-  onRememberInfo: (v: boolean) => void;
 }
 
-export function ClaimantSection({ form, onChange, email, publicDevice, rememberInfo, onRememberInfo }: Props) {
+export function ClaimantSection({ form, onChange, email, errors = {} }: Props) {
   const c = form.claimant;
   const setC = (patch: Partial<UiForm["claimant"]>) => onChange({ ...form, claimant: { ...c, ...patch } });
   return (
-    <section className="card stack" aria-label="청구인 정보">
-      <h2 style={{ margin: 0 }}>청구인 정보</h2>
-      <p className="muted" style={{ margin: 0 }}>{email} ✓</p>
-      <div className="field">
-        <label htmlFor="cl-nameko">한글 이름</label>
+    <Section title="청구인" aria-label="청구인 정보" className="claimant-section">
+      {email ? <p className="claimant-email">{email} <span className="ok">확인됨</span></p> : null}
+      <Field label="한글 이름" required error={errors["cl-nameko"]}>
         <input id="cl-nameko" autoComplete="name" value={c.nameKo} onChange={(e) => setC({ nameKo: e.target.value })} />
-      </div>
-      <div className="field">
-        <label htmlFor="cl-nameen">영문 이름 (수표에 적히는 이름)</label>
+      </Field>
+      <Field label="영문 이름 (수표에 적히는 이름)" required error={errors["cl-nameen"]}>
         <input id="cl-nameen" autoCapitalize="characters" value={c.nameEn} placeholder="GILDONG HONG" onChange={(e) => setC({ nameEn: e.target.value })} />
-      </div>
-      <div className="field">
-        <label htmlFor="cl-phone">전화</label>
+      </Field>
+      <Field label="전화" required error={errors["cl-phone"]}>
         <input id="cl-phone" type="tel" autoComplete="tel" value={c.phone} onChange={(e) => setC({ phone: e.target.value })} />
-      </div>
-      <fieldset className="field" style={{ border: 0, padding: 0, margin: 0 }}>
-        <label>수표 받는 방법</label>
-        <label className="row" style={{ fontWeight: 400 }}>
-          <input type="radio" name="delivery" checked={c.delivery === "pickup"} onChange={() => setC({ delivery: "pickup" })} /> 교회에서 받기
-        </label>
-        <label className="row" style={{ fontWeight: 400 }}>
-          <input type="radio" name="delivery" checked={c.delivery === "mail"} onChange={() => setC({ delivery: "mail" })} /> 우편으로 받기
-        </label>
-      </fieldset>
-      {c.delivery === "mail" && !form.payeeOn && <AddressFields idPrefix="cl-addr" value={c.address} onChange={(a) => setC({ address: a })} />}
+      </Field>
+      <ChoiceTiles<Delivery>
+        legend="수표 받는 방법"
+        name="delivery"
+        value={c.delivery}
+        options={[
+          { value: "pickup", label: "교회에서 받기" },
+          { value: "mail", label: "우편으로 받기" },
+        ]}
+        onChange={(v) => setC({ delivery: v })}
+      />
+      {c.delivery === "mail" && !form.payeeOn && <AddressFields idPrefix="cl-addr" errors={errors} value={c.address} onChange={(a) => setC({ address: a })} />}
 
-      <details open={form.payeeOn} className="payee-box">
-        <summary>수표 수령인이 청구인과 다른 경우</summary>
-        <label className="row" style={{ fontWeight: 400, marginTop: "0.5rem" }}>
-          <input type="checkbox" checked={form.payeeOn} onChange={(e) => onChange({ ...form, payeeOn: e.target.checked })} />
-          다른 사람 이름으로 수표를 받습니다
-        </label>
+      <div className="payee-box">
+        <button
+          type="button"
+          className="payee-toggle"
+          aria-expanded={form.payeeOn}
+          aria-controls="cl-payee-area"
+          onClick={() => onChange({ ...form, payeeOn: !form.payeeOn })}
+        >
+          <Icon name={form.payeeOn ? "chevron-down" : "chevron-right"} />
+          수표 수령인이 다를 때
+        </button>
         {form.payeeOn && (
-          <>
-            <div className="field">
-              <label htmlFor="cl-payee">수령인 영문 이름</label>
-              <input id="cl-payee" autoCapitalize="characters" value={form.payee.nameEn} onChange={(e) => onChange({ ...form, payee: { ...form.payee, nameEn: e.target.value } })} />
-            </div>
+          <div id="cl-payee-area" className="payee-area">
+            <Field label="수령인 영문 이름" required error={errors["cl-payee"]}>
+              <input
+                id="cl-payee"
+                autoCapitalize="characters"
+                value={form.payee.nameEn}
+                onChange={(e) => onChange({ ...form, payee: { ...form.payee, nameEn: e.target.value } })}
+              />
+            </Field>
             {c.delivery === "mail" && (
-              <AddressFields idPrefix="cl-paddr" value={form.payee.address} onChange={(a) => onChange({ ...form, payee: { ...form.payee, address: a } })} />
+              <AddressFields idPrefix="cl-paddr" errors={errors} value={form.payee.address} onChange={(a) => onChange({ ...form, payee: { ...form.payee, address: a } })} />
             )}
-          </>
+          </div>
         )}
-      </details>
-
-      {!publicDevice && (
-        <label className="row" style={{ fontWeight: 400 }}>
-          <input type="checkbox" checked={rememberInfo} onChange={(e) => onRememberInfo(e.target.checked)} />
-          다음에도 이 정보 채우기
-        </label>
-      )}
-    </section>
+      </div>
+    </Section>
   );
 }

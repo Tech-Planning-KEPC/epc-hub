@@ -7,6 +7,7 @@ import { PATHS } from "@shared/urls";
 import { StaffLayout } from "../../components/StaffLayout";
 import { call } from "../../lib/api";
 import { firestore } from "../../lib/firebase";
+import { Icon, Notice, PageTitle, Skeleton, type IconName } from "../../ui";
 import type { AdminQueueResult } from "./adminApi";
 import { ADMIN_OCR_PATH } from "./AdminOcrSettings";
 
@@ -23,14 +24,23 @@ interface Counts {
 
 const EMPTY: Counts = { queue: null, noHandler: null, unregistered: null, pendingApproval: null, failedMail: null, todaySent: null };
 
-function Stat({ label, value, to, warnAbove = 0 }: { label: string; value: number | null; to: string; warnAbove?: number }) {
-  const warn = value !== null && value > warnAbove;
+/** To-do card (8.3.4 ⑭): only shown when there is something to handle. */
+function Todo({ label, value, to }: { label: string; value: number; to: string }) {
   return (
-    <Link to={to} className="card" style={{ display: "block", color: "inherit", textDecoration: "none", minWidth: 160, flex: "1 1 160px" }}>
-      <div className="muted">{label}</div>
-      <div style={{ fontSize: "1.8rem", fontWeight: 700 }} className={warn ? "warn" : undefined}>
-        {value === null ? "—" : value}
-      </div>
+    <Link to={to} className="adm-todo">
+      <span className="adm-todo-count">{value}</span>
+      <span className="adm-todo-label">{label}</span>
+      <Icon name="chevron-right" className="adm-todo-chevron" />
+    </Link>
+  );
+}
+
+/** Menu tile: icon + one-line name. */
+function Tile({ to, icon, label }: { to: string; icon: IconName; label: string }) {
+  return (
+    <Link to={to} className="adm-tile">
+      <Icon name={icon} />
+      <span>{label}</span>
     </Link>
   );
 }
@@ -56,35 +66,48 @@ export default function AdminHomePage() {
       .catch(fail("승인 대기 계정"));
   }, []);
 
+  // Loading until every count answered or failed (5 count sources; todaySent comes with failedMail).
+  const answered = [c.queue, c.unregistered, c.pendingApproval, c.failedMail].filter((v) => v !== null).length + errors.length;
+  const loading = answered < 4;
+  const todos = ([
+    { label: "등록 승인 대기", value: c.pendingApproval, to: PATHS.registrations },
+    { label: "관리자 대기열", value: c.queue, to: PATHS.adminQueue },
+    { label: "처리자 없는 청구", value: c.noHandler, to: PATHS.adminQueue },
+    { label: "메일 발송 실패", value: c.failedMail, to: PATHS.adminMailJobs },
+    { label: "미등록 계정", value: c.unregistered, to: PATHS.adminAccounts },
+  ] as { label: string; value: number | null; to: string }[]).filter((t): t is { label: string; value: number; to: string } => t.value !== null && t.value > 0);
+
   return (
     <StaffLayout allow={["admin"]}>
       <main className="page">
-        <h1>관리자 홈</h1>
-        {errors.length > 0 && <p className="error">불러오지 못한 항목: {errors.join(", ")}</p>}
-        <div className="row" style={{ flexWrap: "wrap", gap: "0.75rem", alignItems: "stretch" }}>
-          <Stat label="관리자 대기열" value={c.queue} to={PATHS.adminQueue} />
-          <Stat label="처리자 없는 청구" value={c.noHandler} to={PATHS.adminQueue} />
-          <Stat label="미등록 계정" value={c.unregistered} to={PATHS.adminAccounts} />
-          <Stat label="등록 승인 대기" value={c.pendingApproval} to={PATHS.registrations} />
-          <Stat label="메일 발송 실패" value={c.failedMail} to={PATHS.adminMailJobs} />
-          <Stat label="오늘 보낸 메일" value={c.todaySent} to={PATHS.adminMailJobs} warnAbove={Number.MAX_SAFE_INTEGER} />
-        </div>
+        <PageTitle>관리자 홈</PageTitle>
+        {errors.length > 0 && <Notice tone="error" className="adm-gap">불러오지 못한 항목: {errors.join(", ")}</Notice>}
+        {loading ? (
+          <Skeleton rows={2} variant="row" />
+        ) : todos.length > 0 ? (
+          <div className="adm-todos" aria-label="할 일">
+            {todos.map((t) => <Todo key={t.label} {...t} />)}
+          </div>
+        ) : (
+          <Notice tone="success" className="adm-gap">지금 처리할 일이 없습니다.</Notice>
+        )}
+        {c.todaySent !== null && <p className="muted adm-gap">오늘 보낸 메일 {c.todaySent}통</p>}
 
-        <h2>관리 화면</h2>
-        <div className="row" style={{ flexWrap: "wrap", gap: "0.5rem" }}>
-          <Link className="btn" to={PATHS.approverHistory}>청구서 검색</Link>
-          <Link className="btn" to={PATHS.adminQueue}>관리자 대기열·처리자 없음</Link>
-          <Link className="btn" to={PATHS.committeeDepartments}>위원회 부서·리다이렉트 이력</Link>
-          <Link className="btn" to={PATHS.adminAccounts}>계정</Link>
-          <Link className="btn" to={PATHS.registrations}>등록 승인</Link>
-          <Link className="btn" to={PATHS.adminCodes}>위원회·부서</Link>
-          <Link className="btn" to={PATHS.financeCsv}>CSV</Link>
-          <Link className="btn" to={PATHS.adminMail}>메일 설정</Link>
-          <Link className="btn" to={PATHS.adminMailJobs}>메일 발송 실패</Link>
-          <Link className="btn" to={PATHS.adminAudit}>감사 기록</Link>
-          <Link className="btn" to={ADMIN_OCR_PATH}>영수증 자동 읽기</Link>
-          <Link className="btn primary" to={ADMIN_QR_PATH}>청구서 작성 QR 코드</Link>
-        </div>
+        <h2 className="adm-section-title">관리 화면</h2>
+        <nav className="adm-tiles" aria-label="관리 화면">
+          <Tile to={PATHS.approverHistory} icon="search" label="청구서 검색" />
+          <Tile to={PATHS.adminQueue} icon="inbox" label="관리자 대기열·처리자 없음" />
+          <Tile to={PATHS.committeeDepartments} icon="list" label="위원회 부서·리다이렉트 이력" />
+          <Tile to={PATHS.adminAccounts} icon="users" label="계정" />
+          <Tile to={PATHS.registrations} icon="user" label="등록 승인" />
+          <Tile to={PATHS.adminCodes} icon="grid" label="위원회·부서" />
+          <Tile to={PATHS.financeCsv} icon="file" label="CSV" />
+          <Tile to={PATHS.adminMail} icon="mail" label="메일 설정" />
+          <Tile to={PATHS.adminMailJobs} icon="alert" label="메일 발송 실패" />
+          <Tile to={PATHS.adminAudit} icon="list" label="감사 기록" />
+          <Tile to={ADMIN_OCR_PATH} icon="camera" label="영수증 자동 읽기" />
+          <Tile to={ADMIN_QR_PATH} icon="image" label="청구서 작성 QR 코드" />
+        </nav>
       </main>
     </StaffLayout>
   );

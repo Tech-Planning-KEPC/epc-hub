@@ -11,7 +11,9 @@
 // camera <input> below with getUserMedia preview + per-frame detectCorners on low-res frames, and hand the
 // captured high-res frame to `acceptPhoto` exactly like a picked file. Falls back to this phase-1 path on
 // permission denial / no response / backgrounding / in-app browsers. Keep LIVE_SCAN_ENABLED false until then.
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
+import { trapTab } from "../../../ui/focus";
 import { dist, clampPt, fitBox, fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
 import { detectCorners, drawGrayPreview, exportPage, loadSource, releaseSource, warpCanvas, type ScanSource } from "../lib/scanImage";
 import { releaseCanvas } from "../lib/images";
@@ -61,6 +63,29 @@ export default function Scanner(p: ScannerProps) {
   const curRef = useRef<Current | null>(null);
   const closed = useRef(false);
   const afterPick = useRef<"replace" | "next">("replace");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const topRef = useRef<HTMLElement>(null);
+
+  // 8.3.0: on open, the page behind becomes inert and the focus moves to the top of the scanner; on close both are
+  // undone and the focus goes back to where it was (the tile that opened it, when still there).
+  useLayoutEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    const app = document.getElementById("root");
+    const wasInert = app?.inert ?? false;
+    if (app) app.inert = true;
+    topRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (dialogRef.current) trapTab(e, dialogRef.current);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (app) app.inert = wasInert;
+      requestAnimationFrame(() => {
+        if (opener?.isConnected && !opener.closest("[inert]")) opener.focus();
+      });
+    };
+  }, []);
 
   // Release every canvas when the scanner closes.
   useEffect(() => {
@@ -139,10 +164,10 @@ export default function Scanner(p: ScannerProps) {
   const camera = (p.source ?? "camera") === "camera";
   const canAddPage = camera && pages.length + 1 < p.maxPages;
 
-  return (
-    <div style={overlay} role="dialog" aria-modal="true" aria-label="영수증 스캔">
+  return createPortal(
+    <div ref={dialogRef} style={overlay} role="dialog" aria-modal="true" aria-label="영수증 스캔">
       <div style={{ ...bar, justifyContent: "space-between", background: "transparent" }}>
-        <strong>영수증 스캔{p.maxPages > 1 ? ` (${pages.length + (cur ? 1 : 0)}/${p.maxPages}장)` : ""}</strong>
+        <strong ref={topRef} tabIndex={-1}>영수증 스캔{p.maxPages > 1 ? ` (${pages.length + (cur ? 1 : 0)}/${p.maxPages}장)` : ""}</strong>
         <button className="btn ghost" style={{ color: "#fff" }} onClick={p.onClose}>
           닫기
         </button>
@@ -213,7 +238,8 @@ export default function Scanner(p: ScannerProps) {
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

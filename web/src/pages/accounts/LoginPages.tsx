@@ -17,6 +17,7 @@ import { PATHS } from "@shared/urls";
 import { auth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { useSession } from "../../lib/session";
+import { AppHeader, Button, Field, Notice } from "../../ui";
 import { ErrorLine } from "./components";
 import { StaffKakaoNotice } from "./KakaoNotice";
 import { messageOf, reasonOf, REGISTER_TOKEN_KEY } from "./flows";
@@ -84,25 +85,23 @@ function InitialCodeStep({ challenge, onChallenge, intro }: { challenge: Initial
   }
 
   return (
-    <form className="card" onSubmit={verify}>
+    <form className="card auth-step" onSubmit={verify}>
       {intro && <p className="muted">{intro}</p>}
       <p>
         {challenge.message} 받는 주소: <b>{challenge.loginId}</b>
       </p>
-      <p className="muted">코드는 15분 동안, 5번 틀리기 전까지 쓸 수 있습니다. 메일이 안 보이면 스팸함도 확인해 주세요.</p>
-      <div className="field">
-        <label htmlFor="il-code">로그인 메일로 받은 6자리 코드</label>
+      <Field label="로그인 메일로 받은 6자리 코드" hint="코드는 15분 동안, 5번 틀리기 전까지 쓸 수 있습니다. 메일이 안 보이면 스팸함도 확인해 주세요.">
         <input id="il-code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
-      </div>
-      {msg && <p className="ok">{msg}</p>}
+      </Field>
+      {msg && <Notice tone="success" live className="acct-error">{msg}</Notice>}
       <ErrorLine msg={err} />
-      <div className="row">
-        <button className="btn primary" disabled={busy || code.trim().length !== 6}>
+      <div className="stack">
+        <Button type="submit" variant="primary" block disabled={busy || code.trim().length !== 6}>
           확인
-        </button>
-        <button type="button" className="btn ghost" disabled={busy} onClick={() => void resend()}>
+        </Button>
+        <Button variant="text" disabled={busy} onClick={() => void resend()}>
           코드 다시 받기
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -176,38 +175,33 @@ export function LoginPage() {
   }
 
   return (
-    <main className="page narrow">
-      <h1>로그인</h1>
+    <main className="page narrow auth-page">
+      <AppHeader variant="login" />
+      <h1 className="sr-only">로그인</h1>
       <StaffKakaoNotice />
-      <p className="muted">부장·위원장·재정부·관리자 계정으로 로그인합니다. 청구서를 쓰는 분은 로그인하지 않아도 됩니다.</p>
-      {loc.state?.notice && <p className="ok">{loc.state.notice}</p>}
+      {loc.state?.notice && <Notice tone="success" className="acct-error">{loc.state.notice}</Notice>}
       <form className="card" onSubmit={submit}>
         {!resolver ? (
           <>
-            <div className="field">
-              <label htmlFor="login-id">{LOGIN_ID_LABEL}</label>
+            <Field label={LOGIN_ID_LABEL} hint="이메일 주소 전체">
               <input id="login-id" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="username" value={id} onChange={(e) => setId(e.target.value)} placeholder={LOGIN_ID_PLACEHOLDER} />
-              <span className="hint">메일 주소 전체를 넣습니다.</span>
-            </div>
-            <div className="field">
-              <label htmlFor="login-pw">비밀번호</label>
+            </Field>
+            <Field label="비밀번호">
               <input id="login-pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} />
-            </div>
-            <label className="row" style={{ marginBottom: "0.75rem" }}>
+            </Field>
+            <label className="row auth-keep">
               <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> 이 기기에 로그인 유지 (공용 컴퓨터에서는 끄세요)
             </label>
           </>
         ) : (
-          <div className="field">
-            <label htmlFor="login-code">인증 앱의 6자리 코드</label>
+          <Field label="인증 앱의 6자리 코드" hint="관리자 계정은 2단계 인증 코드가 필요합니다.">
             <input id="login-code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
-            <span className="hint">관리자 계정은 2단계 인증 코드가 필요합니다.</span>
-          </div>
+          </Field>
         )}
         <ErrorLine msg={err} />
-        <button className="btn primary big" style={{ width: "100%" }} disabled={busy || (!resolver ? !id || !pw : code.trim().length !== 6)}>
+        <Button type="submit" variant="primary" block disabled={busy || (!resolver ? !id || !pw : code.trim().length !== 6)}>
           {busy ? "확인 중…" : "로그인"}
-        </button>
+        </Button>
       </form>
       {initial && !resolver && (
         <InitialCodeStep
@@ -216,10 +210,10 @@ export function LoginPage() {
           intro="처음 로그인(담당자 등록)이라면 아래에 확인 코드를 넣어 주세요. 이미 쓰던 계정이면 이 안내는 무시하고 아이디와 비밀번호를 다시 확인해 주세요."
         />
       )}
-      <div className="stack" style={{ marginTop: "1rem" }}>
-        <Link to={PATHS.initialLogin}>처음 로그인하시나요? (초기 비밀번호 안내)</Link>
+      <nav className="auth-links" aria-label="로그인 도움">
+        <Link to={PATHS.initialLogin}>처음 로그인</Link>
         <Link to={PATHS.passwordForgot}>비밀번호를 잊었어요</Link>
-      </div>
+      </nav>
     </main>
   );
 }
@@ -245,47 +239,38 @@ export function InitialLoginPage() {
   }
 
   return (
-    <main className="page narrow">
-      <h1>처음 로그인 (담당자 등록)</h1>
+    <main className="page narrow auth-page">
+      <AppHeader variant="login" />
+      <h1 className="auth-title">처음 로그인 (담당자 등록)</h1>
       <StaffKakaoNotice />
-      <div className="card stack">
-        <p>
-          새로 담당을 맡으셨다면, 안내받은 <b>로그인 아이디(메일 주소)</b>와 <b>처음 비밀번호</b>로 로그인해 등록을 신청합니다. 처음 비밀번호는 <b>계정 코드</b>입니다. 예를 들어 로그인 아이디가{" "}
-          <code>tech-planning+new-life-evangelism@kepc.org</code>이면 처음 비밀번호는 <code>new-life-evangelism</code>입니다.
-        </p>
-        <p>
-          맞게 넣으면 <b>로그인 메일</b>로 6자리 확인 코드가 갑니다. 그 메일함을 볼 수 있어야 등록을 신청할 수 있습니다.
-        </p>
-        <p className="muted">
-          처음 비밀번호는 계정을 만들거나 리셋한 날부터 14일 동안, 5번 틀리기 전까지만 쓸 수 있습니다. 기한이 지났으면 관리자에게 [등록 권한 재발급]을 요청해 주세요.
-        </p>
-      </div>
       {!initial ? (
         <form className="card" onSubmit={submit}>
-          <div className="field">
-            <label htmlFor="il-id">{LOGIN_ID_LABEL}</label>
+          <Notice tone="info" className="acct-error">
+            처음 비밀번호는 <b>계정 코드</b>입니다. 예: 아이디가 <code>tech-planning+new-life-evangelism@kepc.org</code>이면 <code>new-life-evangelism</code>. 맞으면 <b>로그인 메일</b>로 6자리 코드가 갑니다.
+          </Notice>
+          <Field label={LOGIN_ID_LABEL} hint="이메일 주소 전체">
             <input id="il-id" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="username" value={id} onChange={(e) => setId(e.target.value)} placeholder={LOGIN_ID_PLACEHOLDER} />
-          </div>
-          <div className="field">
-            <label htmlFor="il-pw">처음 비밀번호 (계정 코드)</label>
+          </Field>
+          <Field label="처음 비밀번호 (계정 코드)" hint="만들거나 리셋한 날부터 14일 동안, 5번 틀리기 전까지 쓸 수 있습니다. 기한이 지났으면 관리자에게 [등록 권한 재발급]을 요청해 주세요.">
             <input id="il-pw" type="password" value={pw} onChange={(e) => setPw(e.target.value)} />
-          </div>
+          </Field>
           <ErrorLine msg={err} />
-          <button className="btn primary big" style={{ width: "100%" }} disabled={busy || !id || !pw}>
+          <Button type="submit" variant="primary" block disabled={busy || !id || !pw}>
             확인 코드 받기
-          </button>
+          </Button>
         </form>
       ) : (
         <>
           <InitialCodeStep challenge={initial} onChallenge={setInitial} />
-          <button className="btn ghost" onClick={() => setInitial(null)}>
+          <Button variant="text" block onClick={() => setInitial(null)}>
             아이디·비밀번호 다시 넣기
-          </button>
+          </Button>
         </>
       )}
-      <p style={{ marginTop: "1rem" }}>
+      <nav className="auth-links" aria-label="로그인 도움">
         <Link to={PATHS.login}>일반 로그인으로</Link>
-      </p>
+        <Link to={PATHS.passwordForgot}>비밀번호를 잊었어요</Link>
+      </nav>
     </main>
   );
 }

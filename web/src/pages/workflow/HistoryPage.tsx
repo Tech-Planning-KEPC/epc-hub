@@ -10,6 +10,7 @@ import { firestore } from "../../lib/firebase";
 import { ClaimList } from "./ClaimList";
 import { STATUS_LABEL } from "./format";
 import { pacificDayStartMs, useClaimList, useClaimSearch, type ClaimSearch, type ListSpec } from "./useClaims";
+import { PageTitle } from "../../ui";
 
 const DAY_MS = 86_400_000;
 /** "2026-11-30" → "2026-12-01" (calendar arithmetic, no time zone involved). */
@@ -44,7 +45,7 @@ export default function HistoryPage() {
   return (
     <StaffLayout>
       <main className="page">
-        <h1>{all ? "청구서 검색" : "청구 이력"}</h1>
+        <PageTitle>{all ? "청구서 검색" : "청구 이력"}</PageTitle>
         {account && (all ? <AllClaimsSearch /> : <MyHistory accountId={account.accountId} />)}
       </main>
     </StaffLayout>
@@ -77,7 +78,7 @@ function MyHistory({ accountId }: { accountId: string }) {
         <StatusSelect value={status ?? ""} onChange={(v) => setParams(v ? { status: v } : {})} />
       </div>
       <p className="muted">내 부서·위원회와 내가 결재한 청구서가 보입니다 (최근 200건).</p>
-      <ClaimList items={shown} loading={loading} error={error} empty="청구서가 없습니다." />
+      <ClaimList withDate items={shown} loading={loading} error={error} empty="청구서가 없습니다." />
     </>
   );
 }
@@ -157,7 +158,7 @@ function AllClaimsSearch() {
         </div>
         {badRange && <p className="error">시작일이 끝 날짜보다 늦습니다.</p>}
       </div>
-      <ClaimList items={items} loading={loading && items.length === 0} error={error} empty="조건에 맞는 청구서가 없습니다." />
+      <ClaimList withDate items={items} loading={loading && items.length === 0} error={error} empty="조건에 맞는 청구서가 없습니다." />
       <div className="row" style={{ marginTop: "0.75rem" }}>
         <span className="muted">{items.length}건 표시</span>
         <span className="spacer" />

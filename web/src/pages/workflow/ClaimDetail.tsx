@@ -1,7 +1,6 @@
 // Claim detail (design 8.2 청구서 상세 화면): header, receipts with images, payee, approvals, round diff,
 // events, actions. Finance/admin also see contact; finance gets the duplicate-compare link.
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import type { ReceiptEntry } from "@shared/types";
 import { call } from "../../lib/api";
@@ -11,10 +10,9 @@ import { AdminClaimTools } from "./AdminClaimTools";
 import { ReceiptCards } from "./receipts";
 import { DuplicateCompare } from "./DuplicateCompare";
 import { DuplicateStatusBadge } from "../duplicates/DuplicateStatusBadge";
+import { Badge, Button, LinkButton, Notice, Section, Skeleton, StatusBadge } from "../../ui";
 import {
   STAGE_LABEL,
-  STATUS_BADGE,
-  STATUS_LABEL,
   approvalLine,
   fmtDateTime,
   formatCents,
@@ -137,77 +135,76 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
       : "교회에서 수령";
 
   return (
-    <div className={myTurn ? "has-action-bar" : undefined}>
-      {myTurn && <ClaimActions claim={claim} me={me} />}
+    <div className="wf-detail">
       {claim.assignee?.role === "admin_queue" && (
-        <p className="card warn">
+        <Notice tone="warn" className="wf-block">
           같은 계정이 두 단계를 승인할 수 없어 위원장 단계가 관리자 대기열에 있습니다. 관리자가 다른 위원회 위원장에게 재지정합니다.
-        </p>
+        </Notice>
       )}
 
       {ownDupCount > 0 && (
-        <p className="card warn wf-own-dup-banner" role="status">
+        <Notice tone="error" live className="wf-block wf-own-dup-banner">
           본인 중복 의심 영수증 {ownDupCount}개 — 같은 청구자의 이전 청구와 날짜·금액이 같습니다. 신청자가 계속 청구했습니다.
-        </p>
+        </Notice>
       )}
       {claim.ownDupCheck?.round === claim.round && claim.ownDupCheck.status === "unchecked" && (
         <p className="muted">본인 비교 미확인: 제출 때 같은 청구자의 이전 청구와 비교하지 못했습니다.</p>
       )}
 
-      <div className="card">
-        <div className="row">
-          <h1 style={{ margin: 0 }}>{claim.claimNo}</h1>
-          <span className={`badge ${STATUS_BADGE[claim.status]}`}>{STATUS_LABEL[claim.status]}</span>
-          {claim.round > 1 && <span className="badge warn">재제출 ({claim.round}회차)</span>}
-          {redirect && <span className="badge">{redirect}</span>}
+      <Section>
+        {/* Head (8.3.4 ⑫): claim number 28px + status badge + duplicate state badge. */}
+        <div className="wf-head">
+          <h1 className="wf-claimno">{claim.claimNo}</h1>
+          <StatusBadge status={claim.status} />
+          {claim.round > 1 && <Badge tone="wait">재제출 ({claim.round}회차)</Badge>}
+          {redirect && <Badge tone="info">{redirect}</Badge>}
           {/* Scan state + exception count for everyone; confirmation counts and the compare link for finance (6.8, 10.2). */}
           <DuplicateStatusBadge claimId={claim.id} claim={claim} />
           <span className="spacer" />
-          <Link className="btn ghost no-print" to={PATHS.approverPrint(claim.id)}>인쇄</Link>
+          <LinkButton variant="text" className="no-print" to={PATHS.approverPrint(claim.id)}>인쇄</LinkButton>
         </div>
-        <dl className="wf-kv" style={{ marginTop: "0.75rem" }}>
-          <dt>분류</dt>
-          <dd>{claim.committeeName} / {claim.departmentName}</dd>
-          <dt>합계</dt>
-          <dd><strong>{formatCents(claim.totalCents)}</strong> (영수증 {claim.entries.length}장)</dd>
-          <dt>청구인</dt>
-          <dd>
-            {claim.claimant.nameKo} ({claim.claimant.nameEn}) · {claim.claimant.email}
-            {staffAll && contact?.claimantPhone ? ` · ${contact.claimantPhone}` : ""}
-          </dd>
-          <dt>제출</dt>
-          <dd>{fmtDateTime(claim.submittedAt)}</dd>
+        {/* Three summary lines: department, claimant, total. */}
+        <dl className="wf-summary">
+          <div>
+            <dt>부서</dt>
+            <dd>{claim.committeeName} / {claim.departmentName}</dd>
+          </div>
+          <div>
+            <dt>청구인</dt>
+            <dd>
+              {claim.claimant.nameKo} ({claim.claimant.nameEn}) · {claim.claimant.email}
+              {staffAll && contact?.claimantPhone ? ` · ${contact.claimantPhone}` : ""}
+            </dd>
+          </div>
+          <div>
+            <dt>합계</dt>
+            <dd><strong className="wf-total">{formatCents(claim.totalCents)}</strong> (영수증 {claim.entries.length}장)</dd>
+          </div>
+        </dl>
+        <p className="muted wf-meta">
+          제출 {fmtDateTime(claim.submittedAt)}
           {claim.assignee && claim.assignee.role !== "admin_queue" && (
             <>
-              <dt>지금 담당</dt>
-              <dd>
-                {STAGE_LABEL[claim.assignee.stage]}
-                {claim.assignee.accountId ? ` (${claim.assignee.accountId})` : ""}
-                {claim.assignee.via === "reassign" ? " · 관리자 재지정" : ""}
-              </dd>
+              {" · 지금 담당 "}
+              {STAGE_LABEL[claim.assignee.stage]}
+              {claim.assignee.accountId ? ` (${claim.assignee.accountId})` : ""}
+              {claim.assignee.via === "reassign" ? " · 관리자 재지정" : ""}
             </>
           )}
-        </dl>
-        <p className="card" style={{ marginTop: "0.75rem", background: "#f8fafc" }}>
-          <strong>실제 수표 정보</strong>
-          <br />
-          수표 수취인: {payee?.nameEn} / 보낼 곳: {destination}
         </p>
         {me.accountType === "finance" && claim.status === "finance_review" && (
-          <Link className="btn" to={PATHS.financeDuplicates(claim.id)}>중복 비교 화면</Link>
+          <LinkButton to={PATHS.financeDuplicates(claim.id)}>중복 비교 화면</LinkButton>
         )}
-      </div>
+      </Section>
 
       {claim.rejection && claim.status === "rejected" && (
-        <div className="card">
-          <strong className="error">반려 사유</strong> ({STAGE_LABEL[claim.rejection.stage] ?? ""} · {claim.rejection.holderName ?? claim.rejection.accountId})
-          <p style={{ margin: "0.25rem 0 0" }}>{claim.rejection.reason}</p>
-        </div>
+        <Notice tone="error" className="wf-block" title={<>반려 사유 ({STAGE_LABEL[claim.rejection.stage] ?? ""} · {claim.rejection.holderName ?? claim.rejection.accountId})</>}>
+          <p>{claim.rejection.reason}</p>
+        </Notice>
       )}
 
       {diff?.available && (
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>이전 회차({diff.fromRound}회차)와 비교</h3>
+        <Section title={`이전 회차(${diff.fromRound}회차)와 비교`} level={3}>
           {diff.previousRejection && (
             <p>
               지난 반려 사유: <strong>{diff.previousRejection.reason}</strong>
@@ -224,7 +221,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
               합계: {formatCents(diff.totalFrom ?? 0)} → {formatCents(diff.totalTo ?? 0)}
             </p>
           )}
-          <ul>
+          <ul className="wf-diff-list">
             {diff.receipts
               ?.filter((r) => r.change !== "same")
               .map((r) => (
@@ -237,20 +234,34 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
               ))}
           </ul>
           {diff.receipts?.every((r) => r.change === "same") && !diff.departmentChanged && <p className="muted">영수증 내용은 바뀌지 않았습니다.</p>}
-        </div>
+        </Section>
       )}
       {claim.round > 1 && diff && !diff.available && (
         <p className="muted">이전 회차는 볼 권한이 없어 비교할 수 없습니다.</p>
       )}
 
-      <h2>영수증</h2>
-      <ReceiptCards
-        claimId={claim.id}
-        round={claim.round}
-        entries={claim.entries}
-        warnings={claim.duplicateWarnings}
-        onCompare={claim.status !== "cancelled" ? setCompare : undefined}
-      />
+      <Section title="영수증" className="wf-receipts-section">
+        <ReceiptCards
+          claimId={claim.id}
+          round={claim.round}
+          entries={claim.entries}
+          warnings={claim.duplicateWarnings}
+          onCompare={claim.status !== "cancelled" ? setCompare : undefined}
+        />
+        <div className="wf-claim-total">
+          <strong>청구 합계 {formatCents(claim.totalCents)}</strong>
+        </div>
+        {removed.length > 0 && diff && (
+          <div className="wf-removed">
+            <Button variant="text" onClick={() => setShowRemoved((v) => !v)} aria-expanded={showRemoved}>
+              이전 회차에서 뺀 영수증 {removed.length}장 {showRemoved ? "접기" : "펼치기"}
+            </Button>
+            {showRemoved && (
+              <ReceiptCards claimId={claim.id} round={diff.fromRound} entries={removed.map((r) => r.before!)} />
+            )}
+          </div>
+        )}
+      </Section>
       {compare && (
         <DuplicateCompare
           claim={claim}
@@ -261,49 +272,45 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
           onClose={() => setCompare(null)}
         />
       )}
-      <div className="row" style={{ marginTop: "0.5rem" }}>
-        <span className="spacer" />
-        <strong>청구 합계 {formatCents(claim.totalCents)}</strong>
-      </div>
-      {removed.length > 0 && diff && (
-        <div style={{ marginTop: "0.75rem" }}>
-          <button className="btn ghost" onClick={() => setShowRemoved((v) => !v)}>
-            이전 회차에서 뺀 영수증 {removed.length}장 {showRemoved ? "접기" : "펼치기"}
-          </button>
-          {showRemoved && (
-            <ReceiptCards claimId={claim.id} round={diff.fromRound} entries={removed.map((r) => r.before!)} />
-          )}
-        </div>
-      )}
 
-      <h2>결재 이력</h2>
-      <div className="card">
+      {/* Check information (payee box). */}
+      <Section className="wf-payee">
+        <strong>실제 수표 정보</strong>
+        <br />
+        수표 수취인: {payee?.nameEn} / 보낼 곳: {destination}
+      </Section>
+
+      {/* History (approvals + events), collapsed (8.3.4 ⑫). */}
+      <details className="ui-section wf-history">
+        <summary>진행 기록</summary>
+        <h2 className="wf-history-title">결재 이력</h2>
         {(["dept", "chair", "finance"] as const).map((s) => (
-          <div key={s} className="row">
-            <strong style={{ minWidth: "4rem" }}>{STAGE_LABEL[s]}</strong>
+          <div key={s} className="row wf-approval-line">
+            <strong>{STAGE_LABEL[s]}</strong>
             <span>{claim.approvals?.[s] ? approvalLine(claim.approvals[s]) : <span className="muted">—</span>}</span>
           </div>
         ))}
-      </div>
-
-      <h2>기록</h2>
-      {events === null ? (
-        <p className="muted">불러오는 중…</p>
-      ) : (
-        <ul className="wf-events card">
-          {events.map((e) => (
-            <li key={e.id}>
-              <span className="muted">{fmtDateTime(e.at ?? 0)}</span> · {e.round}회차 · {eventLabel(e)}
-              {e.stage ? ` (${STAGE_LABEL[e.stage]})` : ""} ·{" "}
-              {typeof e.actor === "string" ? (e.actor === "claimant" ? "청구인" : "시스템") : `${e.actor.accountId}${e.actor.holderName ? " " + e.actor.holderName : ""}`}
-              {e.reason ? ` — ${e.reason}` : ""}
-            </li>
-          ))}
-          {events.length === 0 && <li className="muted">기록이 없습니다.</li>}
-        </ul>
-      )}
+        <h2 className="wf-history-title">기록</h2>
+        {events === null ? (
+          <Skeleton rows={2} />
+        ) : (
+          <ul className="wf-events">
+            {events.map((e) => (
+              <li key={e.id}>
+                <span className="muted">{fmtDateTime(e.at ?? 0)}</span> · {e.round}회차 · {eventLabel(e)}
+                {e.stage ? ` (${STAGE_LABEL[e.stage]})` : ""} ·{" "}
+                {typeof e.actor === "string" ? (e.actor === "claimant" ? "청구인" : "시스템") : `${e.actor.accountId}${e.actor.holderName ? " " + e.actor.holderName : ""}`}
+                {e.reason ? ` — ${e.reason}` : ""}
+              </li>
+            ))}
+            {events.length === 0 && <li className="muted">기록이 없습니다.</li>}
+          </ul>
+        )}
+      </details>
 
       {me.accountType === "admin" && <AdminClaimTools claim={claim} />}
+
+      {myTurn && <ClaimActions claim={claim} me={me} />}
     </div>
   );
 }

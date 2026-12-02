@@ -18,13 +18,20 @@ import { FirebaseError } from "firebase/app";
 import { auth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { callOn, clearStoredRequestId, messageOf, openSideSession, reasonOf, storedRequestId, type SideSession } from "./flows";
+import { Button, Field, Notice } from "../../ui";
 import "./accounts.css";
 
 export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose?: () => void }) {
+  useEffect(() => {
+    if (!onClose) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return (
-    <div className="modal-back" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.target === e.currentTarget && onClose?.()}>
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>{title}</h2>
+    <div className="ui-sheet-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+      <div className="ui-sheet acct-modal" role="dialog" aria-modal="true" aria-label={title}>
+        <h2>{title}</h2>
         {children}
       </div>
     </div>
@@ -33,9 +40,9 @@ export function Modal({ title, children, onClose }: { title: string; children: R
 
 export function ErrorLine({ msg }: { msg: string | null }) {
   return msg ? (
-    <p className="error" role="alert">
+    <Notice tone="error" live className="acct-error">
       {msg}
-    </p>
+    </Notice>
   ) : null;
 }
 
@@ -75,20 +82,18 @@ function ReauthDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () =
       <form onSubmit={submit}>
         <p className="muted">보안을 위해 비밀번호를 한 번 더 입력해 주세요. 5분 동안 유효합니다.</p>
         {!resolver ? (
-          <div className="field">
-            <label htmlFor="reauth-pw">비밀번호</label>
+          <Field label="비밀번호">
             <input id="reauth-pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />
-          </div>
+          </Field>
         ) : (
-          <div className="field">
-            <label htmlFor="reauth-code">인증 앱의 6자리 코드</label>
+          <Field label="인증 앱의 6자리 코드">
             <input id="reauth-code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
-          </div>
+          </Field>
         )}
         <ErrorLine msg={err} />
         <div className="row">
-          <button className="btn primary" disabled={busy || (!resolver ? !pw : code.trim().length !== 6)}>확인</button>
-          <button type="button" className="btn" onClick={onCancel}>취소</button>
+          <Button onClick={onCancel}>취소</Button>
+          <Button type="submit" variant="primary" block={false} disabled={busy || (!resolver ? !pw : code.trim().length !== 6)}>확인</Button>
         </div>
       </form>
     </Modal>
@@ -145,12 +150,15 @@ export function NewPasswordFlow({
   onDone,
   persistKey,
   scope,
+  bare,
 }: {
   start: (requestId: string, newPassword: string) => Promise<FlowResult>;
   submitLabel: string;
   onDone: (r: { accountId: string; openAssignments: number }) => void;
   persistKey: string;
   scope: string;
+  /** Render without its own card (when already inside a Section). */
+  bare?: boolean;
 }) {
   const requestId = useRef<string>("");
   if (!requestId.current) requestId.current = storedRequestId(persistKey, scope);
@@ -185,32 +193,29 @@ export function NewPasswordFlow({
     }
   }
 
-  if (enroll) return <TotpEnroll info={enroll} password={pw} onDone={() => {
+  if (enroll) return <TotpEnroll info={enroll} password={pw} bare={bare} onDone={() => {
           clearStoredRequestId(persistKey);
           onDone({ accountId: enroll.accountId, openAssignments: 0 });
         }} />;
 
   return (
-    <form onSubmit={submit} className="card">
-      <div className="field">
-        <label htmlFor="np1">새 비밀번호</label>
+    <form onSubmit={submit} className={bare ? undefined : "card"}>
+      <Field label="새 비밀번호" hint={<>6자 이상. 아이디나 흔한 비밀번호(예: 123456)는 쓸 수 없습니다. 짧은 문장도 좋아요.</>}>
         <input id="np1" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
-        <span className="hint">6자 이상. 아이디나 흔한 비밀번호(예: 123456)는 쓸 수 없습니다.</span>
-      </div>
-      <div className="field">
-        <label htmlFor="np2">새 비밀번호 확인</label>
+      </Field>
+      <Field label="새 비밀번호 확인">
         <input id="np2" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} />
-      </div>
+      </Field>
       <ErrorLine msg={err} />
-      <button className="btn primary big" disabled={busy || !pw || !pw2}>
-        {busy ? "처리 중…" : submitLabel}
-      </button>
+      <Button type="submit" variant="primary" block disabled={!pw || !pw2} busy={busy}>
+        {submitLabel}
+      </Button>
     </form>
   );
 }
 
 /** 9.11 2-1: sign in AS the new uid, enroll TOTP, sign out, sign in again with password + TOTP, then switch. */
-function TotpEnroll({ info, password, onDone }: { info: Extract<FlowResult, { stage: "enroll_totp" }>; password: string; onDone: () => void }) {
+function TotpEnroll({ info, password, onDone, bare }: { info: Extract<FlowResult, { stage: "enroll_totp" }>; password: string; onDone: () => void; bare?: boolean }) {
   const side = useRef<SideSession | null>(null);
   const [secret, setSecret] = useState<TotpSecret | null>(null);
   const [step, setStep] = useState<"intro" | "scan" | "confirm" | "done">("intro");
@@ -286,14 +291,14 @@ function TotpEnroll({ info, password, onDone }: { info: Extract<FlowResult, { st
   }
 
   return (
-    <div className="card stack">
-      <h2 style={{ marginTop: 0 }}>2단계 인증(인증 앱) 등록</h2>
+    <div className={bare ? "stack" : "card stack"}>
+      <h2 className="acct-card-title">2단계 인증(인증 앱) 등록</h2>
       <p>관리자 계정은 휴대폰 인증 앱(Google Authenticator, Microsoft Authenticator 등)의 6자리 코드가 있어야 로그인할 수 있습니다.</p>
       <p className="muted">남은 시간: {new Date(info.expiresAt).toLocaleTimeString("ko-KR")}까지</p>
       {step === "intro" && (
-        <button className="btn primary big" onClick={() => void begin()} disabled={busy}>
-          {busy ? "준비 중…" : "인증 앱 등록 시작"}
-        </button>
+        <Button variant="primary" block onClick={() => void begin()} busy={busy} busyLabel="준비 중…">
+          인증 앱 등록 시작
+        </Button>
       )}
       {step === "scan" && secret && (
         <form onSubmit={enrollCode} className="stack">
@@ -307,25 +312,23 @@ function TotpEnroll({ info, password, onDone }: { info: Extract<FlowResult, { st
           <a className="btn only-phone" href={secret.generateQrCodeUrl(info.accountId, "임마누엘 지출청구")}>
             인증 앱에서 열기
           </a>
-          <div className="field">
-            <label htmlFor="totp1">2. 인증 앱에 나온 6자리 코드</label>
+          <Field label="2. 인증 앱에 나온 6자리 코드">
             <input id="totp1" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
-          </div>
+          </Field>
           <ErrorLine msg={err} />
-          <button className="btn primary big" disabled={busy || code.trim().length !== 6}>등록</button>
+          <Button type="submit" variant="primary" block disabled={busy || code.trim().length !== 6}>등록</Button>
         </form>
       )}
       {step === "confirm" && (
         <form onSubmit={confirm} className="stack">
           <p className="ok">인증 앱이 등록되었습니다.</p>
-          <div className="field">
-            <label htmlFor="totp2">확인을 위해 인증 앱의 다음 6자리 코드를 넣어 주세요 (방금 쓴 코드가 바뀐 뒤)</label>
+          <Field label="확인을 위해 인증 앱의 다음 6자리 코드를 넣어 주세요 (방금 쓴 코드가 바뀐 뒤)">
             <input id="totp2" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
-          </div>
+          </Field>
           <ErrorLine msg={err} />
-          <button className="btn primary big" disabled={busy || code.trim().length !== 6}>
-            {busy ? "처리 중…" : "확인하고 마치기"}
-          </button>
+          <Button type="submit" variant="primary" block disabled={code.trim().length !== 6} busy={busy}>
+            확인하고 마치기
+          </Button>
         </form>
       )}
       {step === "intro" && <ErrorLine msg={err} />}

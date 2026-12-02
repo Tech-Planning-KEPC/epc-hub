@@ -1,7 +1,13 @@
-// What the device keeps (design.md 8.1 기기에 저장하는 것): only typed text (7 days), claimant info when the user
-// opted in, and remembered-device secrets. Nothing at all in "공용 기기" mode. Receipt files are never stored.
-const FORM_KEY = "epc.claim.form.v1";
-const CLAIMANT_KEY = "epc.claim.claimant.v1";
+// What the device keeps (design.md 8.1 기기에 저장하는 것, 10.3 기기 기억):
+//   - the typed text of the claim being written (7 days), tagged with the verified email it belongs to and loaded
+//     only after that same email is verified again. Personal fields filled from the last claim (8.1 Q52) are never
+//     put in it (the page strips them before saving). Receipt files are never stored.
+//   - remembered-device secrets per email (issued by the server after a code verification of a new claim).
+// Nothing is written in "공용 기기" mode. The old "다음에도 이 정보 채우기" value and the contacts of the old
+// (email-less) saved form are wiped on the next visit (migrateLegacy).
+const FORM_KEY = "epc.claim.form.v2";
+const LEGACY_FORM_KEY = "epc.claim.form.v1";
+const LEGACY_CLAIMANT_KEY = "epc.claim.claimant.v1";
 const DEVICES_KEY = "epc.claim.devices.v1";
 const WEEK = 7 * 86400_000;
 
@@ -20,25 +26,58 @@ function write(key: string, v: unknown) {
     /* storage full or disabled: ignore */
   }
 }
-
-export function saveFormText<T>(form: T) {
-  write(FORM_KEY, { savedAt: Date.now(), form });
+function remove(key: string) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    /* storage disabled */
+  }
 }
-export function loadFormText<T>(): T | null {
-  const v = read<{ savedAt: number; form: T }>(FORM_KEY);
-  if (!v || Date.now() - v.savedAt > WEEK) {
-    localStorage.removeItem(FORM_KEY);
+
+export const emailKey = (e: string) => e.trim().toLowerCase();
+
+interface SavedForm<T> {
+  savedAt: number;
+  /** Verified email the text belongs to; null = an old save of unknown owner (contacts already removed). */
+  emailKey: string | null;
+  form: T;
+}
+
+/** Save the claim text being written for this verified email (the caller strips prefilled personal fields). */
+export function saveFormText<T>(email: string, form: T) {
+  write(FORM_KEY, { savedAt: Date.now(), emailKey: emailKey(email), form } satisfies SavedForm<T>);
+}
+
+/**
+ * The saved claim text for this verified email (or an old save of unknown owner, whose contacts were removed), or
+ * null. Expired saves are removed.
+ */
+export function loadFormText<T>(email: string): T | null {
+  const v = read<SavedForm<T>>(FORM_KEY);
+  if (!v) return null;
+  if (Date.now() - v.savedAt > WEEK) {
+    remove(FORM_KEY);
     return null;
   }
-  return v.form;
+  return v.emailKey === null || v.emailKey === emailKey(email) ? v.form : null;
 }
-export const clearFormText = () => localStorage.removeItem(FORM_KEY);
+export const clearFormText = () => remove(FORM_KEY);
 
-export const saveClaimantInfo = <T,>(info: T) => write(CLAIMANT_KEY, info);
-export const loadClaimantInfo = <T,>() => read<T>(CLAIMANT_KEY);
-export const clearClaimantInfo = () => localStorage.removeItem(CLAIMANT_KEY);
+/**
+ * Run once when the claim screen opens: remove the old "다음에도 이 정보 채우기" storage and turn an old saved form
+ * (no email) into one without claimant/payee contacts.
+ */
+export function migrateLegacy(stripContacts: (form: unknown) => unknown) {
+  remove(LEGACY_CLAIMANT_KEY);
+  const old = read<{ savedAt: number; form: unknown }>(LEGACY_FORM_KEY);
+  remove(LEGACY_FORM_KEY);
+  if (old && old.form && Date.now() - old.savedAt <= WEEK && !read(FORM_KEY)) {
+    write(FORM_KEY, { savedAt: old.savedAt, emailKey: null, form: stripContacts(old.form) } satisfies SavedForm<unknown>);
+  }
+}
 
-const emailKey = (e: string) => e.trim().toLowerCase();
+// ---------- remembered devices (10.3 기기 기억) ----------
+
 export function deviceSecretFor(email: string): string | null {
   return read<Record<string, string>>(DEVICES_KEY)?.[emailKey(email)] ?? null;
 }
@@ -49,7 +88,7 @@ export function rememberDevice(email: string, secret: string) {
   write(DEVICES_KEY, { ...(read<Record<string, string>>(DEVICES_KEY) ?? {}), [emailKey(email)]: secret });
 }
 export function forgetDeviceSecret(email?: string) {
-  if (!email) return localStorage.removeItem(DEVICES_KEY);
+  if (!email) return remove(DEVICES_KEY);
   const all = read<Record<string, string>>(DEVICES_KEY) ?? {};
   delete all[emailKey(email)];
   write(DEVICES_KEY, all);
@@ -58,7 +97,10 @@ export function forgetDeviceSecret(email?: string) {
 // Key of the old (1.13) auto-read [켜기] memory; no longer written (1.14 has no switch), only wiped.
 const OCR_KEY = "epc.claim.ocrOn.v1";
 
-/** Public-device mode: wipe everything this module stored. */
+/**
+ * Public-device mode: wipe the saved claim text and old values. Remembered-device secrets are kept (10.3: the
+ * 공용 기기 check only stops using/creating them in this claim; [이 기기 잊기] removes them).
+ */
 export function wipeAll() {
-  [FORM_KEY, CLAIMANT_KEY, DEVICES_KEY, OCR_KEY].forEach((k) => localStorage.removeItem(k));
+  [FORM_KEY, LEGACY_FORM_KEY, LEGACY_CLAIMANT_KEY, OCR_KEY].forEach(remove);
 }

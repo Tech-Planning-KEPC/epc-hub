@@ -1,78 +1,207 @@
-/* Claimant screens (design.md 8.1, 3.1). Reuses shared classes; only module-specific layout here. */
-.claimant-page h1 { margin-bottom: 0.75rem; }
+/* Claimant write screens (design.md 8.1, 8.3.4 ②③④⑤). Only tokens from styles.css :root (8.3.2). The shared parts
+   (Section, Field, Notice, BottomBar, ...) are styled in styles.css; this file lays out the claim form pieces. */
+
+/* ---------- legacy classes still used by other claimant screens ---------- */
 .claimant-page .stack > .card + .card { margin-top: 0; }
-.claimant-notice { border-color: var(--warn); background: #fffbeb; }
-.public-toggle { margin: 0.25rem 0 0.75rem; font-size: 0.9rem; font-weight: 400; }
-.card.warn { border-color: var(--warn); background: #fffbeb; color: var(--fg); }
-.card.error { border-color: var(--danger); background: #fef2f2; }
-.card.ok { border-color: var(--ok); background: #f0fdf4; }
+.card.warn { border-color: var(--status-wait-fg); background: var(--status-wait-bg); color: var(--color-text); }
+.card.error { border-color: var(--color-danger); background: var(--status-rejected-bg); }
+.card.ok { border-color: var(--status-done-fg); background: var(--status-done-bg); }
+.claim-steps { display: flex; list-style: none; padding: 0; margin: var(--space-2) 0 0; gap: var(--space-1); flex-wrap: wrap; }
+.claim-steps li { flex: 1; min-width: 64px; text-align: center; font-size: var(--font-small); padding: var(--space-1); border-radius: var(--radius-control); background: var(--color-disabled-bg); color: var(--color-text-muted); }
+.claim-steps li.done { background: var(--status-done-bg); color: var(--color-text); }
+.claim-steps li.now { background: var(--color-primary); color: var(--color-on-primary); font-weight: var(--weight-bold); }
+.timeline { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.deposit-callout { border-color: var(--color-primary); background: var(--color-primary-weak); }
+.pre-wrap { white-space: pre-wrap; }
 
-.receipt-card.has-conflict { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger) inset; }
-.conflict-text { margin: 0.25rem 0; font-weight: 600; }
-.receipt-grid { display: grid; grid-template-columns: 1fr; gap: 0.75rem; margin-top: 0.5rem; }
-.receipt-files { display: flex; flex-direction: column; gap: 0.5rem; }
-.file-thumbs { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-.file-thumb { display: flex; flex-direction: column; align-items: center; gap: 0.2rem; width: 96px; }
-.thumb-open { width: 96px; height: 96px; border: 1px solid var(--line); border-radius: 8px; background: #f3f4f6; padding: 0; overflow: hidden; cursor: pointer; display: flex; align-items: center; justify-content: center; }
-.thumb-open img,
-.thumb-open canvas { width: 100%; height: 100%; object-fit: cover; }
-.alloc { border-top: 1px dashed var(--line); padding-top: 0.5rem; }
-.alloc-bad select { border-color: var(--danger); }
-.receipt-claimed { margin: 0.25rem 0 0; }
-.address-row { align-items: flex-start; }
-.address-row .field { min-width: 90px; }
-.payee-box summary { cursor: pointer; font-weight: 600; }
+/* ---------- common bits ---------- */
+.claimant-page .ui-section + .ui-section,
+.claimant-page .ui-notice + .ui-section { margin-top: var(--card-gap); }
+.claimant-page .ui-notice p { margin: 0 0 var(--space-2); }
+.claimant-page .ui-notice p:last-child { margin-bottom: 0; }
+.btn.small-text { font-size: var(--font-secondary); min-height: var(--touch-min); padding-left: var(--space-1); padding-right: var(--space-1); }
+.btn.small-text.inline { min-height: 0; padding: 0 var(--space-1); vertical-align: baseline; }
+.claimant-notice .row { margin-top: var(--space-2); }
 
-.claim-total-bar { align-items: center; }
-.claim-total { flex: 1; font-size: 1rem; }
-.total-big { font-size: 1.25rem; }
-.payee-confirm .big-line { font-size: 1.35rem; font-weight: 700; margin-bottom: 0.5rem; word-break: break-word; }
-.review-receipt { border-top: 1px solid var(--line); padding-top: 0.5rem; }
-.review-allocs { margin: 0.25rem 0; padding-left: 1.2rem; }
-.done-card { text-align: center; align-items: center; }
-.rejection-box { border-left: 4px solid var(--danger); padding-left: 0.75rem; }
-.deposit-callout { border-color: var(--primary); background: #eef4ff; }
+/* ---------- ② 이메일 확인 ---------- */
+.email-verify .email-fixed { margin: 0 0 var(--field-gap); font-weight: var(--weight-label); }
+.email-verify .ui-field { margin-bottom: var(--space-3); }
+.device-settings { margin: 0 0 var(--space-4); font-size: var(--font-secondary); color: var(--color-text-muted); }
+.device-notice { margin: 0 0 var(--space-2); font-size: var(--font-secondary); color: var(--color-text-muted); }
+.device-settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.device-settings-title { font-weight: var(--weight-label); }
+.device-settings-row label.row { font-weight: 400; color: var(--color-text); }
+.prep-status { margin-top: var(--space-2); font-size: var(--font-secondary); color: var(--color-text-muted); }
+.prep-status p { margin: 0 0 var(--space-2); }
+.code-step { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-4); }
+.code-sent { margin: 0; font-weight: var(--weight-label); }
+.code-field { margin-bottom: 0; }
+.code-boxes { position: relative; max-width: 360px; }
+/* One real input over six drawn boxes: the input text is invisible, the boxes show the digits. */
+.code-boxes input {
+  position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1;
+  color: transparent; caret-color: transparent; background: transparent; border: 0; letter-spacing: 0;
+}
+.code-boxes input::selection { background: transparent; }
+.code-boxes input:focus { outline: none; box-shadow: none; }
+.code-cells { display: grid; grid-template-columns: repeat(6, 1fr); gap: var(--space-2); }
+.code-cell {
+  display: grid; place-items: center; height: var(--control-height); border: 1px solid var(--color-input-border);
+  border-radius: var(--radius-control); background: var(--color-surface); font-size: var(--font-section); font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+}
+.code-boxes:focus-within .code-cell.current { border: 2px solid var(--color-primary); }
+.code-boxes:has(input:disabled) .code-cell { background: var(--color-disabled-bg); }
+.resend { align-self: flex-start; }
 
-.claim-steps { display: flex; list-style: none; padding: 0; margin: 0.5rem 0 0; gap: 0.25rem; flex-wrap: wrap; }
-.claim-steps li { flex: 1; min-width: 64px; text-align: center; font-size: 0.8rem; padding: 0.3rem 0.2rem; border-radius: 6px; background: #eef1f5; color: var(--muted); }
-.claim-steps li.done { background: #dcfce7; color: var(--fg); }
-.claim-steps li.now { background: var(--primary); color: #fff; font-weight: 700; }
-.timeline { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+/* ---------- ③ 작성 ---------- */
+.claim-form > * + * { margin-top: var(--card-gap); }
+.claim-form > .ui-notice { margin-bottom: 0; }
+.error-summary ul { margin: var(--space-2) 0 0; padding-left: var(--space-5); }
+.error-summary li + li { margin-top: var(--space-1); }
+.error-summary a { color: var(--color-danger); }
+.prefill-notice { align-items: center; }
+
+.add-receipt {
+  display: flex; align-items: center; justify-content: center; width: 100%; min-height: var(--control-height);
+  border: 2px dashed var(--color-input-border); border-radius: var(--radius-card); background: transparent;
+  color: var(--color-primary); font-weight: var(--weight-label); cursor: pointer;
+}
+.add-receipt:hover { background: var(--color-primary-weak); }
+
+/* Receipt card */
+.receipt-card.has-conflict { border-color: var(--color-danger); }
+.receipt-card:focus { outline: var(--focus-ring); outline-offset: 2px; }
+.receipt-card-actions { display: flex; align-items: center; gap: var(--space-1); }
+.receipt-card .ui-notice { margin-bottom: var(--space-3); }
+.notice-actions { margin-top: var(--space-2); }
+.reason-block { margin-bottom: var(--space-3); }
+.reason-block .ui-field { margin-bottom: var(--space-1); }
+.ocr-note { margin: 0 0 var(--space-2); font-size: var(--font-secondary); color: var(--color-text-muted); }
+
+.photo-strip { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); border-radius: var(--radius-control); }
+.photo-strip:focus { outline: var(--focus-ring); outline-offset: 2px; }
+.photo-strip.over { background: var(--color-primary-weak); box-shadow: 0 0 0 2px var(--color-primary); }
+.file-thumb { position: relative; width: 72px; height: 96px; flex: none; }
+.thumb-open {
+  width: 100%; height: 100%; padding: 0; border: 1px solid var(--color-line); border-radius: var(--radius-thumb);
+  background: var(--color-bg); overflow: hidden; cursor: pointer; display: flex; align-items: center; justify-content: center;
+}
+.thumb-open:disabled { cursor: default; }
+.thumb-open canvas, .thumb-open img { width: 100%; height: 100%; object-fit: cover; }
+.thumb-kind { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); font-size: var(--font-small); color: var(--color-text-muted); }
+.thumb-status {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: var(--space-1) 2px; text-align: center; font-size: var(--font-small);
+  background: var(--color-surface); border-radius: 0 0 var(--radius-thumb) var(--radius-thumb); color: var(--color-text-muted);
+}
+.thumb-status.error { color: var(--color-danger); font-weight: var(--weight-bold); }
+.thumb-remove {
+  position: absolute; top: -10px; right: -10px; width: var(--touch-min); height: var(--touch-min); padding: 0;
+  display: grid; place-items: center; border: 0; background: transparent; cursor: pointer; color: var(--color-text);
+}
+.thumb-remove .ui-icon {
+  width: 22px; height: 22px; padding: 3px; border-radius: 50%; background: var(--color-surface);
+  border: 1px solid var(--color-input-border); box-shadow: var(--shadow-float);
+}
+.photo-tile {
+  width: 72px; height: 96px; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--space-1); padding: var(--space-1); border: 2px dashed var(--color-input-border); border-radius: var(--radius-thumb);
+  background: var(--color-surface); color: var(--color-primary); font-size: var(--font-small); font-weight: var(--weight-label);
+  line-height: var(--line-height-heading); text-align: center; cursor: pointer;
+}
+.photo-tile:hover { background: var(--color-primary-weak); }
+.photo-tile .ui-icon { width: 22px; height: 22px; }
+.file-error { margin: 0 0 var(--space-2); }
+.ocr-busy { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-3); font-weight: var(--weight-label); color: var(--color-primary); }
+.ocr-busy .ui-spinner { width: 16px; height: 16px; }
+.receipt-fields .ui-field input:disabled { background: var(--color-disabled-bg); }
+
+.date-amount { display: flex; flex-direction: column; }
+.amount-block .ui-field { margin-bottom: 0; }
+.amount-block { margin-bottom: var(--field-gap); }
+.btn.under-field { margin-top: var(--space-1); }
+.inline-extra { margin-top: var(--space-3); }
+.merchant-block .ui-field { margin-bottom: var(--space-1); }
+.merchant-block { margin-bottom: var(--space-3); }
+.no-merchant { font-weight: 400; }
+.alloc-line { padding-top: var(--space-3); border-top: 1px solid var(--color-line); }
+.alloc-line:first-of-type { border-top: 0; padding-top: 0; }
+.alloc-bad select { border-color: var(--color-danger); }
+.alloc-amount-row { display: flex; align-items: flex-end; gap: var(--space-2); }
+.alloc-amount-row .grow, .address-row .grow { flex: 1; }
+.under-field-row { margin-top: calc(var(--space-3) * -1); }
+.receipt-claimed { margin: var(--space-2) 0 0; font-size: var(--font-secondary); color: var(--color-text-muted); }
+.receipt-claimed strong { color: var(--color-text); }
 
 @media (min-width: 640px) {
-  .claimant-page.page.narrow { max-width: 760px; }
-  .claim-total-bar { position: sticky; bottom: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.6rem; }
-}
-@media (min-width: 1024px) {
-  .claimant-page.page.narrow { max-width: 1000px; }
-  .receipt-grid { grid-template-columns: 300px 1fr; }
+  .date-amount { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
+  .date-amount > .ui-field { margin-bottom: var(--field-gap); }
 }
 
-/* Receipt card drag-to-reorder (8.1). The ▲/▼ buttons stay for phones and keyboard users. */
-.drag-handle { cursor: grab; user-select: none; font-size: 1.2rem; line-height: 1; padding: 0.25rem 0.4rem; color: var(--muted); border-radius: 6px; }
-.drag-handle:hover { background: #f3f4f6; }
+/* Drag to reorder (desktop); the [⋯] menu does the same on every screen. */
+.drag-handle { cursor: grab; user-select: none; font-size: var(--font-section); line-height: 1; padding: var(--space-1) var(--space-2); color: var(--color-text-muted); border-radius: var(--radius-control); }
+.drag-handle:hover { background: var(--color-bg); }
 .drag-handle:active { cursor: grabbing; }
 .receipt-card.dragging { opacity: 0.5; }
-.receipt-card.drop-before { box-shadow: 0 -3px 0 0 var(--primary); }
-.receipt-card.drop-after { box-shadow: 0 3px 0 0 var(--primary); }
+.receipt-card.drop-before { box-shadow: 0 -3px 0 0 var(--color-primary); }
+.receipt-card.drop-after { box-shadow: 0 3px 0 0 var(--color-primary); }
 
-.receipt-card:focus { outline: 3px solid var(--primary); outline-offset: 2px; }
-
-/* Photos (8.1 사진, 1.14): [영수증 스캔] + [사진첩/파일에서 고르기]; on larger screens the area also takes dropped files. */
-.photo-buttons .btn { flex: 1; }
-.small-line { margin: 0; font-size: 0.85rem; }
-@media (min-width: 640px) {
-  .receipt-files { border: 2px dashed var(--line); border-radius: var(--radius); padding: 0.75rem; }
-  .photo-buttons .btn { flex: none; }
+/* Claimant card */
+.claimant-email { margin: 0 0 var(--field-gap); font-size: var(--font-secondary); color: var(--color-text-muted); }
+.address-row { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); }
+.address-row .ui-field { min-width: 90px; }
+.payee-box { border-top: 1px solid var(--color-line); padding-top: var(--space-2); }
+.payee-toggle {
+  display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--touch-min); padding: 0;
+  border: 0; background: transparent; color: var(--color-primary); font-weight: var(--weight-label); text-align: left; cursor: pointer;
 }
-.receipt-files.over { border-color: var(--primary); background: #eef4ff; }
+.payee-toggle .ui-icon { width: 20px; height: 20px; }
+.payee-area { margin-top: var(--space-3); }
 
-/* 6.10 own-claim notice: one line + buttons. */
-.own-dup-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.25rem 0; }
-.own-dup-notice.ask { background: #fff7e0; border: 1px solid #f0c36d; border-radius: 8px; padding: 0.5rem 0.75rem; }
+/* ---------- ④ 확인 ---------- */
+.review-card { margin-bottom: 0; }
+.payee-confirm { margin: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.payee-confirm dt { font-size: var(--font-secondary); color: var(--color-text-muted); }
+.payee-confirm dd { margin: 0; }
+.payee-confirm .big-line { font-size: var(--font-section); font-weight: var(--weight-bold); overflow-wrap: anywhere; }
+.payee-check { margin-top: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); background: var(--status-wait-bg); font-weight: var(--weight-label); }
+.review-org { margin: 0 0 var(--space-3); font-weight: var(--weight-label); }
+.review-receipts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.review-line { display: flex; gap: var(--space-2); align-items: baseline; flex-wrap: wrap; }
+.review-no { color: var(--color-text-muted); min-width: 1.2em; }
+.review-date { color: var(--color-text-muted); }
+.review-merchant { flex: 1; min-width: 0; }
+.review-amount { font-variant-numeric: tabular-nums; }
+.review-allocs { margin: var(--space-1) 0 0; padding-left: var(--space-5); list-style: none; font-size: var(--font-secondary); }
+.review-meta { margin: var(--space-1) 0 0 var(--space-5); font-size: var(--font-secondary); color: var(--color-text-muted); }
+.review-meta p { margin: 0; }
+.review-claimant { margin: 0 0 var(--space-2); font-size: var(--font-secondary); color: var(--color-text-muted); }
+.review-total { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+.review-total span { font-weight: var(--weight-label); }
+.total-big { font-size: var(--font-big); font-weight: var(--weight-bold); font-variant-numeric: tabular-nums; }
 
-/* 6.9.1 reading indicator over the date / merchant / amount fields */
-.receipt-fields .ocr-busy { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-weight: 600; color: var(--accent, #2563eb); }
-.spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; display: inline-block; animation: ocr-spin 0.8s linear infinite; }
-@keyframes ocr-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+/* ---------- ⑤ 완료 ---------- */
+.done-card {
+  display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-2);
+  margin-top: var(--space-6); padding: var(--card-padding); background: var(--color-surface);
+  border: 1px solid var(--color-line); border-radius: var(--radius-card);
+}
+.done-card h1, .done-card h2 { margin: var(--space-2) 0 0; }
+.done-card p { margin: 0; }
+.done-icon {
+  display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%;
+  background: var(--status-done-bg); color: var(--color-done-icon);
+}
+.done-icon .ui-icon { width: 32px; height: 32px; stroke-width: 3; }
+.done-label { color: var(--color-text-muted); font-size: var(--font-secondary); margin-top: var(--space-3) !important; }
+.done-sub { color: var(--color-text-muted); font-size: var(--font-secondary); }
+.done-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); margin-top: var(--space-4); }
+
+/* ---------- revision info ---------- */
+.revision-head { margin: 0 0 var(--space-3); }
+.revision-info .ui-notice:last-child { margin-bottom: 0; }
+
+/* Privacy details sheet (10.4) */
+.privacy-list { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: var(--space-2) var(--space-3); font-size: var(--font-secondary); }
+.privacy-list dt { font-weight: var(--weight-label); }
+.privacy-list dd { margin: 0; }

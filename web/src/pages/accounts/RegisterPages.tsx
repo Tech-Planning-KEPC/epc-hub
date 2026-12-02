@@ -9,6 +9,7 @@ import { call } from "../../lib/api";
 import { ErrorLine, NewPasswordFlow, type FlowResult } from "./components";
 import { ACCOUNT_TYPE_TEXT, messageOf, REGISTER_TOKEN_KEY, scopeOf, takeHashToken } from "./flows";
 import { StaffKakaoNotice } from "./KakaoNotice";
+import { AppHeader, Button, Field, LinkButton, Notice } from "../../ui";
 
 interface RegisterInfo {
   token: string;
@@ -59,11 +60,14 @@ export function RegisterPage() {
 
   if (!info) {
     return (
-      <main className="page narrow">
-        <h1>담당자 등록 신청</h1>
+      <main className="page narrow auth-page">
+        <AppHeader variant="login" />
+        <h1 className="auth-title">담당자 등록 신청</h1>
         <StaffKakaoNotice url={window.location.origin + PATHS.initialLogin} />
-        <p>등록 신청 시간이 지났거나 처음 로그인을 하지 않았습니다.</p>
-        <Link className="btn primary" to={PATHS.initialLogin}>처음 로그인으로</Link>
+        <div className="card stack">
+          <p style={{ margin: 0 }}>등록 신청 시간이 지났거나 처음 로그인을 하지 않았습니다.</p>
+          <LinkButton variant="primary" block to={PATHS.initialLogin}>처음 로그인으로</LinkButton>
+        </div>
       </main>
     );
   }
@@ -108,8 +112,9 @@ export function RegisterPage() {
 
   if (done) {
     return (
-      <main className="page narrow">
-        <h1>등록 신청을 받았습니다</h1>
+      <main className="page narrow auth-page">
+        <AppHeader variant="login" />
+        <h1 className="auth-title">등록 신청을 받았습니다</h1>
         <div className="card stack">
           <p>
             승인자({info.accountType === "dept" ? "그 위원회 위원장" : "관리자"})가 본인인지 확인한 뒤 승인하면, 확인한 이메일로 <b>등록 완료 링크</b>가 갑니다. 링크는 72시간 동안 쓸 수 있습니다.
@@ -123,27 +128,22 @@ export function RegisterPage() {
   // The login mail counts toward the 5 addresses (9.5).
   const maxPersonal = LIMITS.maxNotifyEmails - 1;
   return (
-    <main className="page narrow">
-      <h1>담당자 등록 신청</h1>
+    <main className="page narrow auth-page">
+      <AppHeader variant="login" />
+      <h1 className="auth-title">담당자 등록 신청</h1>
       <StaffKakaoNotice url={window.location.origin + PATHS.initialLogin} />
-      <div className="card">
-        <p style={{ margin: 0 }}>
-          <b>{info.label}</b> ({ACCOUNT_TYPE_TEXT[info.accountType] ?? info.accountType} 계정, 로그인 아이디 <code>{info.loginEmail}</code>)
-        </p>
-        <p className="muted" style={{ marginBottom: 0 }}>
-          이 계정은 사람이 아니라 직책 계정입니다. 등록하면 이 직책으로 오는 알림(전임자 때 처리된 청구의 참조 메일 포함)을 받게 됩니다.
-        </p>
-      </div>
       <form className="card" onSubmit={submit}>
-        <div className="field">
-          <label htmlFor="rg-name">이름</label>
+        <Notice tone="info" className="acct-error">
+          <b>{info.label}</b> ({ACCOUNT_TYPE_TEXT[info.accountType] ?? info.accountType} 계정, 로그인 아이디 <code>{info.loginEmail}</code>). 사람이 아니라 직책 계정이라, 등록하면 이 직책으로 오는 알림(전임자 때 처리된 청구의 참조 메일 포함)을 받습니다.
+        </Notice>
+        <Field label="이름">
           <input id="rg-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoComplete="name" />
-        </div>
-        <div className="field">
-          <label htmlFor="rg-phone">전화번호</label>
+        </Field>
+        <Field label="전화번호">
           <input id="rg-phone" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} autoComplete="tel" />
-        </div>
-        <h3>알림 받을 이메일 (최대 {LIMITS.maxNotifyEmails}개)</h3>
+        </Field>
+        <hr className="ui-divider" />
+        <h2 className="acct-card-title">알림 받을 이메일 (최대 {LIMITS.maxNotifyEmails}개)</h2>
         <p className="muted">결재 요청 같은 알림이 이 주소로 갑니다. 방금 코드로 확인한 로그인 메일이 이미 들어 있습니다. 개인 이메일을 더 넣으려면 주소마다 6자리 확인 코드로 확인해 주세요.</p>
         <div className="field">
           <div className="row">
@@ -178,9 +178,9 @@ export function RegisterPage() {
           </button>
         )}
         <ErrorLine msg={err} />
-        <button className="btn primary big" style={{ width: "100%", marginTop: "0.75rem" }} disabled={!ready || busy || !name.trim() || phone.trim().length < 7}>
+        <Button type="submit" variant="primary" block className="acct-submit" disabled={!ready || !name.trim() || phone.trim().length < 7} busy={busy}>
           등록 신청
-        </button>
+        </Button>
       </form>
     </main>
   );
@@ -204,7 +204,7 @@ function CompletedView({ openAssignments, onLogin }: { openAssignments: number; 
       </p>
       {openAssignments > 0 && <p>이 계정에 처리할 청구 {openAssignments}건이 있습니다.</p>}
       <p className="muted">비밀번호는 앱의 [내 정보 → 비밀번호 변경]으로만 바꿔 주세요.</p>
-      <button className="btn primary big" onClick={onLogin}>로그인 화면으로</button>
+      <Button variant="primary" block onClick={onLogin}>로그인 화면으로</Button>
     </div>
   );
 }
@@ -215,9 +215,10 @@ function LinkCompletePage({ title, storageKey, fn, intro }: { title: string; sto
   const [done, setDone] = useState<{ openAssignments: number } | null>(null);
   if (!token) {
     return (
-      <main className="page narrow">
-        <h1>{title}</h1>
-        <p>링크가 올바르지 않습니다. 메일의 버튼을 다시 눌러 주세요.</p>
+      <main className="page narrow auth-page">
+        <AppHeader variant="login" />
+        <h1 className="auth-title">{title}</h1>
+        <Notice tone="error">링크가 올바르지 않습니다. 메일의 버튼을 다시 눌러 주세요.</Notice>
       </main>
     );
   }
@@ -225,8 +226,9 @@ function LinkCompletePage({ title, storageKey, fn, intro }: { title: string; sto
     return call<FlowResult>(fn, { requestId, token, newPassword });
   }
   return (
-    <main className="page narrow">
-      <h1>{title}</h1>
+    <main className="page narrow auth-page">
+      <AppHeader variant="login" />
+      <h1 className="auth-title">{title}</h1>
       {!done && <StaffKakaoNotice url={`${window.location.origin}${window.location.pathname}#t=${encodeURIComponent(token)}`} />}
       {done ? (
         <CompletedView
@@ -238,7 +240,7 @@ function LinkCompletePage({ title, storageKey, fn, intro }: { title: string; sto
         />
       ) : (
         <>
-          <p>{intro}</p>
+          <p className="muted auth-intro">{intro}</p>
           <NewPasswordFlow
             start={start}
             submitLabel="비밀번호 정하기"
@@ -308,8 +310,9 @@ export function PasswordForgotPage() {
   }
 
   return (
-    <main className="page narrow">
-      <h1>비밀번호를 잊었어요</h1>
+    <main className="page narrow auth-page">
+      <AppHeader variant="login" />
+      <h1 className="auth-title">비밀번호를 잊었어요</h1>
       <StaffKakaoNotice />
       {sent ? (
         <div className="card">
@@ -318,38 +321,34 @@ export function PasswordForgotPage() {
         </div>
       ) : (
         <form className="card" onSubmit={request}>
-          <p className="muted">보안을 위해 알림 이메일로 바로 링크를 보내지 않습니다. 승인자(부장 계정은 위원장, 그 외는 관리자)가 본인 확인 후 링크를 보냅니다.</p>
-          <div className="field">
-            <label htmlFor="pf-id">로그인 아이디(이메일)</label>
+          <Field label="로그인 아이디(이메일)" hint="이메일 주소 전체. 승인자(부장 계정은 위원장, 그 외는 관리자)가 본인 확인 후 재설정 링크를 보냅니다.">
             <input id="pf-id" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={id} onChange={(e) => setId(e.target.value)} />
-          </div>
+          </Field>
           <ErrorLine msg={err} />
-          <button className="btn primary big" style={{ width: "100%" }} disabled={busy || !id.trim()}>재설정 요청</button>
+          <Button type="submit" variant="primary" block disabled={!id.trim()} busy={busy}>재설정 요청</Button>
         </form>
       )}
-      <h2>관리자에게서 복구 코드를 받으셨나요?</h2>
+      <h2 className="auth-sub">관리자에게서 복구 코드를 받으셨나요?</h2>
       {codeOk ? (
         <div className="card">
           <p className="ok">확인되었습니다. 그 주소로 재설정 링크를 보냈습니다. 메일을 확인해 주세요.</p>
         </div>
       ) : (
         <form className="card" onSubmit={verify}>
-          <p className="muted">알림 이메일이 없어 관리자가 복구용 주소를 입력한 경우에만 씁니다. 그 주소로 온 6자리 코드를 넣으세요.</p>
-          <div className="field">
-            <label htmlFor="rc-id">로그인 아이디(이메일)</label>
+          <Field label="로그인 아이디(이메일)" hint="이메일 주소 전체">
             <input id="rc-id" inputMode="email" autoCapitalize="none" value={rid} onChange={(e) => setRid(e.target.value)} />
-          </div>
-          <div className="field">
-            <label htmlFor="rc-code">6자리 코드</label>
+          </Field>
+          <Field label="6자리 코드" hint="알림 이메일이 없어 관리자가 복구용 주소를 입력한 경우에만 씁니다. 그 주소로 온 코드를 넣으세요.">
             <input id="rc-code" className="code-input" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
-          </div>
+          </Field>
           <ErrorLine msg={err2} />
-          <button className="btn" disabled={busy || !rid.trim() || code.trim().length !== 6}>코드 확인</button>
+          <Button type="submit" block disabled={busy || !rid.trim() || code.trim().length !== 6}>코드 확인</Button>
         </form>
       )}
-      <p style={{ marginTop: "1rem" }}>
+      <nav className="auth-links" aria-label="로그인 도움">
         <Link to={PATHS.login}>로그인으로</Link>
-      </p>
+        <Link to={PATHS.initialLogin}>처음 로그인</Link>
+      </nav>
     </main>
   );
 }

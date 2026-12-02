@@ -7,6 +7,7 @@ import { StaffLayout } from "../../components/StaffLayout";
 import { useReauth } from "./Reauth";
 import { SenderSummary } from "./SenderSummary";
 import { fmtTime, type MailSettingsView } from "./types";
+import { PageTitle } from "../../ui";
 
 const TEST_STATUS: Record<string, string> = {
   queued: "시험 메일 보내는 중",
@@ -75,7 +76,7 @@ function Inner() {
 
   return (
     <main className="page">
-      <h1>메일 발송 설정</h1>
+      <PageTitle>메일 발송 설정</PageTitle>
       {reauth.dialog}
       {err && <p className="error">{err}</p>}
       {notice && <p className="ok">{notice}</p>}

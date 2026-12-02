@@ -203,9 +203,9 @@ export function receiptProblems(r: UiReceipt, today = pacificDate(new Date())): 
   if (receipt === null || receipt < 1) p.push({ field: "receiptAmount", text: "영수증 금액을 0.01 이상, 소수 둘째 자리까지 넣어 주세요." });
   else if (receipt > LIMITS.maxReceiptCents) p.push({ field: "receiptAmount", text: "영수증 금액은 $99,999.99까지입니다." });
   r.allocations.forEach((a, i) => {
-    if (!a.itemCode) p.push({ field: `alloc.${i}`, text: "항목을 골라 주세요." });
-    if (!a.description.trim()) p.push({ field: `alloc.${i}`, text: "사용 내역을 적어 주세요." });
-    else if (a.description.trim().length > LIMITS.descriptionMaxLen) p.push({ field: `alloc.${i}`, text: "사용 내역은 200자까지입니다." });
+    if (!a.itemCode) p.push({ field: `alloc.${i}.item`, text: "지출 항목을 골라 주세요." });
+    if (!a.description.trim()) p.push({ field: `alloc.${i}.desc`, text: "사용 내역을 적어 주세요." });
+    else if (a.description.trim().length > LIMITS.descriptionMaxLen) p.push({ field: `alloc.${i}.desc`, text: "사용 내역은 200자까지입니다." });
   });
   const amounts = allocationAmounts(r);
   if (amounts.some((c) => c === null || c < 1)) p.push({ field: "allocations", text: "나눈 금액을 0.01 이상으로 넣어 주세요." });
@@ -224,32 +224,80 @@ export function receiptProblems(r: UiReceipt, today = pacificDate(new Date())): 
   return p;
 }
 
-export function claimantProblems(f: UiForm): string[] {
-  const p: string[] = [];
+/** DOM id of a receipt card field (error summary links and Field ids). */
+export function receiptFieldId(receiptId: string, field: string): string {
+  const m = /^alloc\.(\d+)\.(item|desc|amount)$/.exec(field);
+  if (m) return `${receiptId}-${m[2]}-${m[1]}`;
+  const map: Record<string, string> = {
+    files: "files",
+    receiptDate: "date",
+    merchant: "merchant",
+    receiptAmount: "amount",
+    allocations: "amount-0",
+    partialReason: "partial-reason",
+    exceptionReason: "exception",
+    duplicateAck: "dupack",
+  };
+  return `${receiptId}-${map[field] ?? "files"}`;
+}
+
+/** Claimant/payee problems; `field` is the DOM id of the field to fix. */
+export function claimantProblemList(f: UiForm): CardProblem[] {
+  const p: CardProblem[] = [];
   const c = f.claimant;
-  if (!c.nameKo.trim()) p.push("한글 이름을 넣어 주세요.");
-  if (!/^[A-Za-z][A-Za-z .,'-]*$/.test(c.nameEn.trim())) p.push("영문 이름을 영어로 넣어 주세요 (수표에 적히는 이름).");
-  if (!/^[0-9+()\-. ]{7,25}$/.test(c.phone.trim())) p.push("전화번호를 넣어 주세요.");
-  if (f.payeeOn && !/^[A-Za-z][A-Za-z .,'-]*$/.test(f.payee.nameEn.trim())) p.push("수령인 영문 이름을 넣어 주세요.");
+  if (!c.nameKo.trim()) p.push({ field: "cl-nameko", text: "한글 이름을 넣어 주세요." });
+  if (!/^[A-Za-z][A-Za-z .,'-]*$/.test(c.nameEn.trim())) p.push({ field: "cl-nameen", text: "영문 이름을 영어로 넣어 주세요 (수표에 적히는 이름)." });
+  if (!/^[0-9+()\-. ]{7,25}$/.test(c.phone.trim())) p.push({ field: "cl-phone", text: "전화번호를 넣어 주세요." });
+  if (f.payeeOn && !/^[A-Za-z][A-Za-z .,'-]*$/.test(f.payee.nameEn.trim())) p.push({ field: "cl-payee", text: "수령인 영문 이름을 넣어 주세요." });
   if (c.delivery === "mail") {
     const a = f.payeeOn ? f.payee.address : c.address;
-    if (!a.line1.trim() || !a.city.trim() || !/^[A-Za-z]{2}$/.test(a.state.trim()) || !/^\d{5}(-\d{4})?$/.test(a.zip.trim())) {
-      p.push(f.payeeOn ? "수령인 우편 주소를 모두 넣어 주세요." : "우편 주소를 모두 넣어 주세요.");
-    }
+    const pre = f.payeeOn ? "cl-paddr" : "cl-addr";
+    const bad =
+      !a.line1.trim() ? "l1" : !a.city.trim() ? "city" : !/^[A-Za-z]{2}$/.test(a.state.trim()) ? "st" : !/^\d{5}(-\d{4})?$/.test(a.zip.trim()) ? "zip" : null;
+    if (bad) p.push({ field: `${pre}-${bad}`, text: f.payeeOn ? "수령인 우편 주소를 모두 넣어 주세요." : "우편 주소를 모두 넣어 주세요." });
   }
   return p;
 }
 
-export function formProblems(f: UiForm): string[] {
-  const p: string[] = [];
-  if (!f.committeeCode || !f.departmentCode) p.push("위원회와 부서를 골라 주세요.");
-  if (!f.receipts.length) p.push("영수증을 1개 이상 추가해 주세요.");
-  if (f.receipts.length > LIMITS.receiptsPerClaim) p.push("영수증은 20개까지입니다.");
+export function claimantProblems(f: UiForm): string[] {
+  return claimantProblemList(f).map((x) => x.text);
+}
+
+/** One entry of the error summary: the text and the DOM id of the field to fix (none for claim-wide limits). */
+export interface FormProblem {
+  text: string;
+  target?: string;
+  /** Where to go when `target` is not on screen (the receipt card). */
+  fallback?: string;
+}
+
+/** DOM id of a receipt card. */
+export const receiptCardDomId = (receiptId: string) => `receipt-card-${receiptId}`;
+
+/** Everything that keeps [확인 화면으로] from going on, in screen order (8.3.3 Field: 오류 요약). */
+export function formProblemList(f: UiForm, today = pacificDate(new Date())): FormProblem[] {
+  const p: FormProblem[] = [];
+  if (!f.committeeCode) p.push({ text: "위원회를 골라 주세요.", target: "cl-committee" });
+  else if (!f.departmentCode) p.push({ text: "부서를 골라 주세요.", target: "cl-dept" });
+  if (!f.receipts.length) p.push({ text: "영수증을 1개 이상 추가해 주세요." });
+  if (f.receipts.length > LIMITS.receiptsPerClaim) p.push({ text: "영수증은 20개까지입니다." });
   const lines = f.receipts.reduce((s, r) => s + r.allocations.length, 0);
-  if (lines > LIMITS.allocationsPerClaim) p.push("항목 배분은 청구서 전체에서 50줄까지입니다.");
-  if (totalCents(f) > LIMITS.maxClaimCents) p.push("청구 합계는 $999,999.99까지입니다.");
-  if (f.receipts.some((r) => receiptProblems(r).length)) p.push("영수증 카드의 빨간 안내를 확인해 주세요.");
-  return [...p, ...claimantProblems(f)];
+  if (lines > LIMITS.allocationsPerClaim) p.push({ text: "항목 배분은 청구서 전체에서 50줄까지입니다." });
+  if (totalCents(f) > LIMITS.maxClaimCents) p.push({ text: "청구 합계는 $999,999.99까지입니다." });
+  f.receipts.forEach((r, i) => {
+    const seen = new Set<string>();
+    for (const x of receiptProblems(r, today)) {
+      if (seen.has(x.text)) continue;
+      seen.add(x.text);
+      p.push({ text: `영수증 ${i + 1}: ${x.text}`, target: receiptFieldId(r.receiptId, x.field), fallback: receiptCardDomId(r.receiptId) });
+    }
+  });
+  for (const x of claimantProblemList(f)) p.push({ text: x.text, target: x.field });
+  return p;
+}
+
+export function formProblems(f: UiForm): string[] {
+  return formProblemList(f).map((x) => x.text);
 }
 
 const addr = (a: UiAddress) => ({ line1: a.line1, line2: a.line2 || null, city: a.city, state: a.state, zip: a.zip });
@@ -283,7 +331,8 @@ export function toServerForm(f: UiForm) {
       nameEn: f.claimant.nameEn,
       phone: f.claimant.phone,
       delivery: f.claimant.delivery,
-      address: f.claimant.delivery === "mail" && !f.payeeOn ? addr(f.claimant.address) : f.claimant.address.line1 ? addr(f.claimant.address) : null,
+      // 숨은 값 제출 금지 (8.1): the claimant address only goes when the check is mailed to the claimant.
+      address: f.claimant.delivery === "mail" && !f.payeeOn ? addr(f.claimant.address) : null,
     },
     payee: f.payeeOn ? { nameEn: f.payee.nameEn, address: f.claimant.delivery === "mail" ? addr(f.payee.address) : null } : null,
   };

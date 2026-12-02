@@ -1,5 +1,6 @@
 // KakaoTalk in-app browser notice (design.md 3.1). Shown only inside KakaoTalk.
 import { useState } from "react";
+import { Button, Notice, buttonClass } from "../../../ui";
 
 export const isKakao = () => /KAKAOTALK/i.test(navigator.userAgent);
 
@@ -8,23 +9,22 @@ export function KakaoNotice() {
   if (!isKakao()) return null;
   const url = window.location.origin + window.location.pathname;
   return (
-    <div className="card claimant-notice" role="note">
-      <strong>카카오톡 안에서 열었습니다</strong>
-      <p className="muted">잘 안 되면 외부 브라우저로 열어 주세요.</p>
+    <Notice tone="warn" title="카카오톡 안에서 열었습니다" className="claimant-notice">
+      <p>잘 안 되면 외부 브라우저로 열어 주세요.</p>
       <div className="row">
-        <a className="btn" href={`kakaotalk://web/openExternal?url=${encodeURIComponent(url)}`}>
+        <a className={buttonClass()} href={`kakaotalk://web/openExternal?url=${encodeURIComponent(url)}`}>
           외부 브라우저로 열기
         </a>
-        <button
-          className="btn ghost"
+        <Button
+          variant="text"
           onClick={async () => {
             await navigator.clipboard?.writeText(url).catch(() => undefined);
             setCopied(true);
           }}
         >
           {copied ? "주소를 복사했습니다" : "주소 복사"}
-        </button>
+        </Button>
       </div>
-    </div>
+    </Notice>
   );
 }

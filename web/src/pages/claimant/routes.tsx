@@ -3,6 +3,7 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import { Navigate, type RouteObject } from "react-router-dom";
 import { PATHS } from "@shared/urls";
+import { Skeleton } from "../../ui";
 import "./errorTexts";
 import "./claimant.css";
 
@@ -11,7 +12,7 @@ const ClaimViewPage = lazy(() => import("./ClaimViewPage"));
 const ClaimEditPage = lazy(() => import("./ClaimEditPage"));
 const ClaimCancelPage = lazy(() => import("./ClaimCancelPage"));
 
-const wrap = (el: ReactNode) => <Suspense fallback={<main className="page narrow"><p className="muted">불러오는 중…</p></main>}>{el}</Suspense>;
+const wrap = (el: ReactNode) => <Suspense fallback={<main className="page narrow"><Skeleton rows={3} /></main>}>{el}</Suspense>;
 
 export const routes: RouteObject[] = [
   // design 8.1 entry link/QR is /claim

@@ -3,6 +3,8 @@ import { useState } from "react";
 import { StaffLayout } from "../../components/StaffLayout";
 import { PendingTab } from "./PendingTab";
 import { SentTab } from "./SentTab";
+import { PageTitle } from "../../ui";
+import "./payments.css";
 
 export default function FinancePaymentsPage() {
   const [tab, setTab] = useState<"pending" | "sent">("pending");
@@ -10,12 +12,12 @@ export default function FinancePaymentsPage() {
   return (
     <StaffLayout allow={["finance"]}>
       <main className="page">
-        <h1>수표 발송과 디파짓</h1>
-        <div className="row" role="tablist" style={{ marginBottom: "1rem" }}>
-          <button role="tab" aria-selected={tab === "pending"} className={tab === "pending" ? "btn primary" : "btn"} onClick={() => setTab("pending")}>
+        <PageTitle>수표 발송과 디파짓</PageTitle>
+        <div className="row pay-tabs" role="tablist">
+          <button role="tab" aria-selected={tab === "pending"} className={tab === "pending" ? "btn on" : "btn"} onClick={() => setTab("pending")}>
             수표 발송 대기
           </button>
-          <button role="tab" aria-selected={tab === "sent"} className={tab === "sent" ? "btn primary" : "btn"} onClick={() => setTab("sent")}>
+          <button role="tab" aria-selected={tab === "sent"} className={tab === "sent" ? "btn on" : "btn"} onClick={() => setTab("sent")}>
             디파짓 대기·기록
           </button>
         </div>

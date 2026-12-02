@@ -10,6 +10,7 @@ import { StaffLayout } from "../../components/StaffLayout";
 import { ApiError, call } from "../../lib/api";
 import { registerErrorTexts } from "../../lib/errors";
 import { useReauth } from "../mail/Reauth";
+import { PageTitle } from "../../ui";
 
 export const ADMIN_OCR_PATH = "/admin/ocr";
 
@@ -144,7 +145,7 @@ function Inner() {
 
   return (
     <main className="page">
-      <h1>영수증 자동 읽기</h1>
+      <PageTitle>영수증 자동 읽기</PageTitle>
       {reauth.dialog}
       {err && <p className="error">{err}</p>}
       {notice && <p className="ok">{notice}</p>}

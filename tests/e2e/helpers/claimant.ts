@@ -29,16 +29,19 @@ export const cents = (dollars: string) => Math.round(Number(dollars) * 100);
 export const fmt = (c: number) => `$${Math.floor(c / 100).toLocaleString("en-US")}.${String(c % 100).padStart(2, "0")}`;
 
 /** Email verification step (new claim: type the address; fixed-email drafts: just send the code). */
-export async function verifyEmail(page: Page, email: string, opts: { fixed?: boolean; remember?: boolean } = {}) {
+export async function verifyEmail(page: Page, email: string, opts: { fixed?: boolean } = {}) {
   const box = page.locator(".card", { has: page.getByRole("heading", { name: "이메일 확인" }) });
   await expect(box).toBeVisible();
   if (!opts.fixed) await page.locator("#cl-email").fill(email);
   const since = Date.now();
   await box.getByRole("button", { name: /확인 코드 받기|코드 다시 받기/ }).click();
-  await expect(box.getByText("6자리 확인 코드를 보냈습니다")).toBeVisible();
+  // A browser that already verified this email on a new claim is remembered (design Q53): no code, straight on.
+  const sent = box.getByText("6자리 코드를 보냈어요");
+  const form = page.locator("#cl-committee");
+  await expect(sent.or(form)).toBeVisible();
+  if (await form.isVisible()) return;
   const code = await claimantEmailCode(email, since);
   await page.locator("#cl-code").fill(code);
-  if (opts.remember) await box.getByLabel(/이 기기 기억하기/).check();
   await box.getByRole("button", { name: "확인", exact: true }).click();
 }
 
@@ -96,11 +99,11 @@ export async function fillClaimant(page: Page, c: ClaimantInfo) {
 export const totalBar = (page: Page) => page.locator(".claim-total");
 
 /** Start a claim from the home page through to the form step. */
-export async function startClaim(page: Page, email: string, opts: { remember?: boolean } = {}) {
+export async function startClaim(page: Page, email: string, _opts: { remember?: boolean } = {}) {
   await page.goto("/");
   await page.getByRole("link", { name: "지출 청구서 작성하기" }).click();
   await expect(page).toHaveURL(/\/claim\/new$/);
-  await verifyEmail(page, email, opts);
+  await verifyEmail(page, email);
   await expect(page.locator("#cl-committee")).toBeVisible();
 }
 

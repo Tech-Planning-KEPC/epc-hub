@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { PATHS } from "@shared/urls";
 import { StaffLayout } from "../../components/StaffLayout";
+import { PageTitle } from "../../ui";
 
 export function claimEntryUrl(base: string): string {
   return `${base.trim().replace(/\/+$/, "")}${PATHS.claimNew}`;
@@ -41,7 +42,7 @@ export default function AdminQrPage() {
     <StaffLayout allow={["admin"]}>
       <main className="page">
         <div className="no-print">
-          <h1>청구서 작성 QR 코드</h1>
+          <PageTitle>청구서 작성 QR 코드</PageTitle>
           <p className="muted">주보나 게시판에 붙일 QR 코드입니다. 휴대폰 카메라로 찍으면 지출 청구서 작성 화면이 열립니다.</p>
           <div className="field" style={{ maxWidth: 480 }}>
             <label htmlFor="wf-qr-base">앱 주소</label>

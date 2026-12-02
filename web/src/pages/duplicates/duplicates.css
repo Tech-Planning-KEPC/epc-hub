@@ -5,16 +5,16 @@
   .dup-compare .dup-own { position: sticky; top: 0.5rem; }
 }
 .dup-thumbs { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-.dup-thumbs img, .dup-cand img { width: 120px; height: 160px; object-fit: contain; background: #f0f2f5; border: 1px solid var(--line); border-radius: 6px; cursor: zoom-in; }
+.dup-thumbs img, .dup-cand img { width: 120px; height: 160px; object-fit: contain; background: var(--color-bg); border: 1px solid var(--line); border-radius: var(--radius-thumb); cursor: zoom-in; }
 .dup-own .dup-thumbs img { width: 150px; height: 200px; }
-.dup-noimg { width: 120px; height: 160px; display: flex; align-items: center; justify-content: center; background: #f0f2f5; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); font-size: 0.8rem; text-align: center; padding: 0.25rem; }
+.dup-noimg { width: 120px; height: 160px; display: flex; align-items: center; justify-content: center; background: var(--color-bg); border: 1px dashed var(--line); border-radius: var(--radius-thumb); color: var(--muted); font-size: 0.8rem; text-align: center; padding: 0.25rem; }
 .dup-cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0.5rem; }
-.dup-cand { display: flex; gap: 0.6rem; border: 1px solid var(--line); border-radius: var(--radius); padding: 0.5rem; background: var(--card); }
+.dup-cand { display: flex; gap: 0.6rem; border: 1px solid var(--line); border-radius: var(--radius-card); padding: var(--space-3); background: var(--color-surface); }
 .dup-cand .meta { font-size: 0.9rem; display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
 .dup-cand .meta strong { overflow-wrap: anywhere; }
 .dup-zoom { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.8); display: flex; align-items: center; justify-content: center; z-index: 50; cursor: zoom-out; }
 .dup-zoom img { max-width: 96vw; max-height: 92vh; background: #fff; }
-.dup-field-match { background: #eef4ff; border-radius: 4px; padding: 0 0.2rem; }
+.dup-field-match { background: var(--color-primary-weak); border-radius: 4px; padding: 0 0.2rem; }
 @media (max-width: 639px) {
   .dup-cand img, .dup-noimg { width: 90px; height: 120px; }
   .dup-own .dup-thumbs img { width: 120px; height: 160px; }

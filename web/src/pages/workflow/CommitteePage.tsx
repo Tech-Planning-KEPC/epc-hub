@@ -8,6 +8,7 @@ import { call } from "../../lib/api";
 import { Modal } from "./Modal";
 import { ACCOUNT_STATUS_LABEL } from "./adminApi";
 import { fmtDate, fmtDateTime } from "./format";
+import { PageTitle } from "../../ui";
 
 interface DeptView {
   code: string;
@@ -137,7 +138,7 @@ export default function CommitteePage() {
   return (
     <StaffLayout allow={["chair", "admin"]}>
       <main className="page">
-        <h1>우리 위원회 부서</h1>
+        <PageTitle>우리 위원회 부서</PageTitle>
         {isAdmin && data && (
           <div className="field" style={{ maxWidth: 360 }}>
             <label htmlFor="wf-committee">위원회</label>

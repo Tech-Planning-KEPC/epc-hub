@@ -67,7 +67,13 @@ test("first login with the login mail code, registration, approval, completion a
   // The committee chair approves; the completion link goes to the login mail.
   const chair = await newActor(browser, info);
   await login(chair, ACCOUNTS.chair);
-  await chair.getByRole("link", { name: "등록 승인" }).first().click();
+  // On phones 등록 승인 sits inside the 위원회 tab menu (design 8.3.4-1).
+  if (info.project.name === "phone") {
+    await chair.getByRole("button", { name: "위원회" }).click();
+    await chair.getByRole("menuitem", { name: "등록 승인" }).click();
+  } else {
+    await chair.getByRole("link", { name: "등록 승인" }).first().click();
+  }
   await expect(chair.getByRole("heading", { name: "등록 승인" })).toBeVisible();
   const card = chair.locator(".card", { has: chair.getByRole("heading", { name: new RegExp(accountId) }) });
   await expect(card).toContainText(`${loginId} (로그인 메일)`);

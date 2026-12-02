@@ -1,46 +1,74 @@
-// [링크 다시 받기] (design.md 10.3 requestClaimLinks): verify the email, then the server mails fresh links for
-// what can be done now. The screen always shows the same text.
-import { useState } from "react";
+// [이메일로 링크 받기] (design 8.1 내 청구 목록, 10.3 requestClaimLinks): the server mails fresh links for what can
+// be done now. The screen always shows the same text.
+// - With `draftId` (내 청구 목록: the lookup draft whose email is already verified): one small text link, no new code.
+// - Without: a lookup draft is made on demand and the email is verified by code first (mail-link screens).
+//   `title` shows it as its own section (e.g. "새 링크 받기" on edit/cancel screens); otherwise a small text link.
+import { useEffect, useRef, useState } from "react";
 import { call } from "../../../lib/api";
-import { ensureAnonymous, StaffSessionError } from "../lib/anon";
+import { Button, Notice, Section } from "../../../ui";
+import { ensureAnonymous, newPrepareRequestId, StaffSessionError } from "../lib/anon";
 import { EmailVerify } from "./EmailVerify";
 import { StaffNotice } from "./StaffNotice";
+import "../view.css";
 
-export function RequestLinks({ title = "링크 다시 받기" }: { title?: string }) {
+const SENT_TEXT = "청구가 있으면 링크를 이메일로 보냅니다.";
+const LINK_TEXT = "이메일로 링크 받기";
+
+export function RequestLinks({ title, draftId: givenDraft }: { title?: string; draftId?: string | null }) {
   const [open, setOpen] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const alive = useRef(true);
+  useEffect(() => () => void (alive.current = false), []);
+
+  async function send(id: string) {
+    setBusy(true);
+    setErr(null);
+    try {
+      await call("requestClaimLinks", { draftId: id });
+    } catch {
+      /* same text either way (no hint about whether claims exist) */
+    }
+    if (!alive.current) return;
+    setBusy(false);
+    setSent(true);
+  }
 
   async function start() {
     setOpen(true);
     setErr(null);
     try {
       await ensureAnonymous();
-      setDraftId((await call<{ draftId: string }>("createDraft", {})).draftId);
+      const r = await call<{ draftId: string }>("createDraft", { kind: "lookup", prepareRequestId: newPrepareRequestId() });
+      if (alive.current) setDraftId(r.draftId);
     } catch (e) {
-      setErr(e instanceof StaffSessionError ? "staff" : "지금은 시작할 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
+      if (alive.current) setErr(e instanceof StaffSessionError ? "staff" : "지금은 시작할 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
     }
   }
 
-  if (sent) {
-    return <div className="card ok">청구가 있으면 링크를 이메일로 보냅니다.</div>;
+  if (sent) return <Notice tone="success" live className="links-sent">{SENT_TEXT}</Notice>;
+
+  if (givenDraft) {
+    return (
+      <div className="view-small-links">
+        <Button variant="text" className="view-small-link" busy={busy} onClick={() => void send(givenDraft)}>{LINK_TEXT}</Button>
+      </div>
+    );
   }
-  return (
-    <section className="card stack">
-      <h2 style={{ margin: 0 }}>{title}</h2>
-      {!open && <button className="btn" onClick={start}>이메일로 링크 받기</button>}
-      {err === "staff" ? <StaffNotice /> : err && <p className="error">{err}</p>}
-      {draftId && (
-        <EmailVerify
-          draftId={draftId}
-          publicDevice={false}
-          onVerified={async () => {
-            await call("requestClaimLinks", { draftId }).catch(() => undefined);
-            setSent(true);
-          }}
-        />
+
+  const body = (
+    <>
+      {!open && (
+        <Button variant={title ? "secondary" : "text"} className={title ? undefined : "view-small-link"} onClick={() => void start()}>
+          {LINK_TEXT}
+        </Button>
       )}
-    </section>
+      {err === "staff" ? <StaffNotice /> : err && <Notice tone="error" live>{err}</Notice>}
+      {draftId && <EmailVerify mode="lookup" publicDevice={false} draftId={draftId} onVerified={() => void send(draftId)} />}
+    </>
   );
+  if (title) return <Section title={title}>{body}</Section>;
+  return <div className="view-small-links">{body}</div>;
 }

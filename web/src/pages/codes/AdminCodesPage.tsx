@@ -6,6 +6,7 @@ import { deactivateOrg, upsertCommittee, upsertDepartment, type OrgInput } from 
 import { messageOf, useCodeTree } from "./useCodeTree";
 import { ACCOUNT_STATUS_TEXT, ORG_STATUS_TEXT, type CodeTree, type DeactivateResult, type ListedCommittee, type ListedDepartment } from "./types";
 import "./codes.css";
+import { PageTitle } from "../../ui";
 
 type Kind = "committee" | "department";
 type Notice = { ok: boolean; text: string } | null;
@@ -42,7 +43,7 @@ function AdminCodes() {
 
   return (
     <main className="page">
-      <h1>위원회·부서</h1>
+      <PageTitle>위원회·부서</PageTitle>
       <p className="muted">
         위원회를 만들면 위원장 계정(<code>영어이름-chair</code>), 부서를 만들면 부장 계정(<code>영어이름</code>)이 함께 만들어집니다.
         사용 중지하면 새 청구서에서 빠지고, 끝나지 않은 청구(반려 포함)가 모두 끝난 뒤 계정이 종료됩니다.
@@ -238,7 +239,7 @@ function OrgForm({ kind, mode, initial, committeeCode, onSubmit, onCancel }: {
       await onSubmit(input);
       setBusy(false);
     }}>
-      <h3 style={{ marginTop: 0 }}>{mode === "create" ? `새 ${label}` : `${label} 고치기`}</h3>
+      <h3 className="card-title">{mode === "create" ? `새 ${label}` : `${label} 고치기`}</h3>
       <div className="row">
         <div className="field" style={{ flex: "0 0 8rem" }}>
           <label htmlFor={`org-code-${kind}`}>번호</label>

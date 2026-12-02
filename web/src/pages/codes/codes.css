@@ -1,18 +1,18 @@
 /* codes module screens (/finance/codes, /admin/codes). */
-.codes-tree { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); max-height: 75vh; overflow-y: auto; }
-.codes-tree .committee { padding: 0.5rem 0.75rem; font-weight: 700; background: #f0f2f5; border-bottom: 1px solid var(--line); }
-.codes-tree button.list-item { width: 100%; text-align: left; background: none; border: none; border-bottom: 1px solid var(--line); font: inherit; cursor: pointer; padding: 0.6rem 0.75rem 0.6rem 1.25rem; }
-.codes-tree button.list-item.active { background: #eef4ff; }
+.codes-tree { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-card); max-height: 75vh; overflow-y: auto; }
+.codes-tree .committee { padding: 0.5rem 0.75rem; font-weight: 700; background: var(--color-bg); border-bottom: 1px solid var(--line); }
+.codes-tree button.list-item { min-height: var(--touch-min); width: 100%; text-align: left; background: none; border: none; border-bottom: 1px solid var(--line); font: inherit; cursor: pointer; padding: 0.6rem 0.75rem 0.6rem 1.25rem; }
+.codes-tree button.list-item.active { background: var(--color-primary-weak); }
 .codes-item { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
 .codes-item .code { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 4.5rem; }
 .codes-item .name { flex: 1 1 12rem; }
 .codes-item.inactive .name, .codes-item.inactive .code { color: var(--muted); text-decoration: line-through; }
 .codes-item .actions { display: flex; gap: 0.25rem; flex-wrap: wrap; }
-.codes-item .actions .btn { min-height: 36px; padding: 0.3rem 0.6rem; font-size: 0.9rem; }
+.codes-item .actions .btn { min-height: var(--touch-min); padding: var(--space-1) var(--space-3); font-size: var(--font-secondary); }
 .code-prefix { display: flex; align-items: center; gap: 0.25rem; }
 .code-prefix span { font-weight: 600; font-variant-numeric: tabular-nums; }
 .org-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid var(--line); }
 .org-row .title { flex: 1 1 14rem; }
 .org-row.dept { padding-left: 1.25rem; }
-.org-row .actions .btn { min-height: 36px; padding: 0.3rem 0.6rem; font-size: 0.9rem; }
-.inline-form { background: #f8fafc; border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; margin: 0.5rem 0; width: 100%; }
+.org-row .actions .btn { min-height: var(--touch-min); padding: var(--space-1) var(--space-3); font-size: var(--font-secondary); }
+.inline-form { background: var(--color-bg); border: 0; border-radius: var(--radius-control); padding: var(--space-3) var(--space-4); margin: var(--space-2) 0; width: 100%; }

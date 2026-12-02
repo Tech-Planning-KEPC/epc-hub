@@ -5,6 +5,8 @@
 //   - status checks at 2/4/8/16 s; 45 s after the first request they stop. When a pending answer carries retryAfter,
 //     one more status check at that time. Never a new paid start by itself after stale / failure.
 //   - Failures leave the fields as they are (empty), silently.
+//   - I1: a card's date/merchant/amount lock (set by the form when a photo upload starts) is released here when its
+//     20-second deadline passes, even if no answer came.
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { ApiError, call } from "../../../lib/api";
 import { ownDupResetAfter, type UiForm, type UiReceipt } from "./formModel";
@@ -13,6 +15,7 @@ import {
   applyCallError,
   applyResponse,
   beginRequest,
+  expireLock,
   fingerprintOf,
   markSlow,
   newOcrRequestId,
@@ -114,6 +117,19 @@ export function useReceiptOcr(a: { draftId: string; available: boolean; form: Ui
       else update(rid, (x) => applyCallError(x, reqId));
     }
   }
+
+  // I1: release each card's input lock at its deadline (the result or a failure usually releases it earlier).
+  const lockKey = form.receipts.map((r) => `${r.receiptId}@${r.ocr?.lockUntil ?? ""}`).join(",");
+  useEffect(() => {
+    const ts: number[] = [];
+    for (const r of formRef.current.receipts) {
+      const until = r.ocr?.lockUntil;
+      if (typeof until !== "number") continue;
+      const rid = r.receiptId;
+      ts.push(window.setTimeout(() => mounted.current && update(rid, (x) => expireLock(x, Date.now())), Math.max(0, until - Date.now()) + 20));
+    }
+    return () => ts.forEach((t) => window.clearTimeout(t));
+  }, [lockKey, update]);
 
   const fpKey = form.receipts.map((r) => `${r.receiptId}=${fingerprintOf(r)}${r.files.some((f) => f.status === "uploading") ? "+" : ""}`).join(",");
   useEffect(() => {

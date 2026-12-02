@@ -70,7 +70,7 @@ export function AdminClaimTools({ claim }: { claim: WorkflowClaim }) {
 
   return (
     <div className="card">
-      <h3 style={{ marginTop: 0 }}>관리자 작업</h3>
+      <h3 className="card-title">관리자 작업</h3>
       {msg && <p className="ok">{msg}</p>}
       {reassignable && (
         <button className="btn" onClick={() => setOpen("reassign")} disabled={!item}>결재자 재지정</button>

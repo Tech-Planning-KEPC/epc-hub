@@ -9,6 +9,7 @@ import { StaffLayout } from "../../components/StaffLayout";
 import { call, ApiError } from "../../lib/api";
 import { REASON_TEXT, SCAN_TEXT, STATUS_TEXT, type CandidateView, type MemberPage, type Overview, type ReceiptReview } from "./types";
 import "./duplicates.css";
+import { PageTitle } from "../../ui";
 
 const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" }) : "");
 const errMsg = (e: unknown) => (e instanceof ApiError ? e.message : "오류가 발생했습니다. 잠시 뒤 다시 시도해 주세요.");
@@ -317,7 +318,7 @@ export default function DuplicatesPage() {
             새로 고침
           </button>
         </div>
-        <h1>중복 영수증 비교</h1>
+        <PageTitle>중복 영수증 비교</PageTitle>
         {error && <div className="error">{error}</div>}
         {!ov && !error && <div className="muted">불러오는 중…</div>}
         {ov && (

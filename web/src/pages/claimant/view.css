@@ -1,0 +1,62 @@
+/* 내 청구 목록 · 개인 조회 · 취소 · 디파짓 (design 8.3.4 ⑥⑦⑧). Tokens only (styles.css :root). */
+.view-page .ui-page-title { margin-top: var(--space-4); }
+.view-detail, .view-list, .view-email { display: flex; flex-direction: column; gap: var(--card-gap); }
+.view-detail > .ui-section + .ui-section, .view-list .ui-section + .ui-section { margin-top: 0; }
+
+/* ← 목록 */
+.view-back { align-self: flex-start; gap: var(--space-1); min-height: var(--touch-min); }
+
+/* claim no. + badge */
+.view-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.view-claimno { font-size: var(--font-big); font-weight: var(--weight-bold); line-height: var(--line-height-heading); }
+
+/* action box (반려 / 디파짓 대기) */
+.view-action p { margin: 0 0 var(--space-2); }
+.view-reason { white-space: pre-wrap; }
+.view-strong { font-weight: var(--weight-bold); }
+.view-action-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-top: var(--space-3); }
+.view-expired p { margin: 0; }
+
+/* totals / people */
+.view-total { font-size: var(--font-body); }
+.view-total strong { font-size: var(--font-section); }
+.view-dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); margin: 0; }
+.view-dl dt { color: var(--color-text-muted); font-size: var(--font-secondary); }
+.view-dl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 380px) {
+  .view-dl { grid-template-columns: 1fr; gap: var(--space-1); }
+  .view-dl dd + dt { margin-top: var(--space-2); }
+}
+
+/* receipts */
+.view-receipts, .view-claims { list-style: none; margin: 0; padding: 0; }
+.view-receipts > li { padding: var(--space-3) 0; border-top: 1px solid var(--color-line); }
+.view-receipts > li:first-child { border-top: 0; padding-top: 0; }
+.view-receipt-top { display: flex; align-items: baseline; gap: var(--space-3); }
+.view-receipt-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.view-merchant { overflow-wrap: anywhere; }
+.view-amount { white-space: nowrap; }
+.view-allocs { margin: var(--space-1) 0 0; padding-left: var(--space-4); color: var(--color-text-muted); font-size: var(--font-secondary); }
+.view-files { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
+
+/* history (collapsed) */
+.view-history-toggle { padding-left: 0; }
+.view-history .timeline { margin-top: var(--space-3); }
+
+/* small text links (이 기기 잊기, 이메일로 링크 받기) */
+.view-small-links { display: flex; justify-content: center; }
+.view-small-link { font-size: var(--font-secondary); min-height: var(--touch-min); }
+.view-detail > .view-small-link { align-self: center; }
+.view-small { font-size: var(--font-secondary); text-align: center; margin: 0; }
+
+/* list */
+.view-group { display: flex; flex-direction: column; gap: var(--section-title-gap); }
+.view-group-title { margin: 0; font-size: var(--font-section); }
+.view-more { margin: 0; text-align: center; }
+.view-email-hint { margin: 0; }
+.view-line { margin: 0; }
+
+/* deposit: claims in the check */
+.view-subtitle { margin: 0 0 var(--space-2); font-size: var(--font-body); }
+.view-claims > li { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; border-top: 1px solid var(--color-line); }
+.view-claims > li:first-child { border-top: 0; }
