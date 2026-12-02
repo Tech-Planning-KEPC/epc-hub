@@ -1,5 +1,6 @@
 // Deposit completion: claimant link (confirmDeposit, getDepositInfo) and finance proxy (financeConfirmDeposit).
 // Design 5.7, 6.4 (예외: 이전 요청이 새 수표에 적용되지 않게), 6.7 "디파짓 완료", 8.1, 8.2, 10.3.
+import { endedTooLongAgo } from "../claimant/tokens";
 import { z } from "zod";
 import type { Transaction } from "firebase-admin/firestore";
 import { defineCallable } from "../lib/callable";
@@ -40,10 +41,8 @@ async function loadForToken(t: DepositToken, tx?: Transaction) {
   const c = cSnap.data() as Claim;
   // The mail module mints v = claim.linkVersion ?? 0 for any claim of the payment (mail/mintLinks.ts).
   if (!p.claimIds.includes(t.c) || (c.linkVersion ?? 0) !== t.v) fail("permission-denied", "link_invalid");
-  // Only a claim that really ended (deposited or cancelled) starts the 180-day expiry; a restored claim may carry an old closedAt.
-  const ended = c.status === "deposited" || c.status === "cancelled";
-  const endedAt = ended ? (millis(c.closedAt ?? null) ?? (p.deposited ? millis(p.deposited.at) : null)) : null;
-  if (endedAt && Date.now() - endedAt > ENDED_LINK_DAYS * 86400_000) fail("permission-denied", "link_invalid");
+  // Same 180-day rule as claim links and the my-claims list (claimant/tokens.ts endedTooLongAgo, design 10.3).
+  if (endedTooLongAgo(c)) fail("permission-denied", "link_invalid");
   return { p, c };
 }
 

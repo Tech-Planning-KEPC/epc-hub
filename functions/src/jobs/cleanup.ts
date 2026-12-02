@@ -156,7 +156,8 @@ async function cleanDraft(snap: QueryDocumentSnapshot, nowMs: number, out: Draft
   // From here on every claimant path and the Storage rules refuse this draft.
   const d = snap.data() as DraftLike;
   // Stray copies first: the draft (and its claim id) must still exist if this run stops half way.
-  if (d.claimId && d.kind !== "cancel") out.strayCopiesDeleted += await cleanStrayCopies(d.claimId, nowMs);
+  // Only drafts that can upload (new/revision) have stray copies; lookup drafts have no claim id and no slots.
+  if (d.claimId && ["new", "revision"].includes(d.kind ?? "new")) out.strayCopiesDeleted += await cleanStrayCopies(d.claimId, nowMs);
   const prefix = d.uid ? `uploads/${d.uid}/${draftId}/` : null;
   if (prefix) out.uploadsDeleted += (await deleteUploadsUnder(prefix)).deleted;
 

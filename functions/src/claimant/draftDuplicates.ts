@@ -7,7 +7,7 @@ import { parseDollarsToCents } from "../shared/money";
 import { normalizeMerchant } from "../shared/merchant";
 import { LIMITS } from "../shared/constants";
 import { findInClaimConflicts, sameInfo } from "../duplicates/inClaim";
-import { draftIdSchema, loadDraft } from "./drafts";
+import { DRAFT_KINDS, draftIdSchema, loadDraft } from "./drafts";
 
 export interface DraftCard {
   receiptId: string;
@@ -77,7 +77,7 @@ const schema = z.object({
 });
 
 export const checkDraftDuplicatesDef = defineCallable({ schema }, async ({ draftId, receipts }, req) => {
-  const { uid } = await loadDraft(req, draftId);
+  const { uid } = await loadDraft(req, draftId, DRAFT_KINDS.duplicates);
   // 사전 확인 요청 제한 (14장). Generous enough for live checks while typing (the screen debounces).
   await hitLimits([{ key: `draftDup:uid:${uid}`, max: 300, windowSeconds: 3600 }]);
   const cards: DraftCard[] = receipts.map((r) => ({

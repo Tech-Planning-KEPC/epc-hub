@@ -22,7 +22,7 @@ async function draftFor(uid: string, email: string) {
   // The code is read from the claimant_email_code mail event (the only place it exists in clear).
   const code = await latestCode(email);
   expect(code).toMatch(/^\d{6}$/);
-  const v = await H.verifyClaimantEmail(req({ draftId, code, rememberDevice: false }, uid));
+  const v = await H.verifyClaimantEmail(req({ draftId, code }, uid));
   expect(v).toMatchObject({ verified: true });
   return draftId;
 }

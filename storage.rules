@@ -14,7 +14,8 @@ rules_version = '2';
 //       status:       "open" | … // only "open" accepts an upload; the server may set "used"/"expired"
 //     }
 //   Parent draft (6.9.8 step 3): drafts/{draftId} = { uid, status, expiresAt, ... } must be status "open",
-//   owned by the same anonymous UID, and unexpired. A draft being cleaned ("cleaning"), submitted, void, or
+//   owned by the same anonymous UID, unexpired, and of kind "new" or "revision" (1.16: cancel/lookup drafts never
+//   upload). A draft being cleaned ("cleaning"), submitted, void, or
 //   missing refuses new uploads. Each evaluation reads at most two documents (slot + parent draft).
 //   Rules: create only (no overwrite/update, no read, no delete); sign_in_provider == "anonymous";
 //   0 < size <= maxBytes; contentType in allowedTypes; request.time < expiresAt.
@@ -35,6 +36,7 @@ service firebase.storage {
 
     function draftOpen(draft, anonUid) {
       return draft != null
+        && draft.data.kind in ['new', 'revision']
         && draft.data.uid == anonUid
         && draft.data.status == 'open'
         && request.time < draft.data.expiresAt;

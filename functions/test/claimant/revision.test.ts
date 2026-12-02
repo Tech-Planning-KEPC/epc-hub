@@ -32,8 +32,8 @@ async function rejectClaim(claimId: string, reason = "영수증이 흐립니다"
 }
 
 /** Submit a two-receipt claim and reject it. */
-async function rejectedClaim(uid = "anon-1", email = "hong@example.com", opts: { remember?: boolean } = {}) {
-  const { draftId, deviceSecret } = await verifiedDraft(uid, email, opts);
+async function rejectedClaim(uid = "anon-1", email = "hong@example.com") {
+  const { draftId, deviceSecret } = await verifiedDraft(uid, email);
   const a = await upload(uid, draftId, await jpeg(31));
   const b = await upload(uid, draftId, await jpeg(32));
   const res: any = await H.submitClaim(
@@ -162,13 +162,21 @@ describe("revision and resubmit", () => {
     expect(await errReason(H.startClaimRevision(req({ token: token("edit", claimId, 1, 10) }, "anon-2")))).toBe("revision_limit_reached");
   });
 
-  it("remembered device skips the code, but changing the payee or address needs a fresh code", async () => {
-    const { claimId, deviceSecret } = await rejectedClaim("anon-1", "hong@example.com", { remember: true });
+  it("a remembered device never verifies a revision (always a fresh code, 10.3 1.16) and a revision code issues no device", async () => {
+    const { claimId, deviceSecret } = await rejectedClaim("anon-1", "hong@example.com");
+    expect(deviceSecret).toBeTruthy();
     const fileA = (await db.doc(`claims/${claimId}`).get()).data()!.entries[0].fileIds[0];
     const s = await H.startClaimRevision(req({ token: token("edit", claimId, 1, 1) }, "anon-1"));
-    await H.verifyClaimantEmail(req({ draftId: s.draftId, deviceSecret: deviceSecret! }, "anon-1"));
-    const payeeChange = form([receipt("r1", [{ fileId: fileA }])], { payee: { nameEn: "OTHER PERSON", address: null } });
-    expect(await errReason(H.resubmitClaim(req({ draftId: s.draftId, form: payeeChange }, "anon-1")))).toBe("reverify_required");
+    expect(await errReason(H.verifyClaimantEmail(req({ draftId: s.draftId, deviceSecret: deviceSecret! }, "anon-1")))).toBe("device_not_allowed");
+    expect(await errReason(H.getClaimForEdit(req({ draftId: s.draftId }, "anon-1")))).toBe("email_not_verified");
+    // A draft marked device-verified (e.g. from before 1.16) is not accepted either.
+    await db.doc(`drafts/${s.draftId}`).update({ email: "hong@example.com", emailKey: "hong@example.com", emailVerifiedAt: Timestamp.now(), emailVerifiedBy: "device", verifiedDeviceId: "x" });
+    expect(await errReason(H.resubmitClaim(req({ draftId: s.draftId, form: form([receipt("r1", [{ fileId: fileA }])]) }, "anon-1")))).toBe("email_not_verified");
+    const before = (await db.collection("verifiedDevices").get()).size;
+    await H.sendClaimantEmailCode(req({ draftId: s.draftId }, "anon-1"));
+    const v = await H.verifyClaimantEmail(req({ draftId: s.draftId, code: await latestCode("hong@example.com") }, "anon-1"));
+    expect(v.deviceSecret).toBeNull();
+    expect((await db.collection("verifiedDevices").get()).size).toBe(before);
     const same: any = await H.resubmitClaim(req({ draftId: s.draftId, form: form([receipt("r1", [{ fileId: fileA }])]) }, "anon-1"));
     expect(same.ok).toBe(true);
   });

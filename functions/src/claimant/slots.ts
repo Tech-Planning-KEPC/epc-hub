@@ -9,7 +9,7 @@ import { defineCallable } from "../lib/callable";
 import { requireAnonymous } from "../lib/session";
 import { invalid, notFound, precondition } from "../lib/errors";
 import { randomId } from "../lib/links";
-import { draftIdSchema, draftRef, isLocked, loadDraftInTx, slotsCol } from "./drafts";
+import { DRAFT_KINDS, draftIdSchema, draftRef, isLocked, loadDraftInTx, slotsCol } from "./drafts";
 import type { DraftDoc, SlotDoc } from "./types";
 
 export const uploadPath = (uid: string, draftId: string, slotId: string) => `uploads/${uid}/${draftId}/${slotId}`;
@@ -23,9 +23,9 @@ function budget(d: DraftDoc) {
   };
 }
 
+/** Kind is checked by the caller's positive list (DRAFT_KINDS.uploads = new/revision). */
 function assertEditable(d: DraftDoc) {
   if (d.status !== "open") precondition("draft_submitted");
-  if (d.kind === "cancel") precondition("draft_wrong_kind");
   if (isLocked(d)) precondition("submit_in_progress");
 }
 
@@ -41,7 +41,7 @@ export const createUploadSlotDef = defineCallable(
     const { uid } = requireAnonymous(req);
     if (sizeBytes > LIMITS.bytesPerFile) invalid("file_too_large");
     return db.runTransaction(async (tx) => {
-      const d = await loadDraftInTx(tx, uid, draftId);
+      const d = await loadDraftInTx(tx, uid, draftId, DRAFT_KINDS.uploads);
       assertEditable(d);
       const b = budget(d);
       if (b.files + 1 > LIMITS.filesPerDraft) precondition("too_many_files");
@@ -76,7 +76,7 @@ export const releaseUploadSlotDef = defineCallable(
   async ({ draftId, slotId }, req) => {
     const { uid } = requireAnonymous(req);
     return db.runTransaction(async (tx) => {
-      const d = await loadDraftInTx(tx, uid, draftId);
+      const d = await loadDraftInTx(tx, uid, draftId, DRAFT_KINDS.uploads);
       const ref = slotsCol(draftId).doc(slotId);
       const s = (await tx.get(ref)).data() as SlotDoc | undefined;
       if (!s) notFound("slot_not_found");

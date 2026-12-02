@@ -61,15 +61,12 @@ describe("drafts and email verification", () => {
     expect(await errReason(H.sendClaimantEmailCode(req({ draftId, email: "r9@example.com" }, "anon-r")))).toBe("email_code_rate_limited");
   });
 
-  it("remembers a device only when asked, pairs it with one email, and forgets it", async () => {
-    const plain = await verifiedDraft("anon-a", "a@example.com");
-    expect(plain.deviceSecret).toBeNull();
-    const pub = await H.createDraft(req({}, "anon-a"));
-    await H.sendClaimantEmailCode(req({ draftId: pub.draftId, email: "a@example.com" }, "anon-a"));
-    const r = await H.verifyClaimantEmail(req({ draftId: pub.draftId, code: await latestCode("a@example.com"), rememberDevice: true, publicDevice: true }, "anon-a"));
-    expect(r.deviceSecret).toBeNull(); // public-device mode cannot remember
+  it("remembers a device automatically (not in public mode), pairs it with one email, and forgets it", async () => {
+    const pub = await verifiedDraft("anon-a", "a@example.com", { publicDevice: true });
+    expect(pub.deviceSecret).toBeNull(); // public-device mode never remembers
+    expect((await db.collection("verifiedDevices").get()).size).toBe(0);
 
-    const remembered = await verifiedDraft("anon-a", "b@example.com", { remember: true });
+    const remembered = await verifiedDraft("anon-a", "b@example.com");
     const secret = remembered.deviceSecret!;
     expect(secret).toBeTruthy();
     const devs = await db.collection("verifiedDevices").get();
@@ -85,6 +82,8 @@ describe("drafts and email verification", () => {
     expect((await db.doc(`drafts/${next.draftId}`).get()).data()!.emailVerifiedBy).toBe("device");
 
     await H.forgetDevice(req({ deviceSecret: secret }, "anon-z"));
+    expect(devs.docs[0].ref.path).toMatch(/^verifiedDevices\//);
+    expect((await devs.docs[0].ref.get()).data()!.status).toBe("revoked");
     const again = await H.createDraft(req({}, "anon-z"));
     expect(await errReason(H.verifyClaimantEmail(req({ draftId: again.draftId, deviceSecret: secret, email: "b@example.com" }, "anon-z")))).toBe(
       "device_not_recognized",

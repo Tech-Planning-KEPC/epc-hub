@@ -6,9 +6,9 @@ import type { Claim, ClaimContact, ClaimEvent, ClaimFile, Payment } from "../sha
 import { canRevise, nextSubmissionIsLast } from "../shared/claimRules";
 import { bucket, db } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
-import { invalid, notFound, precondition } from "../lib/errors";
+import { denied, invalid, notFound, precondition } from "../lib/errors";
 import { requireAnonymous } from "../lib/session";
-import { loadClaimByToken, mintClaimToken } from "./tokens";
+import { followUpCap, loadClaimByToken, mintClaimToken } from "./tokens";
 import { draftIdSchema, loadDraft, requireVerified } from "./drafts";
 import { signedReadUrl } from "../claims/read";
 
@@ -44,7 +44,9 @@ function actorName(a: ClaimEvent["actor"]) {
 }
 
 export const getMyClaimDef = defineCallable({ schema: z.object({ token: tokenSchema }) }, async ({ token }) => {
-  const { claimId, claim: c } = await loadClaimByToken(token, "view");
+  const { claimId, claim: c, payload } = await loadClaimByToken(token, "view");
+  // List-origin token (1.16): follow-up tokens never outlive it; mail-link tokens keep their own lifetimes.
+  const cap = followUpCap(payload);
   const [files, contactSnap, eventsSnap, paySnap] = await Promise.all([
     filesOf(claimId, c),
     db.doc(`claims/${claimId}/private/contact`).get(),
@@ -87,14 +89,16 @@ export const getMyClaimDef = defineCallable({ schema: z.object({ token: tokenSch
       ? { checkNumber: pay.checkNumber, issuedDate: pay.issuedDate, status: pay.status, delivery: pay.payee?.delivery ?? null }
       : null,
     submittedAt: c.submittedAt.toMillis(),
+    /** Set only when opened from the my-claims list: when the list (and everything it opened) expires (ms). */
+    listExpiresAt: cap !== undefined ? cap * 1000 : null,
     actions: {
       // One rule for screens, mail, link reissue, and revision start (6.6 회차 한도 안내).
       canRevise: revisable,
       lastChance: revisable && nextSubmissionIsLast(c.round),
       roundsLeft: Math.max(0, LIMITS.maxRounds - c.round),
-      editToken: revisable ? mintClaimToken(claimId, c, "edit") : null,
-      cancelToken: rejected ? mintClaimToken(claimId, c, "cancel") : null,
-      depositToken: c.status === "check_sent" && c.paymentId && pay?.status === "sent" ? mintClaimToken(claimId, c, "deposit") : null,
+      editToken: revisable ? mintClaimToken(claimId, c, "edit", cap) : null,
+      cancelToken: rejected ? mintClaimToken(claimId, c, "cancel", cap) : null,
+      depositToken: c.status === "check_sent" && c.paymentId && pay?.status === "sent" ? mintClaimToken(claimId, c, "deposit", cap) : null,
     },
   };
 });
@@ -108,8 +112,14 @@ export const getMyReceiptUrlDef = defineCallable(
   async ({ token, draftId, fileId }, req) => {
     let claimId: string;
     let claim: Claim;
+    let seconds: number = LIMITS.receiptUrlSeconds;
     if (token) {
-      ({ claimId, claim } = await loadClaimByToken(token, "view"));
+      let payload;
+      ({ claimId, claim, payload } = await loadClaimByToken(token, "view"));
+      // List-origin token: the URL lives min(5 minutes, what is left of the list).
+      const cap = followUpCap(payload);
+      if (cap !== undefined) seconds = Math.min(seconds, cap - Math.floor(Date.now() / 1000));
+      if (seconds <= 0) denied("link_invalid");
     } else if (draftId) {
       requireAnonymous(req);
       const { draft } = await loadDraft(req, draftId, ["revision"]);
@@ -126,19 +136,19 @@ export const getMyReceiptUrlDef = defineCallable(
     if (!f) notFound("file_not_found");
     // The Storage emulator cannot sign URLs (no credentials): use the workflow module's emulator URL there.
     if (process.env.FIREBASE_STORAGE_EMULATOR_HOST || process.env.STORAGE_EMULATOR_HOST) {
-      return { url: await signedReadUrl(f.path, LIMITS.receiptUrlSeconds), contentType: f.contentType, expiresInSeconds: LIMITS.receiptUrlSeconds };
+      return { url: await signedReadUrl(f.path, seconds), contentType: f.contentType, expiresInSeconds: seconds };
     }
     // Stored objects keep Content-Disposition: attachment (10.3); <img> rendering still works with it.
     const file = bucket().file(f.path, { generation: f.generation as any });
     const sign = file.getSignedUrl({
       version: "v4",
       action: "read",
-      expires: Date.now() + LIMITS.receiptUrlSeconds * 1000,
+      expires: Date.now() + seconds * 1000,
     });
     const timeout = new Promise<never>((_, rej) => setTimeout(() => rej(new Error("sign timeout")), 10_000));
     try {
       const [url] = await Promise.race([sign, timeout]);
-      return { url, contentType: f.contentType, expiresInSeconds: LIMITS.receiptUrlSeconds };
+      return { url, contentType: f.contentType, expiresInSeconds: seconds };
     } catch {
       return precondition("receipt_url_unavailable");
     }

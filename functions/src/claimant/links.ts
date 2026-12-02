@@ -23,7 +23,7 @@ export function purposesFor(c: Pick<Claim, "status" | "round" | "paymentId">): C
 }
 
 export const requestClaimLinksDef = defineCallable({ schema: z.object({ draftId: draftIdSchema }) }, async ({ draftId }, req) => {
-  const { draft } = await loadDraft(req, draftId);
+  const { draft } = await loadDraft(req, draftId, ["new", "lookup"]); // design 10.3: lookup and new drafts only
   const { email, emailKey } = requireVerified(draft);
   const same = { requested: true };
   try {

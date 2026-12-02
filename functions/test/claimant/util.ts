@@ -45,11 +45,12 @@ export async function latestCode(email: string): Promise<string> {
   return mine[0].data.code as string;
 }
 
-export async function verifiedDraft(uid: string, email: string, opts: { remember?: boolean } = {}) {
+/** A code-verified "new" draft. Outside public-device mode the server remembers the device (10.3, Q53). */
+export async function verifiedDraft(uid: string, email: string, opts: { publicDevice?: boolean } = {}) {
   const { draftId } = await H.createDraft(req({}, uid));
   await H.sendClaimantEmailCode(req({ draftId, email }, uid));
   const code = await latestCode(email);
-  const r = await H.verifyClaimantEmail(req({ draftId, code, rememberDevice: !!opts.remember }, uid));
+  const r = await H.verifyClaimantEmail(req({ draftId, code, ...(opts.publicDevice ? { publicDevice: true } : {}) }, uid));
   return { draftId, deviceSecret: r.deviceSecret };
 }
 

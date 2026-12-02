@@ -4,11 +4,12 @@ import { z } from "zod";
 import { pacificDate } from "../shared/time";
 import { defineCallable } from "../lib/callable";
 import { isClaimantBlocked } from "../payments/eligibility";
-import { draftIdSchema, loadDraft, requireVerified } from "./drafts";
+import { draftIdSchema, loadDraft, recheckDeviceVerification, requireVerified } from "./drafts";
 
 export const checkClaimantEligibilityDef = defineCallable({ schema: z.object({ draftId: draftIdSchema }) }, async ({ draftId }, req) => {
   const { draft } = await loadDraft(req, draftId, ["new"]);
   const { emailKey } = requireVerified(draft);
+  await recheckDeviceVerification(draft);
   const r = await isClaimantBlocked(emailKey, pacificDate(new Date()));
   // Payment ids are not returned; the screen only needs to know whether to block and offer the link resend.
   return { blocked: r.blocked };

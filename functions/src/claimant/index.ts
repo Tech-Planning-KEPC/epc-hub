@@ -1,7 +1,7 @@
 // claimant module: every Cloud Function of this module (design.md 11 청구자 rows).
 // Handlers are exported too (…Handler) so tests can call them with a fake request.
 import { createDraftDef } from "./drafts";
-import { forgetDeviceDef, sendClaimantEmailCodeDef, verifyClaimantEmailDef } from "./email";
+import { forgetDeviceDef, sendClaimantEmailCodeDef, setDraftPublicDeviceDef, verifyClaimantEmailDef } from "./email";
 import { createUploadSlotDef, releaseUploadSlotDef, updateRevisionFilesDef } from "./slots";
 import { checkClaimantEligibilityDef } from "./eligibility";
 import { checkDraftDuplicatesDef } from "./draftDuplicates";
@@ -18,6 +18,7 @@ export const createDraft = createDraftDef.fn;
 export const sendClaimantEmailCode = sendClaimantEmailCodeDef.fn;
 export const verifyClaimantEmail = verifyClaimantEmailDef.fn;
 export const forgetDevice = forgetDeviceDef.fn;
+export const setDraftPublicDevice = setDraftPublicDeviceDef.fn;
 export const createUploadSlot = createUploadSlotDef.fn;
 export const releaseUploadSlot = releaseUploadSlotDef.fn;
 export const updateRevisionFiles = updateRevisionFilesDef.fn;
@@ -40,6 +41,7 @@ export const handlers = {
   sendClaimantEmailCode: sendClaimantEmailCodeDef.handler,
   verifyClaimantEmail: verifyClaimantEmailDef.handler,
   forgetDevice: forgetDeviceDef.handler,
+  setDraftPublicDevice: setDraftPublicDeviceDef.handler,
   createUploadSlot: createUploadSlotDef.handler,
   releaseUploadSlot: releaseUploadSlotDef.handler,
   updateRevisionFiles: updateRevisionFilesDef.handler,

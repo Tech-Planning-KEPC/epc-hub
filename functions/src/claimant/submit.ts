@@ -13,7 +13,7 @@ import { prepareReservations, type ReservationConflict } from "../duplicates/res
 import { ownDupCheckField, prepareOwnDuplicates } from "../duplicates/ownSubmit";
 import { queueScanJobInTx } from "../jobs/scanJobs";
 import { prepareDeptAssignment } from "../claims/routing";
-import { draftIdSchema, draftRef, loadDraft, loadDraftInTx, requireVerified } from "./drafts";
+import { deviceVerificationLost, draftIdSchema, draftRef, loadDraft, loadDraftInTx, recheckDeviceVerification, requireVerified } from "./drafts";
 import { claimFormSchema, validateForm, type NormalizedForm } from "./form";
 import { acquireLock, assertLockOwned, releaseLock, releaseLockInTx } from "./lock";
 import { deleteCopies } from "./files";
@@ -81,6 +81,8 @@ export const submitClaimDef = defineCallable(
     // 같은 초안으로 다시 부르면 이미 만든 청구를 돌려준다.
     if (pre.status === "submitted") return existingResult(pre.claimId);
     requireVerified(pre);
+    // 10.3 확인 근거 재검사: a remembered-device verification must still be backed by an active record.
+    await recheckDeviceVerification(pre);
     const form = validateForm(input);
 
     const lock = await acquireLock(uid, draftId, ["new"]);
@@ -151,6 +153,10 @@ async function submitTx(
   }
   assertLockOwned(d, a.lockId, a.version);
   const { email, emailKey } = requireVerified(d);
+  if (await deviceVerificationLost(d, tx)) {
+    releaseLockInTx(tx, draftId);
+    return { kind: "error", reason: "device_verification_lost" };
+  }
   const today = pacificDate(new Date());
   const decision = (await tx.get(decisionRef(a.sigs.key))).data();
   const org = await readOrg(tx, form);

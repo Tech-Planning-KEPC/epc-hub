@@ -19,8 +19,10 @@ export interface LastDecision {
 }
 
 /**
- * drafts/{draftId}. kind "new" = 작성 초안, "revision" = 수정 초안 (6.6), "cancel" = 취소 전 이메일 재확인용.
- * `claimId` is the pre-allocated claim id for "new" drafts, and the target claim for revision/cancel drafts.
+ * drafts/{draftId}. kind "new" = 작성 초안, "revision" = 수정 초안 (6.6), "cancel" = 취소 전 이메일 재확인용,
+ * "lookup" = 내 청구 목록 조회용 (10.3, 1.16): expiresAt is the preparation deadline (creation + 45 min) until the code is
+ * verified, then emailVerifiedAt + 30 min (set once in the verifying transaction, never extended).
+ * `claimId` is the pre-allocated claim id for "new" drafts, the target claim for revision/cancel drafts, "" for lookup.
  */
 export interface DraftDoc {
   kind: DraftKind;
@@ -40,8 +42,13 @@ export interface DraftDoc {
   emailKey: string | null;
   emailVerifiedAt: Timestamp | null;
   emailVerifiedBy: "code" | "device" | null;
-  /** When verified by remembered device: the device record's creation time (90-day rule for edit/cancel). */
-  deviceVerifiedAt: Timestamp | null;
+  /**
+   * 10.3 기기 기억 (1.16 Q53): when emailVerifiedBy is "device", the verifiedDevices doc id that verified it (never the
+   * secret). Re-checked by prefill/submit (device_verification_lost). Only "new" drafts are ever device-verified.
+   */
+  verifiedDeviceId: string | null;
+  /** 공용 기기 모드 for this draft: no remembered device is used or issued (sticky until set back by the screen). */
+  publicDevice?: boolean;
   emailCode: { hash: string; email: string; expiresAt: Timestamp; attempts: number } | null;
 
   /** Upload budget held by open slots. */
@@ -71,6 +78,7 @@ export interface DraftDoc {
  */
 export interface DraftRequestDoc {
   uid: string;
+  kind?: DraftKind;
   draftId: string;
   createdAt: Timestamp;
   expiresAt: Timestamp;
@@ -88,13 +96,18 @@ export interface SlotDoc {
   createdAt: Timestamp;
 }
 
-/** verifiedDevices/{id} where id = hmac("device", secret). Secret only lives on the device (10.3). */
+/**
+ * verifiedDevices/{id} where id = hmac("verifiedDevice", secret). Secret only lives in the browser (10.3 기기 기억).
+ * Issued only by a successful CODE verification of a "new" draft outside public-device mode; 90 days, never extended.
+ * Missing status (records from before 1.16) counts as "active".
+ */
 export interface VerifiedDeviceDoc {
   emailKey: string;
   secretHash: string;
-  createdAt: Timestamp;
+  issuedAt: Timestamp;
   expiresAt: Timestamp;
-  lastUsedAt: Timestamp | null;
+  status: "active" | "revoked";
+  revokedAt?: Timestamp | null;
 }
 
 /** submitDecisions/{submissionKey} (6.8 중복 거부 한도). */
