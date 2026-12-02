@@ -9,13 +9,21 @@ export interface Limit {
   windowSeconds: number;
 }
 
+/** The only projects where dev-only switches apply (design 9.10.1 B): an exact list, never a name pattern. */
+export const DEV_PROJECT_IDS: readonly string[] = ["epc-claims-dev"];
+
+/** True only when the function runs in a listed dev project. A missing or unlisted project id counts as production. */
+export function isDevProject(): boolean {
+  const project = process.env.GCLOUD_PROJECT ?? process.env.GCP_PROJECT ?? "";
+  return DEV_PROJECT_IDS.includes(project);
+}
+
 /**
- * Dev-only switch (design 7.2 환경 보호): RATE_LIMITS=off skips every request limit, so testers can try many
- * accounts from one network. Honoured only in a project whose id ends in "-dev"; anywhere else it is ignored.
+ * Dev-only switch (design 9.13): RATE_LIMITS=off skips every request limit, so testers can try many accounts from
+ * one network. Honoured only in a listed dev project; anywhere else it is ignored.
  */
 export function rateLimitsOff(): boolean {
-  const project = process.env.GCLOUD_PROJECT ?? process.env.GCP_PROJECT ?? "";
-  return process.env.RATE_LIMITS === "off" && project.endsWith("-dev");
+  return process.env.RATE_LIMITS === "off" && isDevProject();
 }
 
 /** Atomically count one hit against every limit; throws resource-exhausted if any is over. */
