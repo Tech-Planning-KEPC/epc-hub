@@ -11,6 +11,8 @@ import { getClaimForEditDef, startClaimCancelDef, startClaimRevisionDef } from "
 import { resubmitClaimDef } from "./resubmit";
 import { cancelClaimDef } from "./cancel";
 import { requestClaimLinksDef } from "./links";
+import { listMyClaimsDef } from "./list";
+import { getClaimantPrefillDef } from "./prefill";
 
 export const createDraft = createDraftDef.fn;
 export const sendClaimantEmailCode = sendClaimantEmailCodeDef.fn;
@@ -30,6 +32,8 @@ export const getClaimForEdit = getClaimForEditDef.fn;
 export const resubmitClaim = resubmitClaimDef.fn;
 export const cancelClaim = cancelClaimDef.fn;
 export const requestClaimLinks = requestClaimLinksDef.fn;
+export const listMyClaims = listMyClaimsDef.fn;
+export const getClaimantPrefill = getClaimantPrefillDef.fn;
 
 export const handlers = {
   createDraft: createDraftDef.handler,
@@ -50,4 +54,6 @@ export const handlers = {
   resubmitClaim: resubmitClaimDef.handler,
   cancelClaim: cancelClaimDef.handler,
   requestClaimLinks: requestClaimLinksDef.handler,
+  listMyClaims: listMyClaimsDef.handler,
+  getClaimantPrefill: getClaimantPrefillDef.handler,
 };

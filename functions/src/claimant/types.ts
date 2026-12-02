@@ -1,7 +1,7 @@
 // Module-local document shapes for the claimant module (design.md 5.9, 6.5, 6.6, 10.3).
 import type { Timestamp } from "firebase-admin/firestore";
 
-export type DraftKind = "new" | "revision" | "cancel";
+export type DraftKind = "new" | "revision" | "cancel" | "lookup"; // lookup: my-claims list only (design 10.3, 1.16)
 
 export interface DraftLock {
   lockId: string;
