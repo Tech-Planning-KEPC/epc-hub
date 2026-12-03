@@ -6,7 +6,20 @@ import type { Claim } from "../shared/types";
 import { db, Timestamp } from "../lib/firebase";
 import { MERCHANT_KEY_LIMIT, memberIdOf, merchantCountKey, metaKeyOf, refs } from "./keys";
 import type { FileHashDoc, LedgerDoc, LedgerMember, MemberDoc, SummaryDoc } from "./model";
-import { findInClaimConflicts, hasException } from "./inClaim";
+import { findInClaimConflicts, hasException, sameInfo } from "./inClaim";
+import { txnModeAllows, TXN_RULE_VERSION } from "../lib/txnMatch";
+import {
+  aggregateCard,
+  readTxnContext,
+  TXN_BUDGET,
+  TXN_OFF,
+  usableTxn,
+  judgePair,
+  type CardPair,
+  type MemberTxn,
+  type TxnContext,
+  type TxnMatchRecord,
+} from "./txnJudge";
 
 export { checkFinanceApprovable } from "./approvable";
 
@@ -30,6 +43,18 @@ export type ConflictKind =
 export interface ReservationConflict {
   receiptId: string;
   kind: ConflictKind;
+  /**
+   * 1.17 ② 보조 판정 "매우 높음" (only on same_info / same_info_in_claim, only when the mode allows display):
+   * the card notice says "같은 영수증으로 보입니다". Never carries another claim's information.
+   */
+  sameReceipt?: true;
+}
+
+/** Transaction evidence for the ② auxiliary judgment (1.17). Absent = mode off (no judgment, nothing stored). */
+export interface ReservationTxn {
+  ctx: TxnContext;
+  /** receiptId -> the card's evidence (null / missing = 모름). */
+  evidence: Map<string, MemberTxn | null>;
 }
 
 export interface ReservationPrep {
@@ -37,6 +62,8 @@ export interface ReservationPrep {
   conflicts: ReservationConflict[];
   /** Warnings to store on the claim (exception requests, no-merchant) — shown to approvers without other-claim info. */
   warnings: Claim["duplicateWarnings"];
+  /** 1.17 ② 보조 판정 records of the cards that ② matched (only when the mode allows "judge"). */
+  txnMatch: Record<string, TxnMatchRecord>;
   /** Writes reservations (only call when ok). Net change vs the claim's previous active members (resubmit). */
   commit(tx: Transaction): void;
 }
@@ -64,16 +91,25 @@ export async function prepareReservations(
      * module), it is read from the claim document in this transaction.
      */
     claimantEmailKey?: string;
+    /**
+     * 1.17 ② 보조 판정: mode (re-read right before this call) and each card's bound evidence. Submit/resubmit pass
+     * it; restore leaves it out and the mode + carried member evidence are read here (claim's department).
+     */
+    txn?: ReservationTxn;
   },
 ): Promise<ReservationPrep> {
   const { claimId, round, receipts, mode } = args;
 
   // ---- reads (all before any write) ----
   let claimantEmailKey = args.claimantEmailKey ?? null;
-  if (!claimantEmailKey) {
-    const c = (await tx.get(refs.claim(claimId))).data() as Claim | undefined;
-    claimantEmailKey = c?.claimantEmailKey ?? null;
+  let claimDoc: Claim | undefined;
+  if (!claimantEmailKey || (mode === "restore" && !args.txn)) {
+    claimDoc = (await tx.get(refs.claim(claimId))).data() as Claim | undefined;
+    claimantEmailKey = claimantEmailKey ?? claimDoc?.claimantEmailKey ?? null;
   }
+  let txn: ReservationTxn = args.txn ?? { ctx: TXN_OFF, evidence: new Map() };
+  if (mode === "restore" && !args.txn) txn = await restoreTxn(tx, claimId, claimDoc, receipts);
+  const judge = txnModeAllows(txn.ctx.mode, "judge");
   const ledgerSnap = await tx.get(refs.ledger(claimId));
   const ledger = ledgerSnap.data() as LedgerDoc | undefined;
   // Own records still held (resubmit). They never count as conflicts and are replaced by the new set.
@@ -116,6 +152,78 @@ export async function prepareReservations(
     overflowHits.set(cacheKey, snap.docs.some((d) => (d.data() as MemberDoc).claimId !== claimId));
   }
 
+  // ---- 1.17 ② 보조 판정 reads (dedicated budget; only when the mode allows judging) ----
+  const txnRecords: Record<string, TxnMatchRecord> = {};
+  const autoPassed = new Set<string>();
+  const sameReceipt = new Set<string>();
+  if (judge) {
+    const ext = new Map<string, ExternalRead>();
+    let left: number = TXN_BUDGET.perSubmission;
+    for (const m of newMembers) {
+      const r = m.receipt;
+      const s = summaries.get(m.metaKey) ?? null;
+      const peers = receipts.filter((b) => b.receiptId !== r.receiptId && sameInfo(r, b));
+      // Is there an external ② candidate? (same rule as the judgement below; overflow without a query = maybe)
+      let extHit: boolean | "maybe" = false;
+      if (s) {
+        if (m.merchantKey === "none") extHit = s.activeCount - ownInKey(m.metaKey) > 0;
+        else if (s.overflow) extHit = overflowHits.has(`${m.metaKey}|${m.merchantKey}`) ? overflowHits.get(`${m.metaKey}|${m.merchantKey}`)! : "maybe";
+        else extHit = (s.merchantCounts[m.merchantKey] ?? 0) - ownInKey(m.metaKey, m.merchantKey) + (s.merchantCounts.none ?? 0) - ownInKey(m.metaKey, "none") > 0;
+      }
+      if (extHit === false && peers.length === 0) continue;
+      const peerRefs = peers.map((b) => ({ claimId, receiptId: b.receiptId }));
+      const base = { mode: txn.ctx.mode, rule: TXN_RULE_VERSION, summaryVersion: s?.version ?? 0 } as const;
+      if (m.merchantKey === "none") {
+        // [상호 없음]: never "매우 높음", and not an auto-pass target in the first `on` (6.8). No reads.
+        txnRecords[r.receiptId] = { ...base, result: txn.evidence.get(r.receiptId) ? "possible" : "unknown", compared: 0, complete: false, partialReason: "no_merchant", candidates: peerRefs, autoPassed: false };
+        continue;
+      }
+      let read: ExternalRead = { others: [], complete: true };
+      if (extHit !== false) {
+        const cacheKey = `${m.metaKey}|${m.merchantKey}`;
+        let got = ext.get(cacheKey);
+        if (!got) {
+          const ownBoth = ownInKey(m.metaKey, m.merchantKey) + ownInKey(m.metaKey, "none");
+          got = await readExternal(tx, { claimId, metaKey: m.metaKey, merchantKey: m.merchantKey, summary: s!, ownBoth, left });
+          left -= got.charged ?? 0;
+          ext.set(cacheKey, got);
+        }
+        read = got;
+        // Overflow exception card whose query found no other candidate: ② never matched, nothing to record.
+        if (extHit === "maybe" && read.complete && !read.others.length && !peers.length) continue;
+      }
+      const ev = txn.evidence.get(r.receiptId) ?? null;
+      const opts = { allowedTypes: txn.ctx.settings.types };
+      const pairs: CardPair[] = [
+        ...read.others.map((o) => ({
+          ref: { claimId: o.m.claimId, receiptId: o.m.receiptId },
+          none: o.m.merchantKey === "none",
+          ...judgePair(ev, usableTxn(o.m.txn), { ...opts, sameMerchant: o.m.merchantKey === m.merchantKey }),
+        })),
+        ...peers.map((b) => ({
+          ref: { claimId, receiptId: b.receiptId },
+          none: b.merchantKey === null,
+          ...judgePair(ev, txn.evidence.get(b.receiptId) ?? null, { ...opts, sameMerchant: b.merchantKey !== null && b.merchantKey === r.merchantKey }),
+        })),
+      ];
+      const agg = aggregateCard({ mode: txn.ctx.mode, hasEvidence: !!ev, noMerchant: false, complete: read.complete, pairs });
+      const rec: TxnMatchRecord = {
+        ...base,
+        result: agg.result,
+        compared: pairs.length,
+        complete: read.complete,
+        candidates: pairs.map((p) => p.ref),
+        autoPassed: agg.autoPass && !hasException(r),
+      };
+      if (read.expected !== undefined) rec.expected = read.expected;
+      if (read.reason) rec.partialReason = read.reason;
+      else if (!ev) rec.partialReason = "no_evidence";
+      txnRecords[r.receiptId] = rec;
+      if (rec.autoPassed) autoPassed.add(r.receiptId);
+      if (agg.result === "high" && txnModeAllows(txn.ctx.mode, "display")) sameReceipt.add(r.receiptId);
+    }
+  }
+
   // ---- judgement ----
   const conflicts: ReservationConflict[] = [...findInClaimConflicts(receipts)];
   for (const r of receipts) {
@@ -140,7 +248,11 @@ export async function prepareReservations(
     }
     if (hit) conflicts.push({ receiptId: m.receiptId, kind: "same_info" });
   }
-  const dedup = uniqueBy(conflicts, (c) => `${c.receiptId}|${c.kind}`);
+  const isInfo = (c: ReservationConflict) => c.kind === "same_info" || c.kind === "same_info_in_claim";
+  // 1.17: every candidate "낮음" (mode on, allowed types, all read) -> ② does not block this card. ① always blocks.
+  const dedup = uniqueBy(conflicts, (c) => `${c.receiptId}|${c.kind}`)
+    .filter((c) => !(isInfo(c) && autoPassed.has(c.receiptId)))
+    .map((c) => (isInfo(c) && sameReceipt.has(c.receiptId) ? { ...c, sameReceipt: true as const } : c));
 
   const warnings: Claim["duplicateWarnings"] = [];
   for (const r of receipts) {
@@ -186,6 +298,8 @@ export async function prepareReservations(
         round,
         fileIds: r.files.map((f) => f.fileId),
         ...(claimantEmailKey ? { claimantEmailKey } : {}),
+        // 1.17: HMACs of this card's photo set, stored only while the mode allows it (off = nothing stored).
+        txn: txnModeAllows(txn.ctx.mode, "store") ? (txn.evidence.get(r.receiptId) ?? null) : null,
         registeredAt: now,
         releasedAt: null,
       };
@@ -205,11 +319,79 @@ export async function prepareReservations(
       updatedAt: now,
     };
     wtx.set(refs.ledger(claimId), ledgerDoc);
+    // 1.17 ② 보조 판정 records of this round (finance-only doc). A restore re-judges the same round: replaced whole.
+    if (Object.keys(txnRecords).length || (mode === "restore" && judge)) {
+      wtx.set(refs.review(claimId), { claimId, txnMatch: { [String(round)]: txnRecords } }, { mergeFields: ["claimId", `txnMatch.${round}`] });
+    }
     // Fingerprint members: resubmit is handled by the new round's scan job; restore needs reactivation.
     if (mode === "restore") wtx.create(db.collection("scanJobs").doc(), syncJob(claimId, now));
   };
 
-  return { ok: dedup.length === 0, conflicts: dedup, warnings, commit };
+  return { ok: dedup.length === 0, conflicts: dedup, warnings, txnMatch: txnRecords, commit };
+}
+
+interface ExternalRead {
+  others: { id: string; m: MemberDoc }[];
+  complete: boolean;
+  expected?: number;
+  reason?: "budget" | "count_mismatch";
+  charged?: number;
+}
+
+/**
+ * External ② candidates of one date_amount + merchant (6.8 "모든 후보", 30차 F2), in the reservation transaction:
+ *   not overflow: expected = merchantCounts[merchant] + merchantCounts[none] - own active members of those keys;
+ *                 read up to expected + own + 1 and call it complete only when the others read == expected.
+ *   overflow:     read up to budget + own + 1 with the merchant condition; complete only when it ended in the budget.
+ * Over the per-card (20) or remaining per-submission (100) budget: no read, incomplete ("budget").
+ */
+async function readExternal(
+  tx: Transaction,
+  a: { claimId: string; metaKey: string; merchantKey: string; summary: SummaryDoc; ownBoth: number; left: number },
+): Promise<ExternalRead> {
+  const s = a.summary;
+  let expected: number | undefined;
+  let limit: number;
+  if (!s.overflow) {
+    expected = (s.merchantCounts[a.merchantKey] ?? 0) + (s.merchantCounts.none ?? 0) - a.ownBoth;
+    if (expected <= 0) return { others: [], complete: expected === 0, expected: Math.max(0, expected), ...(expected < 0 ? { reason: "count_mismatch" as const } : {}) };
+    if (expected > TXN_BUDGET.perCard) return { others: [], complete: false, expected, reason: "budget" };
+    limit = expected + a.ownBoth + 1;
+  } else {
+    limit = TXN_BUDGET.perCard + a.ownBoth + 1;
+  }
+  if (limit > a.left) return { others: [], complete: false, ...(expected !== undefined ? { expected } : {}), reason: "budget" };
+  const snap = await tx.get(
+    refs.members(a.metaKey).where("status", "==", "active").where("merchantKey", "in", [a.merchantKey, "none"]).limit(limit),
+  );
+  const others = snap.docs
+    .map((d) => ({ id: d.id, m: d.data() as MemberDoc }))
+    .filter((x) => x.m.claimId !== a.claimId && x.m.status === "active" && (x.m.merchantKey === a.merchantKey || x.m.merchantKey === "none"));
+  const ended = snap.size < limit;
+  if (expected !== undefined) {
+    const complete = ended && others.length === expected;
+    return { others: others.slice(0, TXN_BUDGET.perCard), complete, expected, ...(complete ? {} : { reason: "count_mismatch" as const }), charged: snap.size };
+  }
+  const complete = ended && others.length <= TXN_BUDGET.perCard;
+  return { others: others.slice(0, TXN_BUDGET.perCard), complete, ...(complete ? {} : { reason: "budget" as const }), charged: snap.size };
+}
+
+/**
+ * Restore (취소 복구 때도 다시 판정): mode with the claim's department, and each receipt's released member `txn` when
+ * that member still describes the same file set.
+ */
+async function restoreTxn(tx: Transaction, claimId: string, claim: Claim | undefined, receipts: ReceiptForReservation[]): Promise<ReservationTxn> {
+  const ctx = await readTxnContext(tx, claim?.departmentCode ?? null);
+  const evidence = new Map<string, MemberTxn | null>();
+  if (!txnModeAllows(ctx.mode, "judge") || !receipts.length) return { ctx, evidence };
+  const snaps = await tx.getAll(...receipts.map((r) => refs.member(metaKeyOf(r.receiptDate, r.receiptAmountCents), memberIdOf(claimId, r.receiptId))));
+  receipts.forEach((r, i) => {
+    const m = snaps[i].data() as MemberDoc | undefined;
+    const ids = r.files.map((f) => f.fileId);
+    const same = !!m && m.claimId === claimId && (m.fileIds ?? []).length === ids.length && ids.every((f) => m.fileIds.includes(f));
+    evidence.set(r.receiptId, same ? usableTxn(m!.txn) : null);
+  });
+  return { ctx, evidence };
 }
 
 /** Release every reservation owned by this claim (cancel). Also marks fingerprint members released. */

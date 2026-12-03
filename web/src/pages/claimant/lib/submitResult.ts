@@ -4,7 +4,7 @@ import { errorText } from "../../../lib/errors";
 
 export type SubmitResult =
   | { ok: true; claimId: string; claimNo: string; round: number }
-  | { ok: false; reason: "duplicate"; conflicts: { receiptId: string; kind: string }[] }
+  | { ok: false; reason: "duplicate"; conflicts: { receiptId: string; kind: string; sameReceipt?: boolean }[] }
   | { ok: false; reason: "duplicate_limit" };
 
 const FIELD_TEXT: Record<string, string> = {
@@ -36,4 +36,18 @@ export function submitErrorText(e: unknown): string {
     return e.message;
   }
   return "제출하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요. (같은 내용으로 다시 눌러도 두 번 제출되지 않습니다.)";
+}
+
+/**
+ * Conflict kinds per card for ReceiptCard. A ② conflict judged "매우 높음" (1.17, sameReceipt) adds the display marker
+ * "same_receipt" first, so the card says "같은 영수증으로 보입니다" above the usual ② message.
+ */
+export function conflictKindsByCard<K extends string>(conflicts: { receiptId: string; kind: string; sameReceipt?: boolean }[]): Record<string, K[]> {
+  const m: Record<string, K[]> = {};
+  for (const c of conflicts) {
+    const list = (m[c.receiptId] ??= []);
+    if (c.sameReceipt && !list.includes("same_receipt" as K)) list.unshift("same_receipt" as K);
+    if (!list.includes(c.kind as K)) list.push(c.kind as K);
+  }
+  return m;
 }

@@ -31,6 +31,7 @@ import {
 } from "./pipeline";
 import { commitWithRecovery, optionalParts, type CommitMode, type CommitOutcome } from "./recovery";
 import { prepareOcrStats, type StatReceipt } from "../ocr/stats";
+import { bindTxn } from "./txnBind";
 import { decisionRef, isExempt, overLimit, readRejectLimits, readSubmitQuota, submissionSignatures, writeRejection } from "./decisions";
 
 export const SUBMIT_OPTIONS = { memory: "1GiB" as const, timeoutSeconds: 300 };
@@ -165,7 +166,9 @@ async function submitTx(
   const quota = await readSubmitQuota(tx, a.uid, a.ip, today);
   const blocked = await isClaimantBlocked(emailKey, today, tx);
   const receipts = reservationReceipts(draftId, form, a.newFiles, new Map());
-  const reservations = await prepareReservations(tx, { claimId, round: 1, receipts, mode: "submit", claimantEmailKey: emailKey });
+  // 1.17 ② 보조 판정: mode re-read and each card's evidence bound BEFORE the reservation decision.
+  const txn = await bindTxn(tx, { kind: "submit", draftId, claimId, form, stats: a.stats });
+  const reservations = await prepareReservations(tx, { claimId, round: 1, receipts, mode: "submit", claimantEmailKey: emailKey, txn });
   // 6.10: own-claim comparison (optional part). Only when the submission can be accepted; a technical failure
   // throws OwnDupFailure and the recovery commits again without it.
   const parts = optionalParts(a.mode);

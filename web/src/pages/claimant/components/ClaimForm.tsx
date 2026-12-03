@@ -28,7 +28,7 @@ import { errorText } from "../../../lib/errors";
 import { ApiError } from "../../../lib/api";
 import { ReceiptCard, type ConflictKind } from "./ReceiptCard";
 import { useReceiptOcr } from "../lib/useReceiptOcr";
-import { releaseLock, startLock } from "../lib/ocrState";
+import { releaseLock, runRefForSubmit, startLock } from "../lib/ocrState";
 import { ClaimantSection } from "./ClaimantSection";
 import { dropIndex, moveTo } from "../lib/reorder";
 
@@ -249,6 +249,8 @@ export function ClaimForm(p: Props) {
   const [ownOff, setOwnOff] = useState(false);
   const ownRef = useRef(ownResults);
   ownRef.current = ownResults;
+  // The result applies to these values AND the auto-read run (1.17: a new run can change the ② auxiliary rule).
+  const ownSig = (r: UiReceipt) => `${ownDupSignature(r)}|${runRefForSubmit(r) ?? ""}`;
   const ownInput = JSON.stringify(
     form.receipts.filter(ownDupReady).map((r) => ({
       cardId: r.receiptId,
@@ -256,7 +258,12 @@ export function ClaimForm(p: Props) {
       receiptAmount: r.receiptAmount.trim(),
       merchant: r.noMerchant ? null : r.merchant.trim(),
       noMerchant: r.noMerchant,
-      sig: ownDupSignature(r),
+      // 1.17: the card's last auto-read run and its file refs (server uses them only for the ② auxiliary rule).
+      runRef: runRefForSubmit(r),
+      files: r.files.every((x) => (x.kind === "existing" ? !!x.fileId : !!x.slotId))
+        ? r.files.map((x) => (x.kind === "existing" ? { fileId: x.fileId! } : { slotId: x.slotId! }))
+        : undefined,
+      sig: ownSig(r),
     })),
   );
   useEffect(() => {
@@ -267,6 +274,7 @@ export function ClaimForm(p: Props) {
     const t = setTimeout(() => {
       call<{ enabled: boolean; results: OwnCheckResult[] }>("checkOwnDuplicates", {
         draftId: p.draftId,
+        departmentCode: form.departmentCode || null,
         cards: batch.map(({ sig: _sig, ...c }) => c),
       })
         .then((r) => {
@@ -290,10 +298,10 @@ export function ClaimForm(p: Props) {
         );
     }, 1000);
     return () => clearTimeout(t);
-  }, [ownInput, ownOff, p.draftId]);
+  }, [ownInput, ownOff, p.draftId, form.departmentCode]);
   const ownFor = (r: UiReceipt) => {
     const x = ownResults[r.receiptId];
-    return x && x.sig === ownDupSignature(r) && ownDupReady(r) ? x.res : null;
+    return x && x.sig === ownSig(r) && ownDupReady(r) ? x.res : null;
   };
 
   // Report the current own-claim notice per card (the review screen shows it next to the [계속 청구] reason).

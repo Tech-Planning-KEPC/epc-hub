@@ -66,3 +66,11 @@ describe("layout math (8.3.6)", () => {
     expect(cx("a", false, null, "b")).toBe("a b");
   });
 });
+
+import { revealDelta } from "./focusReveal";
+describe("revealDelta (8.3.6 ⑤)", () => {
+  it("scrolls only when the field ends under the bars", () => {
+    expect(revealDelta(500, 800, 120)).toBe(0);
+    expect(revealDelta(700, 800, 120)).toBe(700 - (800 - 120 - 16));
+  });
+});

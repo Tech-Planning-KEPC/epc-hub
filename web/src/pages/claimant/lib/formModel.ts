@@ -69,7 +69,8 @@ export interface OwnDupAck {
 export interface OwnCheckResult {
   cardId: string;
   status: "checked" | "unchecked" | "invalid";
-  matches: { strength: OwnStrength; claimNo: string; submittedOn: string | null; progress: "in_progress" | "rejected" | "check_pending" | "paid" }[];
+  /** sameReceipt: 1.17 "매우 높음" (the server sends it only when the mode allows display). */
+  matches: { strength: OwnStrength; claimNo: string; submittedOn: string | null; progress: "in_progress" | "rejected" | "check_pending" | "paid"; sameReceipt?: boolean }[];
   more: number | null;
   partial: boolean;
 }
@@ -98,6 +99,15 @@ export function ownDupNotice(o: OwnCheckResult): { lines: string[]; ask: boolean
   const what = o.matches.every((m) => m.strength === "weak") ? "날짜·금액이 같습니다(한쪽이 상호 없음)" : "날짜·상호·금액이 같습니다";
   // "외 N건" only when the check was complete; a partial check says so without a count.
   const extra = o.partial ? " (일부만 확인)" : o.more && o.more > 0 ? ` (외 ${o.more}건)` : "";
+  // 1.17 ② 보조 판정 "매우 높음": the stronger sentence (6.8 작성 중 본인 확인).
+  const same = o.matches.filter((m) => m.sameReceipt);
+  if (same.length) {
+    const rest = o.matches.filter((m) => !m.sameReceipt);
+    const lines = [`이전에 청구한 ${same.map((m) => m.claimNo).join(", ")}의 영수증과 같은 영수증으로 보입니다.`];
+    if (rest.length) lines.push(`이전에 청구한 ${rest.map(matchLabel).join(", ")}의 영수증과 ${what}.${extra}`);
+    else if (extra) lines[0] += extra;
+    return { lines, ask: true };
+  }
   return { lines: [`이전에 청구한 ${o.matches.map(matchLabel).join(", ")}의 영수증과 ${what}.${extra}`], ask: true };
 }
 

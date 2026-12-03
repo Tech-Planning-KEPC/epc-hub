@@ -10,6 +10,7 @@ import { AdminClaimTools } from "./AdminClaimTools";
 import { ReceiptCards } from "./receipts";
 import { DuplicateCompare } from "./DuplicateCompare";
 import { DuplicateStatusBadge } from "../duplicates/DuplicateStatusBadge";
+import { useTxnMatch } from "../duplicates/useTxnMatch";
 import { Badge, Button, LinkButton, Notice, Section, Skeleton, StatusBadge } from "../../ui";
 import {
   STAGE_LABEL,
@@ -96,6 +97,8 @@ const FIELD_LABEL: Record<string, string> = {
 
 export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount }) {
   const staffAll = me.accountType === "finance" || me.accountType === "admin";
+  // 1.17 ② 보조 판정: finance only (the hook returns nothing for other roles).
+  const txn = useTxnMatch(claim.id, claim.round);
   const [events, setEvents] = useState<ClaimEventView[] | null>(null);
   const [contact, setContact] = useState<Contact | null>(null);
   const [diff, setDiff] = useState<RoundDiff | null>(null);
@@ -247,6 +250,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
           entries={claim.entries}
           warnings={claim.duplicateWarnings}
           onCompare={claim.status !== "cancelled" ? setCompare : undefined}
+          txn={txn}
         />
         <div className="wf-claim-total">
           <strong>청구 합계 {formatCents(claim.totalCents)}</strong>

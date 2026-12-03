@@ -33,6 +33,7 @@ import {
 } from "./pipeline";
 import { commitWithRecovery, optionalParts, type CommitMode, type CommitOutcome } from "./recovery";
 import { prepareOcrStats, type StatReceipt } from "../ocr/stats";
+import { bindTxn } from "./txnBind";
 import { decisionRef, isExempt, overLimit, readRejectLimits, readSubmitQuota, submissionSignatures, writeRejection } from "./decisions";
 import { assertRevisionCurrent } from "./revision";
 import { deleteUploads, finishOutcome, SUBMIT_OPTIONS, type SubmitResult } from "./submit";
@@ -210,7 +211,9 @@ async function resubmitTx(
   const quota = await readSubmitQuota(tx, a.uid, a.ip, today);
   const newRound = claim.round + 1;
   const receipts = reservationReceipts(draftId, form, a.newFiles, existing);
-  const reservations = await prepareReservations(tx, { claimId, round: newRound, receipts, mode: "resubmit", claimantEmailKey: claim.claimantEmailKey });
+  // 1.17 ② 보조 판정: re-judged every round; evidence = new run (all-new photos) or the kept previous member value.
+  const txn = await bindTxn(tx, { kind: "resubmit", draftId, claimId, form, stats: a.stats, claim });
+  const reservations = await prepareReservations(tx, { claimId, round: newRound, receipts, mode: "resubmit", claimantEmailKey: claim.claimantEmailKey, txn });
   // 6.10: own-claim comparison against the claimant's OTHER claims (this claim's members are excluded).
   const parts = optionalParts(a.mode);
   const own =

@@ -41,6 +41,8 @@ export interface ReceiptReview {
   version: number;
   memberCount: number;
   confirmation: { status: "valid" | "stale"; at: number; byName: string | null; byAccount: string; memo: string | null } | null;
+  /** 1.17 ② 보조 판정 (finance only, no values): high + display mode / passed as "낮음" (mode on). */
+  txnMatch?: { sameReceipt: boolean; lowPassed: boolean };
   imageCandidates: CandidateView[];
   nearCandidates: CandidateView[];
 }
@@ -103,3 +105,9 @@ export const STATUS_TEXT: Record<string, string> = {
   rejected: "반려",
   cancelled: "취소",
 };
+
+/** 1.17 ② 보조 판정 wording (6.8): a confirmation aid, never a final judgment. */
+export const TXN_TEXT = {
+  sameReceipt: "같은 영수증으로 보임",
+  lowPassed: "같은 날·같은 금액·같은 상호, 다른 결제로 판단",
+} as const;

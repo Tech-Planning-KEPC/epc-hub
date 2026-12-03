@@ -40,6 +40,11 @@ export interface MemberDoc {
    * get it from the backfill (ownBackfill.ts). Indexed with status + registeredAt for the own-claim query.
    */
   claimantEmailKey?: string;
+  /**
+   * 1.17 ② 보조 판정 evidence of this receipt's photo set (HMACs only, txnJudge.MemberTxn), null = 모름 / not stored
+   * (mode off). Server-only, never returned; excluded from single-field indexes (firestore.indexes.json).
+   */
+  txn?: import("./txnJudge").MemberTxn | null;
   registeredAt: Timestamp;
   releasedAt: Timestamp | null;
 }
@@ -145,4 +150,6 @@ export interface ReviewDoc {
   reverse?: Record<string, ImageCandidate>;
   confirmations?: Record<string, Record<string, ConfirmationRecord>>;
   scanAck?: Record<string, { status: string; memo: string; by: Actor; at: Timestamp }>;
+  /** 1.17 ② 보조 판정 records per round, per receipt (txnJudge.TxnMatchRecord; no values, no HMACs). */
+  txnMatch?: Record<string, Record<string, import("./txnJudge").TxnMatchRecord>>;
 }

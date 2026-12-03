@@ -45,11 +45,14 @@ export function ReceiptCards({
   entries,
   warnings,
   onCompare,
+  txn,
 }: {
   claimId: string;
   round: number;
   entries: ReceiptEntry[];
   warnings?: Claim["duplicateWarnings"];
+  /** 1.17 ② 보조 판정 display per receipt (finance only; the caller passes nothing for other roles). */
+  txn?: Record<string, { sameReceipt: boolean; lowPassed: boolean }>;
   /** [나란히 비교] for receipts with an own STRONG match (8.2); absent where comparison does not apply. */
   onCompare?: (receiptId: string) => void;
 }) {
@@ -113,7 +116,9 @@ export function ReceiptCards({
                   <span key={k} className="badge danger">중복 예외 요청: {x.reason}</span>
                 ))}
               {isOldReceipt(e.receiptDate) && <span className="badge warn">오래된 영수증 (1년 넘음)</span>}
+              {txn?.[e.receiptId]?.sameReceipt && <span className="badge warn">같은 영수증으로 보임</span>}
             </div>
+            {txn?.[e.receiptId]?.lowPassed && <div className="muted">같은 날·같은 금액·같은 상호, 다른 결제로 판단</div>}
             {w
               .filter((x) => x.kind === "own_strong" || x.kind === "own_weak")
               .map((x, k) => (

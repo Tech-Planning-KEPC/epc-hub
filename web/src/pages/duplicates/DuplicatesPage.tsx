@@ -7,7 +7,7 @@ import { formatCents } from "@shared/money";
 import { PATHS } from "@shared/urls";
 import { StaffLayout } from "../../components/StaffLayout";
 import { call, ApiError } from "../../lib/api";
-import { REASON_TEXT, SCAN_TEXT, STATUS_TEXT, type CandidateView, type MemberPage, type Overview, type ReceiptReview } from "./types";
+import { REASON_TEXT, SCAN_TEXT, STATUS_TEXT, TXN_TEXT, type CandidateView, type MemberPage, type Overview, type ReceiptReview } from "./types";
 import "./duplicates.css";
 import { PageTitle } from "../../ui";
 
@@ -78,11 +78,13 @@ function ReceiptSection({ claimId, r, onZoom, onChanged }: { claimId: string; r:
     [claimId, r.receiptId],
   );
 
-  // Exception receipts need the full member list before confirming: open the first page right away.
+  // Exception receipts need the full member list before confirming: open the first page right away. A card passed
+  // as "낮음" (1.17) is checked against the same list in the normal approval screen, so it opens too.
+  const lowPassed = !!r.txnMatch?.lowPassed;
   useEffect(() => {
     setP(EMPTY);
-    if (r.exceptionReason) void load();
-  }, [r.exceptionReason, r.version, load]);
+    if (r.exceptionReason || lowPassed) void load();
+  }, [r.exceptionReason, lowPassed, r.version, load]);
 
   async function confirm() {
     if (!p.page?.snapshot) return;
@@ -110,8 +112,10 @@ function ReceiptSection({ claimId, r, onZoom, onChanged }: { claimId: string; r:
       <h2 id={`rc-${r.receiptId}`} style={{ margin: 0 }}>
         영수증 {r.index}{" "}
         {r.exceptionReason && <span className="badge warn">중복 예외 요청</span>}{" "}
-        {r.noMerchant && <span className="badge">상호 없음</span>}
+        {r.noMerchant && <span className="badge">상호 없음</span>}{" "}
+        {r.txnMatch?.sameReceipt && <span className="badge warn">{TXN_TEXT.sameReceipt}</span>}
       </h2>
+      {lowPassed && <p className="muted" style={{ margin: 0 }}>{TXN_TEXT.lowPassed}</p>}
       <div className="dup-compare">
         <div className="dup-own stack">
           <div className="dup-thumbs">

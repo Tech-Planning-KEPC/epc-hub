@@ -116,7 +116,8 @@ export interface SubmitDecisionDoc {
   result: "accepted" | "rejected";
   claimId: string | null;
   round: number | null;
-  conflicts: { receiptId: string; kind: string }[];
+  /** sameReceipt: 1.17 "같은 영수증으로 보입니다" (no other-claim information). */
+  conflicts: { receiptId: string; kind: string; sameReceipt?: true }[];
   charged: boolean;
   at: Timestamp;
   /** For cleanup (cleanupJobs may delete expired decisions). */

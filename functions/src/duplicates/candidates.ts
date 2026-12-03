@@ -18,6 +18,7 @@ import type { ImageCandidate, MemberDoc, ReviewDoc, SummaryDoc } from "./model";
 import { confirmationMatches } from "./approvable";
 import { loadAliasIndex } from "./aliases";
 import { thumbUrl } from "./thumbs";
+import { txnDisplay } from "./txnJudge";
 
 type FileDoc = ClaimFile & { thumbnailPages?: number[] };
 
@@ -238,6 +239,8 @@ async function overview(claimId: string, claim: Claim) {
       confirmation: conf
         ? { status: confValid ? "valid" : "stale", at: conf.at.toMillis(), byName: conf.by.holderName, byAccount: conf.by.accountId, memo: conf.memo }
         : null,
+      // 1.17 ② 보조 판정 display (finance only, no values): "같은 영수증으로 보임" / "낮음"으로 통과.
+      txnMatch: txnDisplay(review.txnMatch?.[String(round)]?.[e.receiptId]),
       imageCandidates: await imageCandidates(L, claimId, round, e, review, confValid ? confirmedAt : null),
       nearCandidates: await nearCandidates(L, claimId, e, aliases, confValid ? confirmedAt : null),
     });

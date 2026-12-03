@@ -94,7 +94,7 @@ export function writeRejection(
     result: "rejected",
     claimId: null,
     round: null,
-    conflicts: args.conflicts.map((c) => ({ receiptId: c.receiptId, kind: c.kind })),
+    conflicts: args.conflicts.map((c) => ({ receiptId: c.receiptId, kind: c.kind, ...(c.sameReceipt ? { sameReceipt: true as const } : {}) })),
     charged: args.charged,
     at,
   };

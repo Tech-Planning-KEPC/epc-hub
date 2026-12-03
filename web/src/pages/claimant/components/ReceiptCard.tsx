@@ -48,9 +48,11 @@ const Scanner = lazy<ComponentType<ScannerProps>>(() =>
   })),
 );
 
-export type ConflictKind = "same_file" | "same_file_in_claim" | "same_info" | "same_info_in_claim";
+/** "same_receipt" is a display marker (1.17 ② 보조 판정 "매우 높음"), always together with a same_info kind. */
+export type ConflictKind = "same_file" | "same_file_in_claim" | "same_info" | "same_info_in_claim" | "same_receipt";
 
 const CONFLICT_TEXT: Record<ConflictKind, string> = {
+  same_receipt: "같은 영수증으로 보입니다.",
   same_file: "이미 청구된 영수증 파일입니다. 이 파일을 빼야 제출할 수 있습니다.",
   same_file_in_claim: "이 청구서의 다른 영수증 카드와 같은 파일입니다. 한 카드에서 빼 주세요.",
   same_info: "이미 청구된 영수증과 날짜·금액·상호가 같습니다. 다른 거래라면 [다른 영수증입니다]를 눌러 주세요.",

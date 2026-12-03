@@ -38,7 +38,7 @@ import { BlockedNotice } from "./components/BlockedNotice";
 import { KakaoNotice } from "./components/KakaoNotice";
 import { StaffNotice } from "./components/StaffNotice";
 import type { ConflictKind } from "./components/ReceiptCard";
-import { submitErrorText, type SubmitResult } from "./lib/submitResult";
+import { conflictKindsByCard, submitErrorText, type SubmitResult } from "./lib/submitResult";
 
 type Step = "email" | "blocked" | "form" | "review" | "done";
 
@@ -246,9 +246,7 @@ export default function ClaimNewPage() {
         return;
       }
       if (r.reason === "duplicate") {
-        const m: Record<string, ConflictKind[]> = {};
-        r.conflicts.forEach((c) => (m[c.receiptId] = [...(m[c.receiptId] ?? []), c.kind as ConflictKind]));
-        setConflicts(m);
+        setConflicts(conflictKindsByCard<ConflictKind>(r.conflicts));
         setNotice("이미 청구된 영수증과 겹치는 카드가 있습니다. 표시된 카드를 확인해 주세요.");
         setStep("form");
       } else {

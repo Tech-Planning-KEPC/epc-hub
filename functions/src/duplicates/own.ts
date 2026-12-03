@@ -90,6 +90,8 @@ export interface OwnMatch {
   receiptId: string;
   claim: Claim;
   entry: ReceiptEntry;
+  /** The matched member (its `txn` evidence is used by the 1.17 drafting check). */
+  member: MemberDoc;
 }
 
 export interface OwnCardResult {
@@ -217,7 +219,7 @@ export async function findOwnMatches(reader: OwnReader, a: FindOwnArgs): Promise
             invalid++;
             continue;
           }
-          verified.push({ strength: x.strength, memberId: x.id, claimId: x.m.claimId, receiptId: x.m.receiptId, claim: c, entry });
+          verified.push({ strength: x.strength, memberId: x.id, claimId: x.m.claimId, receiptId: x.m.receiptId, claim: c, entry, member: x.m });
           if (verified.length >= OWN_DUP.matchesPerCard) break;
         }
         if (!progressed) break;
