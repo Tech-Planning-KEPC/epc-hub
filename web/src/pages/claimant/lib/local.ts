@@ -5,8 +5,10 @@
 //   - remembered-device secrets per email (issued by the server after a code verification of a new claim).
 // Nothing is written in "공용 기기" mode. The old "다음에도 이 정보 채우기" value and the contacts of the old
 // (email-less) saved form are wiped on the next visit (migrateLegacy).
-const FORM_KEY = "epc.claim.form.v2";
+// v3 (1.20.1): saves no longer contain values auto-read from photos. v2 saves may, so they are dropped, not migrated.
+const FORM_KEY = "epc.claim.form.v3";
 const LEGACY_FORM_KEY = "epc.claim.form.v1";
+const STALE_FORM_KEY = "epc.claim.form.v2";
 const LEGACY_CLAIMANT_KEY = "epc.claim.claimant.v1";
 const DEVICES_KEY = "epc.claim.devices.v1";
 const WEEK = 7 * 86400_000;
@@ -69,11 +71,10 @@ export const clearFormText = () => remove(FORM_KEY);
  */
 export function migrateLegacy(stripContacts: (form: unknown) => unknown) {
   remove(LEGACY_CLAIMANT_KEY);
-  const old = read<{ savedAt: number; form: unknown }>(LEGACY_FORM_KEY);
+  // v1 and v2 saves may hold values auto-read from photos that are no longer there: drop them (7-day text only).
+  void stripContacts;
   remove(LEGACY_FORM_KEY);
-  if (old && old.form && Date.now() - old.savedAt <= WEEK && !read(FORM_KEY)) {
-    write(FORM_KEY, { savedAt: old.savedAt, emailKey: null, form: stripContacts(old.form) } satisfies SavedForm<unknown>);
-  }
+  remove(STALE_FORM_KEY);
 }
 
 // ---------- remembered devices (10.3 기기 기억) ----------

@@ -188,17 +188,25 @@ describe("photo changes (6.9.1)", () => {
 });
 
 describe("device storage and submit", () => {
-  it("device storage keeps the values as normal, without OCR bookkeeping; runRef goes to the server form", () => {
+  it("device storage drops untouched auto-read values (photos are not stored), without OCR bookkeeping; runRef goes to the server form", () => {
     const c = readCard();
+    expect(isAutoFilled(c, "receiptAmount")).toBe(true);
     const s = storableReceipt(c);
-    expect(s.receiptAmount).toBe("12.34");
+    expect(s.receiptAmount).toBe("");
     expect(s.ocr).toBeNull();
     const f = { ...emptyForm(), receipts: [c] };
-    expect(textOnly(f).receipts[0].receiptAmount).toBe("12.34");
+    expect(textOnly(f).receipts[0].receiptAmount).toBe("");
     expect(JSON.stringify(textOnly(f))).not.toContain(RUN);
     expect(toServerForm(f).receipts[0].runRef).toBe(RUN);
     expect(toServerForm(f).receipts[0].files[0]).toEqual({ slotId: "s1" });
     expect(toServerForm({ ...emptyForm(), receipts: [newReceipt()] }).receipts[0].runRef).toBeNull();
+  });
+  it("device storage keeps typed values next to dropped auto-read ones", () => {
+    const c = readCard({ receiptAmount: "12.00", merchant: "Mine" });
+    const s = storableReceipt(c);
+    expect(s.receiptAmount).toBe("12.00");
+    expect(s.merchant).toBe("Mine");
+    expect(s.receiptDate).toBe("");
   });
 });
 

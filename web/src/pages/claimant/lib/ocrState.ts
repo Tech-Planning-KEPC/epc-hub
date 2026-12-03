@@ -271,8 +271,12 @@ export function runRefForSubmit(r: UiReceipt): string | null {
   return o && o.runRef && o.fp && o.fp === fingerprintOf(r) ? o.runRef : null;
 }
 
-/** Device storage keeps the form values as they are (auto-filled ones included); no OCR bookkeeping. */
-export const storableReceipt = (r: UiReceipt): UiReceipt => ({ ...r, ocr: null });
+/**
+ * Device storage (8.1, 6.9.1 as of 1.20.1): photos are never stored, so the values read from them are not stored
+ * either. Untouched auto-filled date/merchant/amount are dropped; values the person typed or edited stay. Otherwise a
+ * restored card would carry an old photo's values as if typed, and a new photo could not fill those fields.
+ */
+export const storableReceipt = (r: UiReceipt): UiReceipt => ({ ...(r.ocr ? clearAuto(r, r.ocr) : r), ocr: null });
 
 /** Cards with at least one untouched auto-filled field (tests, diagnostics). */
 export const cardsWithAutoValues = (f: Pick<UiForm, "receipts">) => f.receipts.filter((r) => OCR_FIELDS.some((x) => isAutoFilled(r, x)));
