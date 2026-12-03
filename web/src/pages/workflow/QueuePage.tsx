@@ -55,14 +55,15 @@ export function QueueList({ activeId, title }: { activeId?: string; title?: bool
             재정부 확인 대기
           </button>
           <button className={`btn${tab === "check_pending" ? " on" : ""}`} aria-pressed={tab === "check_pending"} onClick={() => setParams({ tab: "check_pending" })}>
-            수표 발송 대기
+            승인 청구서 목록
           </button>
           {tab === "check_pending" && (
-            <LinkButton variant="text" to={PATHS.financePayments}>수표 발송 화면으로</LinkButton>
+            <LinkButton variant="text" to={PATHS.financePayments}>수표 메뉴로</LinkButton>
           )}
         </div>
       )}
-      <ClaimList items={items} activeId={activeId} loading={loading} error={error} empty="결재할 청구가 없습니다" />
+      <ClaimList items={items} activeId={activeId} loading={loading} error={error}
+        empty={account.accountType === "finance" && tab === "check_pending" ? "표시할 승인 청구서가 없습니다" : "결재할 청구가 없습니다"} />
     </div>
   );
 }

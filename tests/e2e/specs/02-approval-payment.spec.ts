@@ -6,7 +6,7 @@ import { ACCOUNTS, COMMITTEE } from "../helpers/accounts";
 import { fmt, pastDate, randomLetters, randomAmount, randomMerchant, submitNewClaim, uniqueEmail } from "../helpers/claimant";
 import { receiptJpeg } from "../helpers/images";
 import { linkTo, readMail } from "../helpers/mail";
-import { approve, expectThumbsLoaded, login, newActor, openFromQueue } from "../helpers/staff";
+import { approve, expectThumbsLoaded, login, newActor, openFromQueue, queueRow } from "../helpers/staff";
 
 test.beforeEach(async () => clearRateLimits());
 
@@ -53,8 +53,11 @@ test("approval chain, check sent, claimant confirms deposit", async ({ page, bro
   await approve(fin, claimNo);
   await expect.poll(async () => (await getClaim(claimId)).status).toBe("check_pending");
 
-  // Finance sends a check
-  await fin.getByRole("link", { name: "수표 발송", exact: true }).click();
+  // The approval list is separate from the check-sending tools.
+  await fin.goto("/app");
+  await fin.getByRole("button", { name: "승인 청구서 목록", exact: true }).click();
+  await expect(queueRow(fin, claimNo)).toBeVisible();
+  await fin.getByRole("link", { name: "수표 메뉴로", exact: true }).click();
   await expect(fin.getByRole("heading", { name: "수표 발송과 입금" })).toBeVisible();
   const group = fin.locator(".card", { has: fin.getByText(nameEn, { exact: true }) });
   await group.locator("label", { hasText: claimNo }).locator('input[type="checkbox"]').check();
