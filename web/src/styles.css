@@ -337,7 +337,7 @@ table.table td.num, table.table th.num { text-align: right; font-variant-numeric
 /* ChoiceTiles */
 .ui-choices { border: 0; margin: 0 0 var(--field-gap); padding: 0; min-width: 0; }
 .ui-choices legend { padding: 0; margin-bottom: var(--space-2); font-weight: var(--weight-label); font-size: var(--font-secondary); }
-.ui-choices-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-2); }
+.ui-choices-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--choice-min-width, 10rem)), 1fr)); gap: var(--space-2); }
 .ui-choice {
   display: flex; align-items: center; gap: var(--space-2); min-height: var(--tile-height); padding: var(--space-3) var(--space-3);
   border: 1px solid var(--color-input-border); border-radius: var(--radius-control); background: var(--color-surface); cursor: pointer;
@@ -351,8 +351,8 @@ table.table td.num, table.table th.num { text-align: right; font-variant-numeric
 .ui-choice input:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .ui-choice:has(input:checked) { border-color: var(--color-primary); box-shadow: 0 0 0 1px var(--color-primary); background: var(--color-primary-weak); }
 .ui-choice:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
-.ui-choice-text { display: flex; flex-direction: column; min-width: 0; }
-.ui-choice-text > :first-child { white-space: nowrap; } /* short labels ("교회에서 받기") stay on one line on phones */
+.ui-choice-text { min-width: 0; line-height: var(--line-height); word-break: keep-all; overflow-wrap: anywhere; }
+.ui-choice-text > span { display: block; }
 .ui-choice-hint { font-size: var(--font-small); color: var(--color-text-muted); }
 
 /* Steps */

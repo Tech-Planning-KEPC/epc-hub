@@ -141,7 +141,10 @@ function DepositView({ token }: { token: string | null }) {
               <ul className="view-claims">
                 {info.claims.map((c) => (
                   <li key={c.claimNo}>
-                    <span>{c.claimNo} <span className="muted">· {c.departmentName}</span></span>
+                    <span className="view-deposit-claim">
+                      <span>{c.claimNo}</span>
+                      <span className="muted">{c.departmentName}</span>
+                    </span>
                     <strong>{formatCents(c.totalCents)}</strong>
                   </li>
                 ))}

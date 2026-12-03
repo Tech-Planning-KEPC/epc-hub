@@ -1,5 +1,5 @@
 // Layout audit (design 8.3.6 점검 도구, 30th review F4·F6). Opens every promised screen and state for one
-// project (engine × width), measures rules ①–⑤ (audit-lib.ts), writes <AUDIT>/report-<project>.json and a
+// project (engine × width), measures each layout and text rule (audit-lib.ts), writes <AUDIT>/report-<project>.json and a
 // screenshot per screen, then FAILS if any violation was found or any promised screen was not reached.
 // Run: scripts/e2e-audit.sh   (or, with emulators running: npm run audit -w tests/e2e)
 // AUDIT_LANG=en scripts/e2e-audit.sh: the claimant screens in English (design 8.3.7; the choice is put in localStorage
@@ -29,11 +29,10 @@ interface Ctx {
   actor: (a: E2EAccount) => Promise<Page>;
   /** A new logged-out browser page (own context, closed at the end). */
   fresh: () => Promise<Page>;
+  claimActionPage: () => Promise<Page>;
 }
 interface Screen {
   id: string;
-  /** Key screen: also in the 320px reflow run. */
-  key?: boolean;
   /** Only promised on phone widths (< 640px), e.g. the bottom tab menus. */
   phoneOnly?: boolean;
   run: (c: Ctx, check: Check) => Promise<void>;
@@ -75,10 +74,9 @@ async function fillNewClaim(p: Page) {
 
 const SCREENS: Screen[] = [
   // ---- no login: claimant and account screens
-  { id: "home", key: true, run: async ({ page }, check) => { await page.goto("/"); await expect(page.getByRole("link", { name: T.newClaim })).toBeVisible(); await check(page); } },
+  { id: "home", run: async ({ page }, check) => { await page.goto("/"); await expect(page.getByRole("link", { name: T.newClaim })).toBeVisible(); await check(page); } },
   {
     id: "problem-report-email",
-    key: true,
     run: async ({ page }, check) => {
       const title = lang === "en" ? "Report a problem" : "문제 신고";
       await page.goto("/");
@@ -90,7 +88,6 @@ const SCREENS: Screen[] = [
   },
   {
     id: "problem-report-form",
-    key: true,
     run: async ({ page }, check) => {
       await page.goto("/report");
       await clearRateLimits();
@@ -101,10 +98,9 @@ const SCREENS: Screen[] = [
       await check(page);
     },
   },
-  { id: "claim-new-email", key: true, run: async ({ page }, check) => { await page.goto("/claim/new"); await expect(page.getByRole("heading", { name: T.verifyTitle })).toBeVisible(); await check(page); } },
+  { id: "claim-new-email", run: async ({ page }, check) => { await page.goto("/claim/new"); await expect(page.getByRole("heading", { name: T.verifyTitle })).toBeVisible(); await check(page); } },
   {
     id: "claim-new-form",
-    key: true,
     run: async ({ page }, check) => {
       await page.goto("/claim/new");
       await fillNewClaim(page);
@@ -131,6 +127,55 @@ const SCREENS: Screen[] = [
       await check(page);
     },
   },
+  {
+    id: "claim-view-pending",
+    run: async ({ claimActionPage, seed }, check) => {
+      const page = await claimActionPage();
+      await go(page, seed.dept.viewUrl, T.myClaims);
+      await expect(page.getByRole("link", { name: lang === "en" ? "Edit" : "수정", exact: true })).toBeVisible();
+      await check(page);
+    },
+  },
+  {
+    id: "claim-cancel-reasons",
+    run: async ({ claimActionPage, seed }, check) => {
+      const page = await claimActionPage();
+      await page.getByRole("link", { name: lang === "en" ? "Cancel claim" : "청구 취소", exact: true }).click();
+      await clearRateLimits();
+      await verifyEmail(page, seed.dept.email, { fixed: true, lang });
+      const reasons = page.locator(".cancel-reasons");
+      await expect(reasons.getByRole("radio")).toHaveCount(4);
+      await check(page);
+    },
+  },
+  {
+    id: "claim-cancel-confirm",
+    run: async ({ claimActionPage }, check) => {
+      const page = await claimActionPage();
+      await page.getByRole("radio", { name: lang === "en" ? "Other" : "기타", exact: true }).check();
+      await page.getByPlaceholder(lang === "en" ? "Enter a reason" : "이유를 적어 주세요").fill(LONG.description);
+      await page.getByRole("button", { name: lang === "en" ? "Cancel claim" : "청구 취소하기", exact: true }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await check(page, { scope: '[role="dialog"]', full: false });
+    },
+  },
+  {
+    id: "claim-deposit",
+    run: async ({ claimActionPage, seed }, check) => {
+      const page = await claimActionPage();
+      await go(page, seed.sent.depositUrl, lang === "en" ? "Check deposit" : "수표 입금 완료", sees(seed.sent.checkNumber));
+      await check(page);
+    },
+  },
+  {
+    id: "claim-deposit-confirm",
+    run: async ({ claimActionPage }, check) => {
+      const page = await claimActionPage();
+      await page.getByRole("button", { name: lang === "en" ? "Deposit done" : "입금 완료", exact: true }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await check(page, { scope: '[role="dialog"]', full: false });
+    },
+  },
   { id: "claim-edit-verify", run: async ({ page, seed }, check) => { await go(page, seed.rejected.editUrl, T.editTitle, sees(seed.rejected.no)); await check(page); } },
   {
     id: "claim-edit-form",
@@ -154,7 +199,6 @@ const SCREENS: Screen[] = [
   },
   {
     id: "login-register",
-    key: true,
     run: async ({ page }, check) => {
       await clearRateLimits();
       await page.goto("/login");
@@ -250,7 +294,6 @@ const SCREENS: Screen[] = [
   { id: "finance-queue", run: async ({ actor, seed }, check) => { const p = await actor(ACCOUNTS.finance); await go(p, "/app", "결재 대기", sees(seed.finance.no)); await check(p); } },
   {
     id: "finance-history",
-    key: true,
     run: async ({ actor, seed }, check) => {
       const p = await actor(ACCOUNTS.finance);
       await go(p, "/app/history", "청구서 검색", sees(seed.long.no));
@@ -267,7 +310,6 @@ const SCREENS: Screen[] = [
   },
   {
     id: "finance-payments",
-    key: true,
     run: async ({ actor, seed }, check) => {
       const p = await actor(ACCOUNTS.finance);
       await go(p, "/finance/payments", "수표 발송과 입금", sees(seed.long.payeeNameEn));
@@ -276,7 +318,6 @@ const SCREENS: Screen[] = [
   },
   {
     id: "finance-payments-selected",
-    key: true,
     run: async ({ actor, seed }, check) => {
       const p = await actor(ACCOUNTS.finance);
       await go(p, "/finance/payments", "수표 발송과 입금", sees(seed.long.payeeNameEn));
@@ -348,7 +389,7 @@ async function auditMustChange(): Promise<string> {
   return process.env.ACCOUNT_DEFAULT_PASSWORD ?? "epc123";
 }
 
-const promisedFor = (m: AuditMeta) => SCREENS.filter((s) => (m.reflow ? s.key : true) && (!s.phoneOnly || m.width < 640));
+const promisedFor = (m: AuditMeta) => SCREENS.filter((s) => !s.phoneOnly || m.width < 640);
 
 test("layout audit", async ({ page, browser, browserName }, info: TestInfo) => {
   test.setTimeout(1_800_000);
@@ -384,6 +425,15 @@ test("layout audit", async ({ page, browser, browserName }, info: TestInfo) => {
     current = p;
     return p;
   };
+  let actionPage: Page | undefined;
+  const claimActionPage = async () => {
+    if (!actionPage) {
+      actionPage = await fresh();
+      await actionPage.addInitScript((l) => localStorage.setItem("epc.lang", l), AUDIT_LANG);
+    }
+    current = actionPage;
+    return actionPage;
+  };
 
   const promised = promisedFor(meta);
   const report: Record<string, { url: string; violations: Violation[] }> = {};
@@ -400,7 +450,7 @@ test("layout audit", async ({ page, browser, browserName }, info: TestInfo) => {
       measured = true;
     };
     try {
-      await test.step(s.id, () => s.run({ page, seed, meta, actor, fresh }, check));
+      await test.step(s.id, () => s.run({ page, seed, meta, actor, fresh, claimActionPage }, check));
       if (!measured) errors[s.id] = "screen ran but was never measured";
     } catch (e) {
       errors[s.id] = String((e as Error).message ?? e).replace(/\u001b\[[0-9;]*m/g, "").split("\n").slice(0, 3).join(" ");

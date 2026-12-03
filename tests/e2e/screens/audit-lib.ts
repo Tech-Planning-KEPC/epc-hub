@@ -7,6 +7,7 @@
 //                clip container are judged by that container, e.g. tables, photo galleries)
 //   ④ page-scroll — the whole page scrolls sideways
 //   ⑤ focus-covered — a fixed/sticky layer (top bar, tab bar, total bar) covers the focused input
+//   ⑥ text — rendered text exceeds a control's border or a currency amount wraps onto another line
 // Boxes in different fixed/sticky layers are not compared with each other (a bar over scrolled content is fine).
 // Every rule is a violation; intentional overlaps are listed in ALLOWED_OVERLAPS, scoped to the component.
 import type { Page } from "@playwright/test";
@@ -31,9 +32,10 @@ export interface SeedClaim {
 export interface Seed {
   long: SeedClaim & { viewUrl: string; payeeNameEn: string };
   rejected: SeedClaim & { editUrl: string };
-  dept: SeedClaim;
+  dept: SeedClaim & { viewUrl: string };
   chair: SeedClaim;
   finance: SeedClaim;
+  sent: SeedClaim & { depositUrl: string; checkNumber: string };
 }
 
 export const SEED_FILE = resolve(OUT, "seed.json");
@@ -51,7 +53,7 @@ export interface AuditMeta {
   engine: "chromium" | "webkit";
   width: number;
   height: number;
-  /** 320px reflow run: only the key screens (home, new claim, claim search, check sending). */
+  /** Desktop engine at 320px to check narrow layout without device emulation. */
   reflow?: boolean;
 }
 
@@ -63,6 +65,7 @@ export const AUDIT_PROJECTS: Record<string, AuditMeta> = {
   "chromium-1000": { engine: "chromium", width: 1000, height: 800 },
   "chromium-1280": { engine: "chromium", width: 1280, height: 800 },
   "webkit-390": { engine: "webkit", width: 390, height: 844 },
+  "webkit-440": { engine: "webkit", width: 440, height: 956 },
   "webkit-820": { engine: "webkit", width: 820, height: 1180 },
   "chromium-320-reflow": { engine: "chromium", width: 320, height: 640, reflow: true },
 };
@@ -85,7 +88,7 @@ export const ALLOWED_OVERLAPS: { a: string; b: string; why: string }[] = [
 ];
 
 export interface Violation {
-  rule: "overlap" | "control" | "offscreen" | "page-scroll" | "focus-covered";
+  rule: "overlap" | "control" | "offscreen" | "page-scroll" | "focus-covered" | "text-overflow" | "amount-wrap";
   detail: string;
 }
 
@@ -103,7 +106,7 @@ export async function settle(page: Page) {
 export async function measure(page: Page, scope?: string): Promise<Violation[]> {
   return page.evaluate(
     ({ scope, allow }) => {
-      type V = { rule: "overlap" | "control" | "offscreen" | "page-scroll"; detail: string };
+      type V = Omit<Violation, "rule"> & { rule: Exclude<Violation["rule"], "focus-covered"> };
       const out: V[] = [];
       const vw = document.documentElement.clientWidth;
       const root: Element | null = scope ? document.querySelector(scope) : document.body;
@@ -166,6 +169,33 @@ export async function measure(page: Page, scope?: string): Promise<Violation[]> 
 
       const all = [...root.querySelectorAll("*")];
       if (scope) all.unshift(root);
+      // A box can fit the viewport while its rendered text paints on top of a sibling.
+      const amounts = ".claim-total > strong, .ui-listrow-amount, .view-amount, .view-claims > li > strong";
+      const textContainers = `button, .btn, label, .ui-badge, .ui-bottombar-summary, .thumb-status, ${amounts}`;
+      const range = document.createRange();
+      for (const el of all) {
+        if (!el.matches(textContainers) || !shown(el)) continue;
+        const bounds = el.getBoundingClientRect();
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const parent = node.parentElement;
+          if (!node.textContent?.trim() || !parent || parent instanceof SVGElement || !shown(parent)) continue;
+          if (parent.closest(textContainers) !== el) continue;
+          if (css(parent).textOverflow === "ellipsis" && css(parent).overflowX === "hidden") continue;
+          range.selectNodeContents(node);
+          const lines = [...range.getClientRects()].filter((r) => r.width > 0);
+          if (el.matches(amounts) && lines.some((r) => Math.abs(r.top - lines[0].top) > 2)) {
+            out.push({ rule: "amount-wrap", detail: label(el) });
+            break;
+          }
+          const overflow = lines.some((r) =>
+            (r.left < bounds.left - 2 || r.right > bounds.right + 2 || r.top < bounds.top - 2 || r.bottom > bounds.bottom + 2));
+          if (overflow) {
+            out.push({ rule: "text-overflow", detail: label(el) });
+            break;
+          }
+        }
+      }
       const boxes = all
         .filter((el) => (el.matches(BOX) || ownText(el)) && !(el instanceof SVGElement) && shown(el))
         .map((el) => ({ el, key: el.matches(KEY), layer: layerOf(el), rects: visibleRects(el) }))

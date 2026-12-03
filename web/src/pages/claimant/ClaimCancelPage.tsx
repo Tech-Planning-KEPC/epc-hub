@@ -107,6 +107,7 @@ export default function ClaimCancelPage() {
               <>
                 <Section>
                   <ChoiceTiles
+                    className="cancel-reasons"
                     legend={t("cancel.legend")}
                     value={choice}
                     onChange={setChoice}

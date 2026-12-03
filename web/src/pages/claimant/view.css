@@ -22,6 +22,8 @@
   .view-claim-actions { justify-self: start; grid-auto-columns: 1fr; }
 }
 .view-expired p { margin: 0; }
+.cancel-reasons { --choice-min-width: 15rem; margin-bottom: 0; }
+.cancel-reasons + .ui-field { margin-top: var(--field-gap); }
 
 /* totals / people */
 .view-total { font-size: var(--font-body); }
@@ -66,3 +68,6 @@
 .view-subtitle { margin: 0 0 var(--space-2); font-size: var(--font-body); }
 .view-claims > li { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; border-top: 1px solid var(--color-line); }
 .view-claims > li:first-child { border-top: 0; }
+.view-deposit-claim { display: grid; min-width: 0; }
+.view-deposit-claim .muted { font-size: var(--font-secondary); word-break: keep-all; }
+.view-claims > li > strong { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }

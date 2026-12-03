@@ -22,12 +22,14 @@ const EXPECTED: Record<keyof Seed, string> = {
   dept: "dept_review",
   chair: "chair_review",
   finance: "finance_review",
+  sent: "check_sent",
 };
 
 async function seedStillValid(): Promise<boolean> {
   if (!existsSync(SEED_FILE)) return false;
   try {
     const s = readSeed();
+    if (!s.dept.viewUrl || !s.sent?.depositUrl) return false;
     for (const k of Object.keys(EXPECTED) as (keyof Seed)[]) {
       const c = await getClaim(s[k].id);
       if (!c || c.status !== EXPECTED[k]) return false;
@@ -73,10 +75,12 @@ test("seed audit data", async ({ page, browser }, info) => {
   const dept = await submit(page, "dept", [await receipt("audit-dept", `Target ${randomLetters(5)}`, 6)]);
   const chair = await submit(page, "chair", [await receipt("audit-chair", `H Mart ${randomLetters(5)}`, 7)]);
   const finance = await submit(page, "fin", [await receipt("audit-fin", `Ralphs ${randomLetters(5)}`, 8)]);
+  const sent = await submit(page, "sent", [await receipt("audit-sent", `Trader Joe's ${randomLetters(5)}`, 9)],
+    { nameKo: LONG.nameKo, nameEn: "AUDIT SAMANTHA CHRISTOPHERSON", phone: "213-555-0198" });
 
   const leader = await newActor(browser, info);
   await login(leader, ACCOUNTS.leader);
-  for (const c of [long, chair, finance]) {
+  for (const c of [long, chair, finance, sent]) {
     await openFromQueue(leader, c.no);
     await approve(leader, c.no);
   }
@@ -85,7 +89,7 @@ test("seed audit data", async ({ page, browser }, info) => {
 
   const chairP = await newActor(browser, info);
   await login(chairP, ACCOUNTS.chair);
-  for (const c of [long, finance]) {
+  for (const c of [long, finance, sent]) {
     await expect.poll(async () => (await getClaim(c.id)).status, { timeout: 30_000 }).toBe("chair_review");
     await openFromQueue(chairP, c.no);
     await approve(chairP, c.no);
@@ -99,6 +103,22 @@ test("seed audit data", async ({ page, browser }, info) => {
   await approve(fin, long.no);
   await expect.poll(async () => (await getClaim(long.id)).status, { timeout: 30_000 }).toBe("check_pending");
 
+  await fin.getByRole("link", { name: "결재 대기", exact: true }).first().click();
+  await openFromQueue(fin, sent.no);
+  await expect(fin.getByText("후보 계산 완료").first()).toBeVisible({ timeout: 60_000 });
+  await approve(fin, sent.no);
+  await expect.poll(async () => (await getClaim(sent.id)).status).toBe("check_pending");
+  await fin.goto("/finance/payments");
+  await fin.locator(".card").filter({ has: fin.getByText("AUDIT SAMANTHA CHRISTOPHERSON", { exact: true }) })
+    .locator("label", { hasText: sent.no }).locator('input[type="checkbox"]').check();
+  const checkNumber = String(100000 + Math.floor(Math.random() * 800000));
+  await fin.locator("#checkNumber").fill(checkNumber);
+  await fin.locator("#amount").fill(((await getClaim(sent.id)).totalCents / 100).toFixed(2));
+  await fin.getByRole("button", { name: /수표 발송 \(/ }).click();
+  await expect.poll(async () => (await getClaim(sent.id)).status).toBe("check_sent");
+  const paymentId = (await getClaim(sent.id)).paymentId as string;
+  const depositUrl = linkTo(await readMail({ type: "check_sent", paymentId, address: sent.email }), "/claim/deposit");
+
   await expect.poll(async () => (await getClaim(rejected.id)).status, { timeout: 30_000 }).toBe("rejected");
   const editUrl = linkTo(await readMail({ type: "claim_rejected", claimId: rejected.id, address: rejected.email }), "/claim/edit");
   const viewUrl = linkTo(await readMail({ type: "claim_received", claimId: long.id, address: long.email }), "/claim/view");
@@ -106,9 +126,10 @@ test("seed audit data", async ({ page, browser }, info) => {
   const seed: Seed = {
     long: { ...long, viewUrl, payeeNameEn: LONG.nameEn },
     rejected: { ...rejected, editUrl },
-    dept,
+    dept: { ...dept, viewUrl: linkTo(await readMail({ type: "claim_received", claimId: dept.id, address: dept.email }), "/claim/view") },
     chair,
     finance,
+    sent: { ...sent, checkNumber, depositUrl },
   };
   mkdirSync(OUT, { recursive: true });
   writeFileSync(SEED_FILE, JSON.stringify(seed, null, 1));

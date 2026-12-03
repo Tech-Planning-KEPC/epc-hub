@@ -5,7 +5,7 @@ import { StaffLayout } from "../../components/StaffLayout";
 import { call, ApiError } from "../../lib/api";
 import type { AliasItem } from "./types";
 import "./duplicates.css";
-import { PageTitle } from "../../ui";
+import { Button, InlineField, PageTitle } from "../../ui";
 
 interface Editing {
   id?: string;
@@ -97,13 +97,9 @@ export default function AliasesPage() {
             </div>
           </div>
         ) : (
-          <div className="row">
-            <button className="btn primary" onClick={() => setEdit({ label: "", names: "" })}>
-              새 별칭 묶음
-            </button>
-            <span className="spacer" />
-            <input aria-label="찾기" placeholder="상호 찾기" value={q} onChange={(e) => setQ(e.target.value)} />
-          </div>
+          <InlineField action={<Button variant="primary" onClick={() => setEdit({ label: "", names: "" })}>새 별칭 묶음</Button>}>
+            <input className="ui-input" aria-label="찾기" placeholder="상호 찾기" value={q} onChange={(e) => setQ(e.target.value)} />
+          </InlineField>
         )}
 
         {items === null ? (
