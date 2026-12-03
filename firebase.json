@@ -18,16 +18,31 @@
   "hosting": {
     "public": "web/dist",
     "ignore": ["firebase.json", "**/.*"],
-    "rewrites": [{ "source": "**", "destination": "/index.html" }],
+    "rewrites": [{ "regex": "^(?:/|/(?:login|register|password|claim|me|app|finance|admin|report)(?:/[A-Za-z0-9_-]+)*/?)$", "destination": "/index.html" }],
     "headers": [
       {
         "source": "**",
         "headers": [
           { "key": "Referrer-Policy", "value": "no-referrer" },
           { "key": "X-Content-Type-Options", "value": "nosniff" },
-          { "key": "X-Frame-Options", "value": "DENY" },
-          { "key": "Cache-Control", "value": "no-cache" }
+          { "key": "X-Frame-Options", "value": "DENY" }
         ]
+      },
+      {
+        "regex": "^(?:/|/(?:login|register|password|claim|me|app|finance|admin|report)(?:/[A-Za-z0-9_-]+)*/?)$",
+        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+      },
+      {
+        "source": "/index.html",
+        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+      },
+      {
+        "source": "/assets/**",
+        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+      },
+      {
+        "source": "/{brand,fonts}/**",
+        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
       }
     ]
   },
