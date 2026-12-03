@@ -98,21 +98,32 @@ describe("cleanupJobs runner (7.5.1 E)", () => {
   it("overlapping runs of the same date: only the lease holder works; an expired lease is taken over", async () => {
     let running = 0;
     let maxRunning = 0;
+    let signalEntered!: () => void;
+    let releaseFirst!: () => void;
+    const entered = new Promise<void>((resolve) => { signalEntered = resolve; });
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
     const steps: CleanupStep[] = [
       {
         name: "slow",
         async run() {
           running++;
           maxRunning = Math.max(maxRunning, running);
-          await sleep(150);
+          signalEntered();
+          await gate;
           running--;
           return { done: true };
         },
       },
     ];
     const date = pacificDate(new Date());
-    const [a, b] = await Promise.all([runCleanup({ steps, date }), runCleanup({ steps, date })]);
-    expect([a.status, b.status].sort()).toEqual(["busy", "done"]);
+    const first = runCleanup({ steps, date });
+    await entered;
+    try {
+      expect((await runCleanup({ steps, date })).status).toBe("busy");
+    } finally {
+      releaseFirst();
+    }
+    expect((await first).status).toBe("done");
     expect(maxRunning).toBe(1);
 
     const d2 = addDays(date, 1);
