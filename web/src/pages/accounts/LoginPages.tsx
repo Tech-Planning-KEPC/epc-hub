@@ -18,7 +18,8 @@ import { FirebaseError } from "firebase/app";
 import { PATHS } from "@shared/urls";
 import { auth } from "../../lib/firebase";
 import { call } from "../../lib/api";
-import { useSession } from "../../lib/session";
+import { isSessionConnectionError, useSession } from "../../lib/session";
+import { finishTiming, markLoginStart, startTiming } from "../../lib/performance";
 import { AppHeader, Button, Field, Icon, InlineField, Notice } from "../../ui";
 import { ErrorLine } from "./components";
 import { StaffKakaoNotice } from "./KakaoNotice";
@@ -32,7 +33,7 @@ const LOGIN_ID_PLACEHOLDER = "예: tech-planning+new-life-evangelism@kepc.org";
 export function LoginPage() {
   const nav = useNavigate();
   const loc = useLocation() as { state?: { from?: string; notice?: string } };
-  const { refresh } = useSession();
+  const { finishLogin } = useSession();
   const [id, setId] = useState("");
   const [stage, setStage] = useState<LoginStage | null>(null);
   const [pw, setPw] = useState("");
@@ -41,15 +42,21 @@ export function LoginPage() {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [retrySession, setRetrySession] = useState(false);
 
   async function finish() {
-    let me: { loginMailPrompt?: boolean; mustChange?: boolean };
+    setRetrySession(false);
+    let me;
     try {
-      me = await call<{ loginMailPrompt?: boolean; mustChange?: boolean }>("getMyAccount");
+      me = await finishLogin();
     } catch (e) {
+      if (isSessionConnectionError(e)) {
+        setRetrySession(true);
+        setErr("연결을 확인한 뒤 다시 시도해 주세요.");
+        return;
+      }
       // 9.14.10 A: a login with an admin-set password only gets the change screen.
       if (reasonOf(e) === "password_change_required") {
-        await refresh();
         nav(PATHS.passwordMustChange, { replace: true });
         return;
       }
@@ -57,7 +64,7 @@ export function LoginPage() {
       setErr(messageOf(e));
       return;
     }
-    await refresh();
+    if (!me) return;
     if (me.mustChange) nav(PATHS.passwordMustChange, { replace: true });
     // 9.13: a new login mail that is not confirmed yet -> show the prompt on 내 정보 (can be closed).
     else if (me.loginMailPrompt) nav(PATHS.me, { replace: true, state: { loginMailPrompt: true, from: loc.state?.from ?? PATHS.approverQueue } });
@@ -68,11 +75,13 @@ export function LoginPage() {
     e.preventDefault();
     setBusy(true);
     setErr(null);
+    const started = startTiming();
     try {
       setStage(await call<LoginStage>("getLoginStage", { loginId: id.trim().toLowerCase() }));
     } catch (ex) {
       setErr(messageOf(ex));
     } finally {
+      finishTiming("login-id", started);
       setBusy(false);
     }
   }
@@ -83,9 +92,13 @@ export function LoginPage() {
     setBusy(true);
     setErr(null);
     try {
+      if (retrySession) return await finish();
+      const started = startTiming();
+      markLoginStart(started);
       await setPersistence(auth, keep ? browserLocalPersistence : browserSessionPersistence);
       if (resolver) {
         await resolver.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(resolver.hints[0].uid, code.trim()));
+        finishTiming("login-auth", started);
         return await finish();
       }
       try {
@@ -97,6 +110,7 @@ export function LoginPage() {
         }
         throw ex;
       }
+      finishTiming("login-auth", started);
       await finish();
     } catch (ex) {
       const net = ex instanceof FirebaseError && ex.code === "auth/network-request-failed";
@@ -107,6 +121,8 @@ export function LoginPage() {
   }
 
   function changeId() {
+    if (retrySession) void signOut(auth);
+    setRetrySession(false);
     setStage(null);
     setPw("");
     setResolver(null);
@@ -178,8 +194,8 @@ export function LoginPage() {
               {busy ? "확인 중…" : "다음"}
             </Button>
           ) : stage.stage === "password" ? (
-            <Button type="submit" variant="primary" block disabled={busy || (!resolver ? !pw : code.trim().length !== 6)}>
-              {busy ? "확인 중…" : "로그인"}
+            <Button type="submit" variant="primary" block disabled={busy || (!retrySession && (!resolver ? !pw : code.trim().length !== 6))}>
+              {busy ? "확인 중…" : retrySession ? "다시 시도" : "로그인"}
             </Button>
           ) : null}
         </form>

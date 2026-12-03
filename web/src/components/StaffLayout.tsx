@@ -11,15 +11,12 @@ import { NavLink, Navigate, useLocation } from "react-router-dom";
 import type { AccountType } from "@shared/constants";
 import { PATHS } from "@shared/urls";
 import { useSession } from "../lib/session";
+import { markStaffScreen } from "../lib/performance";
 import { LangScope } from "../i18n";
 import {
-  ChurchLogo, Icon, LOGO_LABEL_ADMIN, LOGO_LABEL_QUEUE, Menu, Spinner, menuFits, useKeyboardOpen, type IconName, type MenuItem,
+  Button, ChurchLogo, Icon, LOGO_LABEL_ADMIN, LOGO_LABEL_QUEUE, Menu, Notice, Spinner, menuFits, useKeyboardOpen, type IconName, type MenuItem,
 } from "../ui";
 
-// Same values as AdminHomePage.ADMIN_QR_PATH / AdminOcrSettings.ADMIN_OCR_PATH (kept literal to avoid
-// importing page modules into the layout).
-const ADMIN_QR_PATH = "/admin/qr";
-const ADMIN_OCR_PATH = "/admin/ocr";
 
 interface Dest {
   to: string;
@@ -41,8 +38,8 @@ const D = {
   adminQueue: { to: PATHS.adminQueue, label: "관리자 대기열" },
   mail: { to: PATHS.adminMail, label: "메일 설정" },
   mailJobs: { to: PATHS.adminMailJobs, label: "발송 실패" },
-  ocr: { to: ADMIN_OCR_PATH, label: "자동 읽기" },
-  qr: { to: ADMIN_QR_PATH, label: "QR" },
+  ocr: { to: PATHS.adminOcr, label: "자동 읽기" },
+  qr: { to: PATHS.adminQr, label: "QR" },
   audit: { to: PATHS.adminAudit, label: "감사 기록" },
   me: { to: PATHS.me, label: "내 정보" },
 } satisfies Record<string, Dest>;
@@ -192,16 +189,22 @@ export function StaffLayout(props: { allow?: AccountType[]; children: ReactNode 
 }
 
 function StaffShell({ allow, children }: { allow?: AccountType[]; children: ReactNode }) {
-  const { loading, account, mustChange, logout } = useSession();
+  const { loading, account, mustChange, retryable, refresh, logout } = useSession();
   const loc = useLocation();
   const keyboardOpen = useKeyboardOpen();
   const top = useCollapsedMenu(!loading && !!account);
+  const ready = !loading && !retryable && !mustChange && !!account && (!account.adminSetPassword || mustChangeLater());
+  useLayoutEffect(() => { if (ready) markStaffScreen(); }, [ready]);
   if (loading) {
     return (
       <main className="page">
         <Spinner /> 불러오는 중…
       </main>
     );
+  }
+  if (retryable) {
+    return <main className="page narrow"><Notice tone="error">연결을 확인한 뒤 다시 시도해 주세요.</Notice>
+      <Button onClick={() => void refresh()}>다시 시도</Button></main>;
   }
   // 9.14.10 A: an admin-set password must be changed first (dev: offered once per tab, [나중에] skips it).
   if (mustChange || (account?.adminSetPassword && !mustChangeLater())) return <Navigate to={PATHS.passwordMustChange} replace state={{ from: loc.pathname }} />;

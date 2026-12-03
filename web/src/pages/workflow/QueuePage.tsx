@@ -5,6 +5,7 @@ import { PATHS } from "@shared/urls";
 import { StaffLayout } from "../../components/StaffLayout";
 import { useSession, type MyAccount } from "../../lib/session";
 import { call } from "../../lib/api";
+import { markFirstStaffList } from "../../lib/performance";
 import { Empty, LinkButton, Notice, Skeleton, Toast } from "../../ui";
 import { ClaimList } from "./ClaimList";
 import { useClaimList, type ListSpec } from "./useClaims";
@@ -28,6 +29,9 @@ export function QueueList({ activeId, title }: { activeId?: string; title?: bool
   const tab = (params.get("tab") as QueueTab) || "finance_review";
   const { items, loading, error } = useClaimList(queueSpec(account, tab));
   const myRedirect = useMyRedirect(account);
+  useEffect(() => {
+    if (account && account.accountType !== "admin" && !loading && !error) markFirstStaffList();
+  }, [account, loading, error]);
   if (!account) return null;
   const heading = title ? (
     <div className="row page-head wf-queue-head">
@@ -69,6 +73,7 @@ function AdminSummary() {
   useEffect(() => {
     call<AdminQueueResult>("listAdminQueue", {}).then(setR).catch((e) => setErr(e.message));
   }, []);
+  useEffect(() => { if (r) markFirstStaffList(); }, [r]);
   if (err) return <Notice tone="error">{err}</Notice>;
   if (!r) return <Skeleton rows={2} />;
   const noFinance = (r.finance?.activeAccounts ?? 0) === 0 && (r.finance?.openWork ?? 0) > 0;
