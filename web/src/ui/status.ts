@@ -30,13 +30,17 @@ const STEP_KEYS = ["step.0", "step.1", "step.2", "step.3", "step.4", "step.5"] a
 /** The six progress steps shown by <Steps>, in the language of `t`. */
 export const stepNames = (t: TFunc = tKo): string[] => STEP_KEYS.map((k) => t(k));
 
-/** The six progress steps (Korean). */
-export const STEP_NAMES = ["부장", "위원장", "재정부", "수표 준비", "수표 발송", "완료"] as const;
+/** The six progress steps (Korean). Step 0 (작성) is always done for a submitted claim. */
+export const STEP_NAMES = ["작성", "부장 승인", "위원장 승인", "재정부 승인", "수표 발송", "입금 완료"] as const;
 
-/** Step index (0–5) of an in-progress or finished claim; null for rejected/cancelled. */
+/**
+ * Step index (1–5) of an in-progress or finished claim; null for rejected/cancelled. The current step is the one the
+ * claim is waiting for: check_pending waits for 수표 발송, check_sent waits for 입금 완료, deposited finishes it.
+ */
 export function stepIndexForStatus(status: ClaimStatus): number | null {
-  const i = (["dept_review", "chair_review", "finance_review", "check_pending", "check_sent", "deposited"] as ClaimStatus[]).indexOf(status);
-  return i < 0 ? null : i;
+  const i = (["dept_review", "chair_review", "finance_review", "check_pending", "check_sent"] as ClaimStatus[]).indexOf(status);
+  if (status === "deposited") return 5;
+  return i < 0 ? null : i + 1;
 }
 
 /** Screen-reader text for the steps, e.g. "6단계 중 3단계: 재정부 승인 대기". */

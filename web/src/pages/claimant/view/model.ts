@@ -66,7 +66,7 @@ export function rowSub(i: MyClaimItem, t: TFunc = tKo): string {
 export function stepsLabel(status: ClaimStatus, t: TFunc = tKo): string | null {
   const i = stepIndexForStatus(status);
   if (i == null) return null;
-  if (i <= 2) return t("view.stepWait", { name: stepNames(t)[i] });
+  if (i >= 1 && i <= 3) return t("view.stepWait", { name: t(`stepRole.${i}` as "stepRole.1") });
   if (status === "check_pending") return t("view.stepCheckPending");
   if (status === "check_sent") return t("view.stepCheckSent");
   return statusLabel(t, status);

@@ -1,4 +1,5 @@
-// Six-step progress (부장·위원장·재정부·수표 준비·수표 발송·완료). Read as "6단계 중 N단계: <label>".
+// Six-step progress (작성·부장 승인·위원장 승인·재정부 승인·수표 발송·입금 완료), every name shown on every width.
+// Read as "6단계 중 N단계: <label>".
 import type { ClaimStatus } from "@shared/constants";
 import { useT } from "../i18n";
 import { Icon } from "./icons";

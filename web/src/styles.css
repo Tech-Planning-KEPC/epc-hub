@@ -33,6 +33,7 @@
   --color-primary-weak: #EAF1FB;
   --color-church-green: #5BAE3C;    /* 2.8:1, decoration only, never meaning */
   --color-done-icon: #3E8E2A;       /* completed step icons and dots (4.1:1) */
+  --color-done-text: #2F6F1F;       /* completed step names (text, 6.1:1 on white) */
   --color-danger: #B42318;
   --color-on-danger: #FFFFFF;
   --color-disabled-bg: #EEF0F3;
@@ -370,11 +371,12 @@ table.table td.num, table.table th.num { text-align: right; font-variant-numeric
 .ui-step.done .ui-step-dot { background: var(--color-done-icon); border-color: var(--color-done-icon); color: var(--color-on-primary); }
 .ui-step.done .ui-step-dot svg { width: 14px; height: 14px; stroke-width: 3; }
 .ui-step.current .ui-step-dot { background: var(--color-primary); border-color: var(--color-primary); box-shadow: 0 0 0 4px var(--color-primary-weak); }
-.ui-step-name { margin-top: var(--space-1); }
-.ui-step.is-now .ui-step-name { color: var(--color-text); font-weight: var(--weight-bold); }
+.ui-step-name { margin-top: var(--space-1); padding: 0 2px; line-height: 1.25; word-break: keep-all; overflow-wrap: anywhere; }
+.ui-step.done .ui-step-name { color: var(--color-done-text); }
+.ui-step.is-now .ui-step-name { color: var(--color-primary); font-weight: var(--weight-bold); }
 @media (max-width: 639px) {
-  .ui-step:not(.is-now) .ui-step-name { display: none; }
-  .ui-step.is-now .ui-step-name { white-space: nowrap; }
+  /* every step name stays visible; two-word names wrap to two lines (부장 / 승인) */
+  .ui-step-name { font-size: 12px; }
 }
 
 /* ListRow */

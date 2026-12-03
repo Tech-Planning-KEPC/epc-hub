@@ -27,8 +27,10 @@ describe("claim status display", () => {
     expect(CLAIM_STATUS_LABEL.rejected).toBe("반려됨");
   });
   it("maps statuses to the six steps", () => {
-    expect(stepIndexForStatus("dept_review")).toBe(0);
-    expect(stepIndexForStatus("finance_review")).toBe(2);
+    expect(stepIndexForStatus("dept_review")).toBe(1);
+    expect(stepIndexForStatus("finance_review")).toBe(3);
+    expect(stepIndexForStatus("check_pending")).toBe(4);
+    expect(stepIndexForStatus("check_sent")).toBe(5);
     expect(stepIndexForStatus("deposited")).toBe(5);
     expect(stepIndexForStatus("rejected")).toBeNull();
     expect(stepsAriaText(2, "재정부 승인 대기")).toBe("6단계 중 3단계: 재정부 승인 대기");

@@ -19,7 +19,7 @@ import { PATHS } from "@shared/urls";
 import { auth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { useSession } from "../../lib/session";
-import { AppHeader, Button, Field, InlineField, Notice } from "../../ui";
+import { AppHeader, Button, Field, Icon, InlineField, Notice } from "../../ui";
 import { ErrorLine } from "./components";
 import { StaffKakaoNotice } from "./KakaoNotice";
 import { messageOf, reasonOf, type LoginStage } from "./flows";
@@ -117,6 +117,9 @@ export function LoginPage() {
   const idLocked = !!stage;
   return (
     <main className="page narrow auth-page">
+      <Link to={PATHS.home} className="btn text auth-back">
+        <Icon name="arrow-left" /> 처음 화면으로
+      </Link>
       <AppHeader variant="login" />
       <h1 className="sr-only">로그인</h1>
       <StaffKakaoNotice />

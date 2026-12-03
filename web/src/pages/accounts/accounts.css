@@ -22,6 +22,7 @@
 
 /* Login / register / password screens (design 8.3.4 ⑨): centered logo, one card, two small links below. */
 .auth-page { padding-top: 0; }
+.auth-back { align-self: flex-start; gap: var(--space-1); min-height: var(--touch-min); margin-top: var(--space-2); padding-left: 0; }
 .auth-title { text-align: center; margin: var(--space-4) 0 var(--space-5); }
 .auth-page .ui-header-center { padding-bottom: var(--space-5); }
 .auth-page .ui-header-center + .auth-title { margin-top: 0; }
