@@ -109,7 +109,7 @@ export async function attachFile(card: Locator, file: Fixture, expectedCount = 1
     await expect(scannerDialog(card.page(), lang)).toHaveCount(0);
   }
   await expect(card.locator(".file-thumb")).toHaveCount(expectedCount);
-  await expect(card.getByText(UI_TEXT[lang].uploading)).toHaveCount(0, { timeout: 30_000 });
+  await expect(card.locator('.file-thumb[data-upload-status="uploading"]')).toHaveCount(0, { timeout: 30_000 });
   await expect(card.locator(".file-thumb .error")).toHaveCount(0);
 }
 

@@ -28,6 +28,8 @@ export interface UiFile {
   previewUrl?: string;
   status: "uploading" | "done" | "error";
   error?: string;
+  progress?: number;
+  filename?: string;
   /** Object generation from the upload response (metadata.generation): part of the attachment fingerprint (6.9.2). */
   generation?: string;
 }
@@ -56,6 +58,8 @@ export interface UiReceipt {
    * exception reason. Cleared whenever the date, amount or merchant changes. Optional so older stored drafts load.
    */
   duplicateAck?: OwnDupAck | null;
+  ocrAckReset?: boolean;
+  attachmentGeneration?: number;
   /** 6.9 auto-read bookkeeping of the card (invisible auto-fill marks, request ids). Never stored on the device. */
   ocr?: ReceiptOcr | null;
 }
@@ -355,7 +359,7 @@ export function toServerForm(f: UiForm) {
  * auto-filled ones included; no auto-read bookkeeping (6.9.1 기기 임시 저장).
  */
 export function textOnly(f: UiForm): UiForm {
-  return { ...f, receipts: f.receipts.map((r) => ({ ...storableReceipt(r), files: [], exceptionReason: null, duplicateAck: null })) };
+  return { ...f, receipts: f.receipts.map((r) => ({ ...storableReceipt(r), files: [], exceptionReason: null, duplicateAck: null, ocrAckReset: undefined, attachmentGeneration: undefined })) };
 }
 
 export const centsToInput = (c: number) => (c / 100).toFixed(2);

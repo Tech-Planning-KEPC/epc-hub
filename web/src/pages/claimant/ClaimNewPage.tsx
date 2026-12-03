@@ -12,12 +12,13 @@
 //     verification → back to the code; non-personal content stays, prefilled personal fields are cleared.
 import { useEffect, useRef, useState } from "react";
 import { PATHS } from "@shared/urls";
+import { finishTiming, startTiming } from "../../lib/performance";
 import { call, ApiError } from "../../lib/api";
 import { AppHeader, Button, Icon, LinkButton, Notice, PageTitle } from "../../ui";
 import { warmOcr } from "./lib/ocrWarm";
 import { createDraftPreparer, ensureAnonymous, newPrepareRequestId, type DraftPreparer, type PrepPhase } from "./lib/anon";
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
-import { emptyForm, newReceipt, textOnly, toServerForm, type OwnCheckResult, type UiFile, type UiForm } from "./lib/formModel";
+import { emptyForm, newReceipt, textOnly, type UiFile, type UiForm } from "./lib/formModel";
 import { clearFormText, emailKey, loadFormText, migrateLegacy, saveFormText, wipeAll } from "./lib/local";
 import {
   applyPrefill,
@@ -39,7 +40,11 @@ import { KakaoNotice } from "./components/KakaoNotice";
 import { StaffNotice } from "./components/StaffNotice";
 import type { ConflictKind } from "./components/ReceiptCard";
 import { conflictKindsByCard, submitErrorText, type SubmitResult } from "./lib/submitResult";
+import { getAttachmentState } from "./lib/upload";
+import { rebindReview, reviewSnapshot, type ReviewSnapshot } from "./lib/reviewSnapshot";
 import { useT, type MsgKey } from "../../i18n";
+
+type NewReview = ReviewSnapshot & { payeeKey: string | null };
 
 type Step = "email" | "blocked" | "form" | "review" | "done";
 
@@ -93,7 +98,33 @@ export default function ClaimNewPage() {
   const [done, setDone] = useState<{ claimNo: string } | null>(null);
   // 6.9.1 기능 표시: createDraft's ocrAvailable (missing = false: photos are not read).
   const [ocrAvailable, setOcrAvailable] = useState(false);
-  const [ownDup, setOwnDup] = useState<Record<string, OwnCheckResult | null>>({});
+  const [review, setReview] = useState<NewReview | null>(null);
+  const reviewRef = useRef<NewReview | null>(null);
+  const reviewedAt = useRef<number | null>(null);
+  const submitting = useRef(false);
+  const lastWarm = useRef<number | null>(null);
+  const pendingPrefill = useRef<{ value: ClaimantPrefill; generation: number } | null>(null);
+
+  function selectReview(next: NewReview | null) {
+    reviewRef.current = next;
+    setReview(next);
+  }
+
+  function applyPendingPrefill() {
+    const pending = pendingPrefill.current;
+    pendingPrefill.current = null;
+    if (!pending || pending.generation !== prefillGen.current) return;
+    const { form: next, filled } = applyPrefill(formRef.current, pending.value);
+    if (!hasSnapshot(filled)) return;
+    setForm(next);
+    setPrefilled((prev) => mergeSnapshots(prev, filled));
+  }
+
+  function backToForm() {
+    selectReview(null);
+    applyPendingPrefill();
+    setStep("form");
+  }
 
   // Anonymous session + draft. The same prepare-request id is reused for every attempt (one draft per screen).
   useEffect(() => {
@@ -151,7 +182,7 @@ export default function ClaimNewPage() {
     const c = clearPrefill(formRef.current, prefilledRef.current, { personalOnly: true });
     setForm(c.form);
     setPrefilled(c.rest);
-    setConfirmedKey(null);
+    if (!reviewRef.current) setConfirmedKey(null);
     setReverify(reason);
     setVerifyRound(roundRef.current);
     setStep("email");
@@ -176,10 +207,8 @@ export default function ClaimNewPage() {
     call<{ prefill: ClaimantPrefill | null }>("getClaimantPrefill", { draftId })
       .then((r) => {
         if (gen !== prefillGen.current || !r.prefill) return;
-        const { form: next, filled } = applyPrefill(formRef.current, r.prefill);
-        if (!hasSnapshot(filled)) return;
-        setForm(next);
-        setPrefilled((prev) => mergeSnapshots(prev, filled));
+        pendingPrefill.current = { value: r.prefill, generation: gen };
+        if (!reviewRef.current) applyPendingPrefill();
       })
       .catch((e) => {
         // Errors are silent (nothing is filled), except a lost device verification: back to the code.
@@ -195,6 +224,8 @@ export default function ClaimNewPage() {
     let snap = prefilledRef.current;
     // A different email: what was filled for the previous one goes; the new one is filled afresh.
     if (everVerified.current && emailKey(res.email) !== emailKey(email)) {
+      selectReview(null);
+      setConfirmedKey(null);
       base = clearPrefill(base, snap).form;
       snap = null;
     }
@@ -217,6 +248,26 @@ export default function ClaimNewPage() {
       // otherwise the server checks again at submit
     }
     if (round !== roundRef.current) return;
+    const frozen = reviewRef.current;
+    if (!blocked && frozen && draftId) {
+      try {
+        const attachments = await getAttachmentState(draftId);
+        if (round !== roundRef.current) return;
+        const rebound = rebindReview(frozen, attachments);
+        if (rebound) {
+          selectReview(rebound);
+          setStep("review");
+          loadPrefill(gen);
+          return;
+        }
+        setNotice("form.attachmentMismatch");
+      } catch (e) {
+        if (round !== roundRef.current) return;
+        if (isLost(e)) return backToCode("lost");
+        setNotice("form.attachmentMismatch");
+      }
+    }
+    selectReview(null);
     setStep(blocked ? "blocked" : "form");
     // Prefill fills only empty fields, so it also completes a restored text-only save (personal fields are never saved).
     if (!blocked) loadPrefill(gen);
@@ -229,16 +280,19 @@ export default function ClaimNewPage() {
     setConfirmedKey(null);
   }
 
-  const confirmNeeded = needsPayeeConfirm(form, prefilled);
-  const confirmKey = payeeConfirmKey(form);
-  const confirmed = confirmedKey === confirmKey;
+  const confirmKey = review?.payeeKey;
+  const confirmed = !!confirmKey && confirmedKey === confirmKey;
 
   async function submit() {
-    if (!draftId || (confirmNeeded && !confirmed)) return;
+    if (!draftId || !review || (confirmKey && !confirmed) || submitting.current) return;
+    submitting.current = true;
+    if (reviewedAt.current !== null) finishTiming("review-to-submit", reviewedAt.current);
+    reviewedAt.current = null;
+    const submittedAt = startTiming();
     setBusy(true);
     setSubmitError(null);
     try {
-      const r = await call<SubmitResult>("submitClaim", { draftId, form: toServerForm(form) });
+      const r = await call<SubmitResult>("submitClaim", { draftId, form: review.payload, expectedDraftVersion: review.version });
       if (r.ok) {
         prefillGen.current++;
         clearFormText();
@@ -250,20 +304,29 @@ export default function ClaimNewPage() {
       if (r.reason === "duplicate") {
         setConflicts(conflictKindsByCard<ConflictKind>(r.conflicts));
         setNotice("c.dupNotice");
-        setStep("form");
+        backToForm();
       } else {
         setSubmitError(t("c.dupLimit"));
       }
     } catch (e) {
       if (isLost(e)) return backToCode("lost");
-      if (e instanceof ApiError && e.reason === "claimant_blocked") return setStep("blocked");
+      if (e instanceof ApiError && e.reason === "claimant_blocked") {
+        selectReview(null);
+        return setStep("blocked");
+      }
+      if (e instanceof ApiError && e.reason === "draft_changed") {
+        setNotice("form.attachmentMismatch");
+        return backToForm();
+      }
       if (e instanceof ApiError && e.reason === "item_unavailable") {
         setBadItems(new Set((e.details?.items ?? []).map((x: { itemCode: string }) => x.itemCode)));
         setNotice("c.itemUnavailable");
-        return setStep("form");
+        return backToForm();
       }
       setSubmitError(submitErrorText(e, t));
     } finally {
+      finishTiming("claim-submit", submittedAt);
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -333,7 +396,7 @@ export default function ClaimNewPage() {
           </Notice>
         )}
         {/* Kept mounted (hidden) on the review step so auto-read and own-claim state survive [고치기]. */}
-        {draftId && (step === "form" || step === "review") && (
+        {draftId && (step === "form" || step === "review" || (step === "email" && review)) && (
           <div hidden={step !== "form"}>
             <ClaimForm
               draftId={draftId}
@@ -344,29 +407,39 @@ export default function ClaimNewPage() {
               serverUnavailableItems={badItems}
               email={email}
               onOpenFile={openFile}
-              onNext={() => {
+              editing={step === "form"}
+              publicDevice={publicDevice}
+              onNext={(next, duplicates, attachmentState) => {
+                const payeeKey = needsPayeeConfirm(next, prefilledRef.current) ? payeeConfirmKey(next) : null;
+                selectReview({ ...reviewSnapshot(next, duplicates, attachmentState), payeeKey });
+                setSubmitError(null);
+                setNotice(null);
                 setStep("review");
+                reviewedAt.current = startTiming();
+                if (lastWarm.current === null || reviewedAt.current - lastWarm.current >= 5 * 60 * 1000) {
+                  lastWarm.current = reviewedAt.current;
+                  void call("submitClaim", { mode: "warm", draftId }).catch(() => undefined);
+                }
                 window.scrollTo({ top: 0 });
               }}
               nextLabel={t("c.toReview")}
               ocrAvailable={ocrAvailable}
-              onOwnDupChange={setOwnDup}
               top={prefillNotice}
               beforeBar={<DeviceSettings publicDevice={publicDevice} onPublicDeviceChange={togglePublic} />}
             />
           </div>
         )}
-        {step === "review" && (
+        {step === "review" && review && (
           <ReviewPanel
-            form={form}
+            form={review.form}
             codes={codes}
             busy={busy}
             submitLabel={t("new.submit")}
-            onBack={() => setStep("form")}
+            onBack={backToForm}
             onSubmit={() => void submit()}
             error={submitError}
-            ownDup={ownDup}
-            payeeConfirm={confirmNeeded ? { checked: confirmed, onChange: (c) => setConfirmedKey(c ? confirmKey : null) } : null}
+            ownDup={review.ownDup}
+            payeeConfirm={confirmKey ? { checked: confirmed, onChange: (c) => setConfirmedKey(c ? confirmKey : null) } : null}
           />
         )}
         {step === "done" && done && (

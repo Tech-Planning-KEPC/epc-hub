@@ -1,15 +1,16 @@
 // /claim/edit#t=<edit token> — 반려된 청구의 수정과 다시 제출 (design.md 6.6, 8.3.4 ③④).
 // The email is always re-checked with a code (8.1: 수정·취소는 늘 코드로 확인; mode "revision"), then the same form
 // as a new claim (filled with this claim's values; no prefill, nothing saved on the device).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { warmOcr } from "./lib/ocrWarm";
 import { PATHS } from "@shared/urls";
 import { AppHeader, Icon, LinkButton, Notice, PageTitle, Section } from "../../ui";
+import { finishTiming, startTiming } from "../../lib/performance";
 import { call, ApiError } from "../../lib/api";
 import { useHashToken } from "./lib/hashToken";
 import { ensureAnonymous, StaffSessionError } from "./lib/anon";
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
-import { centsToInput, emptyAddress, newKey, toServerForm, type OwnCheckResult, type UiAddress, type UiFile, type UiForm } from "./lib/formModel";
+import { centsToInput, emptyAddress, newKey, type UiAddress, type UiFile, type UiForm } from "./lib/formModel";
 import { stageText } from "./lib/labels";
 import { EmailVerify, type EmailVerifiedResult } from "./components/EmailVerify";
 import { ClaimForm } from "./components/ClaimForm";
@@ -19,6 +20,8 @@ import { StaffNotice } from "./components/StaffNotice";
 import { RequestLinks } from "./components/RequestLinks";
 import type { ConflictKind } from "./components/ReceiptCard";
 import { conflictKindsByCard, submitErrorText, type SubmitResult } from "./lib/submitResult";
+import { getAttachmentState } from "./lib/upload";
+import { rebindReview, reviewSnapshot, type ReviewSnapshot } from "./lib/reviewSnapshot";
 import { useT, type MsgKey } from "../../i18n";
 import { errorMessage } from "../../i18n/errors";
 
@@ -38,6 +41,7 @@ interface ForEdit {
   round: number;
   lastChance: boolean;
   rejection: { stage: string; reason: string } | null;
+  restored?: { reason: string } | null;
   committeeCode: string;
   departmentCode: string;
   entries: {
@@ -82,6 +86,9 @@ function toUiForm(d: ForEdit): UiForm {
   };
 }
 
+const staleReasons = new Set(["revision_stale", "link_round_mismatch", "claim_changed", "link_revoked"]);
+const isStale = (e: unknown) => e instanceof ApiError && staleReasons.has(e.reason);
+
 type Step = "email" | "form" | "review" | "reverify" | "done";
 
 export default function ClaimEditPage() {
@@ -89,6 +96,7 @@ export default function ClaimEditPage() {
   const token = useHashToken();
   const [start, setStart] = useState<Start | null>(null);
   const [startErr, setStartErr] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
   const [codes, setCodes] = useState<PubCommittee[]>([]);
   const [info, setInfo] = useState<ForEdit | null>(null);
   const [email, setEmail] = useState("");
@@ -98,9 +106,18 @@ export default function ClaimEditPage() {
   const [badItems, setBadItems] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<string | null>(null);
   const [notice, setNotice] = useState<MsgKey | null>(null);
   const [doneRound, setDoneRound] = useState<number | null>(null);
-  const [ownDup, setOwnDup] = useState<Record<string, OwnCheckResult | null>>({});
+  const [review, setReview] = useState<ReviewSnapshot | null>(null);
+  const [verifyRound, setVerifyRound] = useState(0);
+  const submitting = useRef(false);
+
+  function backToForm() {
+    setConfirmation(null);
+    setReview(null);
+    setStep("form");
+  }
   // The latest answer wins: getClaimForEdit after startClaimRevision (both carry the same ocrAvailable meaning).
   const ocrAvailable = (info ? info.ocrAvailable : start?.ocrAvailable) === true;
   const editDraftId = (start as { draftId?: string } | null | undefined)?.draftId;
@@ -117,6 +134,7 @@ export default function ClaimEditPage() {
         setStart(s);
         setCodes(c);
       } catch (e) {
+        setStale(isStale(e));
         setStartErr(e instanceof StaffSessionError ? "staff" : errorMessage(t, e, "c.cantOpen"));
       }
     })();
@@ -124,7 +142,24 @@ export default function ClaimEditPage() {
 
   async function onVerified(res: EmailVerifiedResult) {
     setEmail(res.email);
-    if (step === "reverify") return void submit();
+    if (step === "reverify" && start && review) {
+      try {
+        const attachments = await getAttachmentState(start.draftId);
+        const rebound = rebindReview(review, attachments);
+        if (rebound) {
+          setReview(rebound);
+          setStep("review");
+          return;
+        }
+      } catch (e) {
+        if (e instanceof ApiError && e.reason === "reverify_required") {
+          setVerifyRound((n) => n + 1);
+          return;
+        }
+      }
+      setNotice("form.attachmentMismatch");
+      return backToForm();
+    }
     try {
       const d = await call<ForEdit>("getClaimForEdit", { draftId: start!.draftId });
       setInfo(d);
@@ -132,16 +167,19 @@ export default function ClaimEditPage() {
       setBadItems(new Set(d.unavailableItemCodes));
       setStep("form");
     } catch (e) {
+      setStale(isStale(e));
       setStartErr(errorMessage(t, e, "edit.loadFail"));
     }
   }
 
   async function submit() {
-    if (!start || !form) return;
+    if (!start || !review || submitting.current) return;
+    submitting.current = true;
+    const submittedAt = startTiming();
     setBusy(true);
     setSubmitError(null);
     try {
-      const r = await call<SubmitResult>("resubmitClaim", { draftId: start.draftId, form: toServerForm(form) });
+      const r = await call<SubmitResult>("resubmitClaim", { draftId: start.draftId, form: review.payload, expectedDraftVersion: review.version, ...(confirmation ? { confirmation } : {}) });
       if (r.ok) {
         setDoneRound(r.round);
         return setStep("done");
@@ -149,20 +187,42 @@ export default function ClaimEditPage() {
       if (r.reason === "duplicate") {
         setConflicts(conflictKindsByCard<ConflictKind>(r.conflicts));
         setNotice("c.dupNotice");
-        return setStep("form");
+        return backToForm();
       }
       setSubmitError(t("c.dupLimit"));
       setStep("review");
     } catch (e) {
-      if (e instanceof ApiError && e.reason === "reverify_required") return setStep("reverify");
+      if (e instanceof ApiError && (e.reason === "claim_rejected_meanwhile" || e.reason === "claim_approved_meanwhile")) {
+        setConfirmation(typeof e.details?.confirmation === "string" ? e.details.confirmation : null);
+        setSubmitError(e.reason === "claim_rejected_meanwhile"
+          ? t("edit.changedRejection", { reason: String(e.details?.reasonText ?? "") })
+          : t("edit.changedApproval"));
+        setStep("review");
+        return;
+      }
+      if (e instanceof ApiError && e.reason === "reverify_required") {
+        setVerifyRound((n) => n + 1);
+        return setStep("reverify");
+      }
+      if (isStale(e)) {
+        setStale(true);
+        setStartErr(submitErrorText(e, t));
+        return;
+      }
+      if (e instanceof ApiError && e.reason === "draft_changed") {
+        setNotice("form.attachmentMismatch");
+        return backToForm();
+      }
       if (e instanceof ApiError && e.reason === "item_unavailable") {
         setBadItems(new Set((e.details?.items ?? []).map((x: { itemCode: string }) => x.itemCode)));
         setNotice("c.itemUnavailable");
-        return setStep("form");
+        return backToForm();
       }
       setSubmitError(submitErrorText(e, t));
       setStep("review");
     } finally {
+      finishTiming("claim-resubmit", submittedAt);
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -192,15 +252,20 @@ export default function ClaimEditPage() {
         {startErr && startErr !== "staff" && (
           <>
             <Notice tone="error" live>{startErr}</Notice>
-            <RequestLinks title={t("c.newLinks")} />
+            {stale ? <LinkButton to={PATHS.claimView}>{t("view.title")}</LinkButton> : <RequestLinks title={t("c.newLinks")} />}
           </>
         )}
         {start && step !== "done" && (
           <Section className="revision-info" aria-label={t("edit.aria")}>
-            <p className="revision-head">{t("c.claimNo")} <strong>{start.claimNo}</strong> · {t("edit.rejectedRound", { n: start.round })}</p>
+            <p className="revision-head">{t("c.claimNo")} <strong>{start.claimNo}</strong> · {t("c.round", { n: start.round })}</p>
             {info?.rejection && (
               <Notice tone="error" title={t("edit.reasonTitle", { stage: stageText(info.rejection.stage, t) })} className="rejection-box">
                 <p className="pre-wrap">{info.rejection.reason}</p>
+              </Notice>
+            )}
+            {info?.restored && (
+              <Notice tone="warn" title={t("det.restored")}>
+                <p className="pre-wrap">{info.restored.reason}</p>
               </Notice>
             )}
             {start.lastChance && (
@@ -210,15 +275,15 @@ export default function ClaimEditPage() {
             )}
           </Section>
         )}
-        {start && (step === "email" || step === "reverify") && (
+        {!stale && start && (step === "email" || step === "reverify") && (
           <>
             {step === "reverify" && <Notice tone="warn" live>{t("edit.reverify")}</Notice>}
-            <EmailVerify key={step} mode="revision" draftId={start.draftId} maskedEmail={start.maskedEmail} onVerified={(r) => void onVerified(r)} />
+            <EmailVerify key={verifyRound} mode="revision" draftId={start.draftId} maskedEmail={start.maskedEmail} onVerified={(r) => void onVerified(r)} />
           </>
         )}
         {notice && step === "form" && <Notice tone="warn">{t(notice)}</Notice>}
         {/* Kept mounted (hidden) on the review step so auto-read and own-claim state survive [고치기]. */}
-        {start && form && (step === "form" || step === "review") && (
+        {!stale && start && form && (step === "form" || step === "review" || step === "reverify") && (
           <div hidden={step !== "form"}>
             <ClaimForm
               draftId={start.draftId}
@@ -229,19 +294,22 @@ export default function ClaimEditPage() {
               serverUnavailableItems={badItems}
               email={email}
               onOpenFile={openFile}
-              onKeptFilesChanged={(keptFileIds) => void call("updateRevisionFiles", { draftId: start.draftId, keptFileIds }).catch(() => undefined)}
-              onNext={() => {
+              editing={step === "form"}
+              revision
+              onNext={(next, duplicates, attachmentState) => {
+                setReview(reviewSnapshot(next, duplicates, attachmentState));
+                setSubmitError(null);
+                setNotice(null);
                 setStep("review");
                 window.scrollTo({ top: 0 });
               }}
               nextLabel={t("c.toReview")}
               ocrAvailable={ocrAvailable}
-              onOwnDupChange={setOwnDup}
             />
           </div>
         )}
-        {form && step === "review" && (
-          <ReviewPanel form={form} codes={codes} busy={busy} submitLabel={t("edit.submit")} onBack={() => setStep("form")} onSubmit={() => void submit()} error={submitError} ownDup={ownDup} />
+        {!stale && review && step === "review" && (
+          <ReviewPanel form={review.form} codes={codes} busy={busy} submitLabel={t("edit.submit")} onBack={backToForm} onSubmit={() => void submit()} error={submitError} ownDup={review.ownDup} />
         )}
         {step === "done" && (
           <section className="done-card" aria-labelledby="done-title">

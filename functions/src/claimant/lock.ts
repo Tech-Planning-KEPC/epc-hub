@@ -16,10 +16,12 @@ export interface AcquiredLock {
   slots: Map<string, SlotDoc & { slotId: string }>;
 }
 
-export async function acquireLock(uid: string, draftId: string, kinds: DraftKind[]): Promise<AcquiredLock | { submitted: DraftDoc }> {
+export async function acquireLock(uid: string, draftId: string, kinds: DraftKind[], expectedDraftVersion?: number): Promise<AcquiredLock | { submitted: DraftDoc }> {
   return db.runTransaction(async (tx) => {
     const d = await loadDraftInTx(tx, uid, draftId, kinds);
     if (d.status === "submitted") return { submitted: d };
+    if (d.status !== "open") precondition("draft_expired");
+    if (expectedDraftVersion !== undefined && d.version !== expectedDraftVersion) precondition("draft_changed");
     if (isLocked(d)) precondition("submit_in_progress");
     const slotSnaps = await tx.get(slotsCol(draftId).where("status", "==", "open"));
     const lockId = `l_${randomId(12)}`;

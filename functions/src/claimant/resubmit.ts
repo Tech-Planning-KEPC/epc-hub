@@ -128,8 +128,8 @@ function requireChangeConfirmation(draftId: string, d: DraftDoc, claim: Claim, c
 }
 
 export const resubmitClaimDef = defineCallable(
-  { schema: z.object({ draftId: draftIdSchema, form: claimFormSchema: z.number().int().nonnegative().optional(), confirmation: z.string().max(4096).optional() }), options: SUBMIT_OPTIONS },
-  async ({ draftId, form: input, confirmation }, req): Promise<SubmitResult> => {
+  { schema: z.object({ draftId: draftIdSchema, form: claimFormSchema, expectedDraftVersion: z.number().int().nonnegative().optional(), confirmation: z.string().max(4096).optional() }), options: SUBMIT_OPTIONS },
+  async ({ draftId, form: input, confirmation, expectedDraftVersion }, req): Promise<SubmitResult> => {
     const { uid } = requireAnonymous(req);
     const ip = clientIp(req);
     const pre = (await loadDraft(req, draftId, ["revision"])).draft;
@@ -152,7 +152,7 @@ export const resubmitClaimDef = defineCallable(
       precondition("reverify_required");
     }
 
-    const lock = await acquireLock(uid, draftId, ["revision"]);
+    const lock = await acquireLock(uid, draftId, ["revision"], expectedDraftVersion);
     if ("submitted" in lock) return existingResult(lock.submitted);
     const claimId = lock.draft.claimId;
 

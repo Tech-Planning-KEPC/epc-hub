@@ -8,7 +8,7 @@ import { db, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
 import { requireAnonymous } from "../lib/session";
 import { invalid, notFound, precondition } from "../lib/errors";
-import { randomId } from "../lib/links";
+import { randomId, sha256Hex } from "../lib/links";
 import { DRAFT_KINDS, draftIdSchema, draftRef, isLocked, loadDraftInTx, slotsCol } from "./drafts";
 import type { DraftDoc, SlotDoc } from "./types";
 
@@ -35,18 +35,28 @@ export const createUploadSlotDef = defineCallable(
       draftId: draftIdSchema,
       sizeBytes: z.number().int().positive(),
       contentType: z.enum(ALLOWED_UPLOAD_TYPES),
+      requestId: z.string().uuid().optional(),
     }),
   },
-  async ({ draftId, sizeBytes, contentType }, req) => {
+  async ({ draftId, sizeBytes, contentType, requestId }, req) => {
     const { uid } = requireAnonymous(req);
     if (sizeBytes > LIMITS.bytesPerFile) invalid("file_too_large");
     return db.runTransaction(async (tx) => {
       const d = await loadDraftInTx(tx, uid, draftId, DRAFT_KINDS.uploads);
+      const slotId = "s_" + (requestId ? sha256Hex(requestId).slice(0, 24) : randomId(12));
+      const ref = slotsCol(draftId).doc(slotId);
+      if (requestId) {
+        const existing = (await tx.get(ref)).data() as SlotDoc | undefined;
+        if (existing) {
+          if (existing.maxBytes !== sizeBytes || existing.allowedTypes[0] !== contentType) invalid("upload_request_changed");
+          return { slotId, path: existing.path, maxBytes: sizeBytes, expiresAt: existing.expiresAt.toMillis(),
+            version: d.version, status: existing.status === "released" ? "released" : existing.expiresAt.toMillis() <= Date.now() ? "expired" : "open" };
+        }
+      }
       assertEditable(d);
       const b = budget(d);
       if (b.files + 1 > LIMITS.filesPerDraft) precondition("too_many_files");
       if (b.bytes + sizeBytes > LIMITS.bytesPerDraft) precondition("draft_bytes_exceeded");
-      const slotId = `s_${randomId(12)}`;
       const path = uploadPath(uid, draftId, slotId);
       const expiresAt = Timestamp.fromMillis(Date.now() + LIMITS.slotHours * 3600_000);
       const slot: SlotDoc = {
@@ -59,13 +69,14 @@ export const createUploadSlotDef = defineCallable(
         path,
         createdAt: Timestamp.now(),
       };
-      tx.create(slotsCol(draftId).doc(slotId), slot);
+      tx.create(ref, slot);
       tx.update(draftRef(draftId), {
         slotCount: d.slotCount + 1,
         slotBytes: d.slotBytes + sizeBytes,
         version: d.version + 1,
+        attachmentVersion: (d.attachmentVersion ?? 0) + 1,
       });
-      return { slotId, path, maxBytes: sizeBytes, expiresAt: expiresAt.toMillis() };
+      return { slotId, path, maxBytes: sizeBytes, expiresAt: expiresAt.toMillis(), version: d.version + 1, status: "open" };
     });
   },
 );
@@ -80,15 +91,16 @@ export const releaseUploadSlotDef = defineCallable(
       const ref = slotsCol(draftId).doc(slotId);
       const s = (await tx.get(ref)).data() as SlotDoc | undefined;
       if (!s) notFound("slot_not_found");
-      if (s.status === "released") return { released: true };
+      if (s.status === "released") return { released: true, version: d.version };
       assertEditable(d);
       tx.update(ref, { status: "released", releasedAt: Timestamp.now() });
       tx.update(draftRef(draftId), {
         slotCount: Math.max(0, d.slotCount - 1),
         slotBytes: Math.max(0, d.slotBytes - s.maxBytes),
         version: d.version + 1,
+        attachmentVersion: (d.attachmentVersion ?? 0) + 1,
       });
-      return { released: true };
+      return { released: true, version: d.version + 1 };
     });
   },
 );
@@ -112,8 +124,23 @@ export const updateRevisionFilesDef = defineCallable(
       const b = budget(next);
       if (b.files > LIMITS.filesPerDraft) precondition("too_many_files");
       if (b.bytes > LIMITS.bytesPerDraft) precondition("draft_bytes_exceeded");
-      tx.update(draftRef(draftId), { keptFiles: kept, version: d.version + 1 });
-      return { keptFileIds: ids, remaining: remainingBudget(next) };
+      tx.update(draftRef(draftId), { keptFiles: kept, version: d.version + 1, attachmentVersion: (d.attachmentVersion ?? 0) + 1 });
+      return { keptFileIds: ids, remaining: remainingBudget(next), version: d.version + 1 };
+    });
+  },
+);
+
+export const getDraftAttachmentStateDef = defineCallable(
+  { schema: z.object({ draftId: draftIdSchema }) },
+  async ({ draftId }, req) => {
+    const { uid } = requireAnonymous(req);
+    return db.runTransaction(async (tx) => {
+      const d = await loadDraftInTx(tx, uid, draftId, DRAFT_KINDS.uploads);
+      if (d.status !== "open") precondition("draft_submitted");
+      const slots = await tx.get(slotsCol(draftId).where("status", "==", "open"));
+      return { version: d.version, attachmentVersion: d.attachmentVersion ?? 0,
+        openSlotIds: slots.docs.map((slot) => slot.id), keptFileIds: d.keptFiles.map((file) => file.fileId),
+        expiredSlotIds: slots.docs.filter((slot) => slot.get("expiresAt").toMillis() <= Date.now()).map((slot) => slot.id) };
     });
   },
 );

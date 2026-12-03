@@ -5,17 +5,17 @@
 //   - status checks at 2/4/8/16 s; 45 s after the first request they stop. When a pending answer carries retryAfter,
 //     one more status check at that time. Never a new paid start by itself after stale / failure.
 //   - Failures leave the fields as they are (empty), silently.
-//   - I1: a card's date/merchant/amount lock (set by the form when a photo upload starts) is released here when its
-//     20-second deadline passes, even if no answer came.
+//   - Completed results wait while the user is reviewing or editing fields on that receipt.
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { finishTiming, startTiming } from "../../../lib/performance";
 import { ApiError, call } from "../../../lib/api";
 import { ownDupResetAfter, type UiForm, type UiReceipt } from "./formModel";
 import {
   POLL_STOP_MS,
+  acceptable,
   applyCallError,
   applyResponse,
   beginRequest,
-  expireLock,
   fingerprintOf,
   markSlow,
   newOcrRequestId,
@@ -29,11 +29,26 @@ import {
 const LOST = new Set(["unavailable", "deadline-exceeded", "internal", "ocr_internal", "network"]);
 const START_DEBOUNCE_MS = 800;
 
-export function useReceiptOcr(a: { draftId: string; available: boolean; form: UiForm; setForm: Dispatch<SetStateAction<UiForm>> }): void {
-  const { draftId, available, form, setForm } = a;
+function isEditingReceipt(receiptId: string): boolean {
+  return (document.activeElement as HTMLElement | null)?.dataset.ocrReceipt === receiptId;
+}
+
+function applyOcrUpdate(r: UiReceipt, fn: (r: UiReceipt) => UiReceipt): UiReceipt {
+  const next = ownDupResetAfter(r, fn(r));
+  return r.duplicateAck && !next.duplicateAck ? { ...next, ocrAckReset: true } : next;
+}
+
+export function useReceiptOcr(a: { draftId: string; available: boolean; editing: boolean; form: UiForm; setForm: Dispatch<SetStateAction<UiForm>> }): void {
+  const { draftId, available, editing, form, setForm } = a;
   const formRef = useRef(form);
   formRef.current = form;
   const mounted = useRef(true);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const deferred = useRef(new Map<string, (r: UiReceipt) => UiReceipt>());
+  const reads = useRef(new Map<string, number>());
+  const recoveryChecks = useRef(new Set<string>());
+  const wasEditing = useRef(editing);
   const timers = useRef(new Map<string, number[]>());
   const polls = useRef(new Map<string, { startedAt: number; attempt: number; finalCheck: boolean }>());
   const autoStarted = useRef(new Set<string>());
@@ -41,11 +56,16 @@ export function useReceiptOcr(a: { draftId: string; available: boolean; form: Ui
   // Every auto-read change goes through ownDupResetAfter: a changed date/amount/merchant clears [계속 청구] (6.10 처리 흐름 6).
   const update = useCallback(
     (rid: string, fn: (r: UiReceipt) => UiReceipt) =>
-      setForm((f) => ({ ...f, receipts: f.receipts.map((r) => (r.receiptId === rid ? ownDupResetAfter(r, fn(r)) : r)) })),
+      setForm((f) => {
+        const previous = f.receipts.find((r) => r.receiptId === rid);
+        if (!previous) return f;
+        const next = applyOcrUpdate(previous, fn);
+        return next === previous ? f : { ...f, receipts: f.receipts.map((r) => r === previous ? next : r) };
+      }),
     [setForm],
   );
   const updateAll = useCallback(
-    (fn: (r: UiReceipt) => UiReceipt) => setForm((f) => ({ ...f, receipts: f.receipts.map((r) => ownDupResetAfter(r, fn(r))) })),
+    (fn: (r: UiReceipt) => UiReceipt) => setForm((f) => ({ ...f, receipts: f.receipts.map((r) => applyOcrUpdate(r, fn)) })),
     [setForm],
   );
   const clearTimers = (rid?: string) => {
@@ -96,50 +116,89 @@ export function useReceiptOcr(a: { draftId: string; available: boolean; form: Ui
         ? { mode: "start", draftId, slotIds, requestId: reqId, consentGen: 0 }
         : { mode: "status", draftId, slotIds, runRef: sameFp ? r.ocr!.runRef : null, requestId: reqId };
 
+    deferred.current.delete(rid);
     update(rid, (x) => beginRequest(x, { reqId, nowMs, kind }));
     if (kind === "start") {
       clearTimers(rid);
+      reads.current.set(rid, startTiming());
       polls.current.set(rid, { startedAt: nowMs, attempt: 0, finalCheck: false });
       later(rid, POLL_STOP_MS, () => update(rid, (x) => markSlow(x, nowMs)));
     }
     // Only the card's latest request may schedule further checks (a late answer for older photos is dropped).
-    const current = () => formRef.current.receipts.find((x) => x.receiptId === rid)?.ocr?.reqId === reqId;
+    const current = () => {
+      const latest = formRef.current.receipts.find((x) => x.receiptId === rid);
+      return latest && acceptable(latest, reqId);
+    };
+    const applyOrHold = (fn: (receipt: UiReceipt) => UiReceipt) => {
+      if (!editingRef.current || isEditingReceipt(rid)) {
+        if (current()) deferred.current.set(rid, fn);
+      } else {
+        update(rid, fn);
+      }
+    };
     try {
       const resp = await call<SuggestResponse>("suggestReceiptFields", body);
       if (!mounted.current) return;
-      update(rid, (x) => applyResponse(x, resp));
+      if (resp.status === "pending") update(rid, (x) => applyResponse(x, resp));
+      else applyOrHold((x) => applyResponse(x, resp));
       if (resp.status === "pending" && current()) scheduleNextPoll(rid, resp);
     } catch (e) {
       if (!mounted.current || !current()) return;
       const reason = e instanceof ApiError ? e.reason : "network";
       // The answer may be lost: keep checking with status (the server finds the run); never a new start by itself.
-      if (LOST.has(reason)) scheduleNextPoll(rid, null);
-      else update(rid, (x) => applyCallError(x, reqId));
+      if (LOST.has(reason.replace(/^functions\//, ""))) scheduleNextPoll(rid, null);
+      else applyOrHold((x) => applyCallError(x, reqId));
     }
   }
 
-  // I1: release each card's input lock at its deadline (the result or a failure usually releases it earlier).
-  const lockKey = form.receipts.map((r) => `${r.receiptId}@${r.ocr?.lockUntil ?? ""}`).join(",");
-  useEffect(() => {
-    const ts: number[] = [];
-    for (const r of formRef.current.receipts) {
-      const until = r.ocr?.lockUntil;
-      if (typeof until !== "number") continue;
-      const rid = r.receiptId;
-      ts.push(window.setTimeout(() => mounted.current && update(rid, (x) => expireLock(x, Date.now())), Math.max(0, until - Date.now()) + 20));
+  const flushDeferred = useCallback(() => {
+    if (!editingRef.current) return;
+    for (const [rid, response] of deferred.current) {
+      if (isEditingReceipt(rid)) continue;
+      deferred.current.delete(rid);
+      update(rid, response);
     }
-    return () => ts.forEach((t) => window.clearTimeout(t));
-  }, [lockKey, update]);
+  }, [update]);
 
-  const fpKey = form.receipts.map((r) => `${r.receiptId}=${fingerprintOf(r)}${r.files.some((f) => f.status === "uploading") ? "+" : ""}`).join(",");
+  useEffect(() => {
+    let pending = 0;
+    const onFocusOut = () => {
+      window.clearTimeout(pending);
+      pending = window.setTimeout(flushDeferred, 0);
+    };
+    document.addEventListener("focusout", onFocusOut);
+    return () => {
+      document.removeEventListener("focusout", onFocusOut);
+      window.clearTimeout(pending);
+    };
+  }, [flushDeferred]);
+
+  useEffect(() => {
+    const resumed = editing && !wasEditing.current;
+    wasEditing.current = editing;
+    if (!resumed || !available) return;
+    const waiting = new Set(deferred.current.keys());
+    flushDeferred();
+    for (const r of formRef.current.receipts) {
+      if (!waiting.has(r.receiptId) && r.ocr?.phase === "slow" && r.ocr.fp === fingerprintOf(r)) {
+        void send(r.receiptId, "status");
+      }
+    }
+    // A return to editing can check an existing run once; it never starts a fresh read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing, available, flushDeferred]);
+
+  const fpKey = form.receipts.map((r) => `${r.receiptId}:${r.attachmentGeneration ?? 0}=${fingerprintOf(r)}${r.files.some((f) => f.status === "uploading") ? "+" : ""}`).join(",");
   useEffect(() => {
     if (!available) return;
     // Photos added/removed/replaced: stop that card's checks; late answers for the old photos are dropped.
-    const moved = formRef.current.receipts.filter((r) => r.ocr && r.ocr.fp !== fingerprintOf(r));
+    const moved = formRef.current.receipts.filter((r) => r.ocr && (r.ocr.fp !== fingerprintOf(r) || r.ocr.attachmentGeneration !== (r.attachmentGeneration ?? 0)));
     if (moved.length) {
       moved.forEach((r) => {
         clearTimers(r.receiptId);
         polls.current.delete(r.receiptId);
+        deferred.current.delete(r.receiptId);
+        reads.current.delete(r.receiptId);
       });
       updateAll(syncPhotos);
     }
@@ -149,12 +208,27 @@ export function useReceiptOcr(a: { draftId: string; available: boolean; form: Ui
         const fp = fingerprintOf(r);
         if (!fp || r.files.some((f) => f.status === "uploading")) continue;
         const k = `${r.receiptId}|${fp}`;
-        if (autoStarted.current.has(k)) continue;
-        autoStarted.current.add(k);
-        void send(r.receiptId, "start");
+        if (autoStarted.current.has(k)) {
+          const observation = `${k}|${r.attachmentGeneration ?? 0}`;
+          if (recoveryChecks.current.has(observation) || r.ocr?.phase !== "idle") continue;
+          recoveryChecks.current.add(observation);
+          void send(r.receiptId, "status");
+        } else {
+          autoStarted.current.add(k);
+          void send(r.receiptId, "start");
+        }
       }
     }, START_DEBOUNCE_MS);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fpKey, available]);
+
+  useEffect(() => {
+    for (const r of form.receipts) {
+      const started = reads.current.get(r.receiptId);
+      if (started === undefined || !r.ocr?.appliedRunRef) continue;
+      finishTiming("receipt-ocr", started);
+      reads.current.delete(r.receiptId);
+    }
+  }, [form.receipts]);
 }

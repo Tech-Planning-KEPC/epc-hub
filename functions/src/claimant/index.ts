@@ -2,7 +2,7 @@
 // Handlers are exported too (…Handler) so tests can call them with a fake request.
 import { createDraftDef } from "./drafts";
 import { forgetDeviceDef, sendClaimantEmailCodeDef, setDraftPublicDeviceDef, verifyClaimantEmailDef } from "./email";
-import { createUploadSlotDef, releaseUploadSlotDef, updateRevisionFilesDef } from "./slots";
+import { createUploadSlotDef, releaseUploadSlotDef, updateRevisionFilesDef, getDraftAttachmentStateDef } from "./slots";
 import { checkClaimantEligibilityDef } from "./eligibility";
 import { checkDraftDuplicatesDef } from "./draftDuplicates";
 import { submitClaimDef } from "./submit";
@@ -20,6 +20,7 @@ export const sendClaimantEmailCode = sendClaimantEmailCodeDef.fn;
 export const verifyClaimantEmail = verifyClaimantEmailDef.fn;
 export const forgetDevice = forgetDeviceDef.fn;
 export const setDraftPublicDevice = setDraftPublicDeviceDef.fn;
+export const getDraftAttachmentState = getDraftAttachmentStateDef.fn;
 export const createUploadSlot = createUploadSlotDef.fn;
 export const releaseUploadSlot = releaseUploadSlotDef.fn;
 export const updateRevisionFiles = updateRevisionFilesDef.fn;
@@ -45,6 +46,7 @@ export const handlers = {
   verifyClaimantEmail: verifyClaimantEmailDef.handler,
   forgetDevice: forgetDeviceDef.handler,
   setDraftPublicDevice: setDraftPublicDeviceDef.handler,
+  getDraftAttachmentState: getDraftAttachmentStateDef.handler,
   createUploadSlot: createUploadSlotDef.handler,
   releaseUploadSlot: releaseUploadSlotDef.handler,
   updateRevisionFiles: updateRevisionFilesDef.handler,

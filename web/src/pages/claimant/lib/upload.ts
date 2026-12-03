@@ -1,7 +1,8 @@
-// Upload one receipt file through a server-issued slot (design.md 6.5 step 3, 10.3).
-import { ref, uploadBytes } from "firebase/storage";
+import { ref, uploadBytesResumable } from "firebase/storage";
 import { storage } from "../../../lib/firebase";
-import { call } from "../../../lib/api";
+// Receipt uploads reserve a create-only slot; the request ID recovers an allocation whose response was lost.
+import { ApiError, call } from "../../../lib/api";
+import { finishTiming, startTiming } from "../../../lib/performance";
 import { prepareFile, sha256Hex } from "./images";
 
 export interface Uploaded {
@@ -9,32 +10,94 @@ export interface Uploaded {
   contentType: string;
   sizeBytes: number;
   sha256: string;
-  previewUrl?: string;
-  /** metadata.generation of the uploaded object (attachment fingerprint, 6.9.2). */
   generation?: string;
 }
 
-export async function uploadReceiptFile(draftId: string, file: File): Promise<Uploaded> {
-  const { blob, contentType } = await prepareFile(file);
-  const sha256 = await sha256Hex(blob);
-  const slot = await call<{ slotId: string; path: string }>("createUploadSlot", { draftId, sizeBytes: blob.size, contentType });
-  let generation: string | undefined;
-  try {
-    const res = await uploadBytes(ref(storage, slot.path), blob, { contentType });
-    generation = res.metadata.generation ? String(res.metadata.generation) : undefined;
-  } catch (e) {
-    void releaseSlot(draftId, slot.slotId);
-    throw e;
-  }
-  return {
-    slotId: slot.slotId,
-    contentType,
-    sizeBytes: blob.size,
-    sha256,
-    previewUrl: URL.createObjectURL(blob),
-    generation,
-  };
+export interface SlotRequest {
+  draftId: string;
+  sizeBytes: number;
+  contentType: string;
+  requestId: string;
 }
 
+interface UploadSlot {
+  slotId: string;
+  path: string;
+  version: number;
+  status: "open" | "released" | "expired";
+}
+
+export interface AttachmentState {
+  version: number;
+  attachmentVersion: number;
+  openSlotIds: string[];
+  keptFileIds: string[];
+  expiredSlotIds?: string[];
+}
+
+const OUTCOME_UNKNOWN = new Set(["deadline-exceeded", "unavailable", "internal", "unknown", "network"]);
+
+export function outcomeUnknown(e: unknown): boolean {
+  return e instanceof ApiError ? OUTCOME_UNKNOWN.has(e.code.replace(/^functions\//, "")) : true;
+}
+
+export const createSlot = (request: SlotRequest) => {
+  const start = startTiming();
+  return call<UploadSlot>("createUploadSlot", request).finally(() => finishTiming("upload-slot", start));
+};
+
 export const releaseSlot = (draftId: string, slotId: string) =>
-  call("releaseUploadSlot", { draftId, slotId }).catch(() => undefined);
+  call<{ version: number }>("releaseUploadSlot", { draftId, slotId });
+
+export const getAttachmentState = (draftId: string) => call<AttachmentState>("getDraftAttachmentState", { draftId });
+
+export async function uploadReceiptFile(draftId: string, file: File, options: {
+  signal: AbortSignal;
+  preparing: (request: SlotRequest) => void;
+  allocationUnknown: () => void;
+  allocated: (slotId: string) => void;
+  progress: (percent: number) => void;
+}): Promise<Uploaded> {
+  const { signal } = options;
+  const { blob, contentType } = await prepareFile(file);
+  if (signal.aborted) throw new DOMException("Upload cancelled", "AbortError");
+  const request = { draftId, sizeBytes: blob.size, contentType, requestId: crypto.randomUUID() };
+  const hashStart = startTiming();
+  const hash = sha256Hex(blob).finally(() => finishTiming("receipt-hash", hashStart));
+  // If allocation fails immediately, still consume a possibly rejected hash operation.
+  void hash.catch(() => undefined);
+  options.preparing(request);
+  let slot: UploadSlot;
+  try {
+    slot = await createSlot(request);
+  } catch (e) {
+    if (!outcomeUnknown(e)) throw e;
+    options.allocationUnknown();
+    slot = await createSlot(request);
+  }
+  options.allocated(slot.slotId);
+  if (slot.status !== "open") throw new Error("upload_slot_unavailable");
+  const transferStart = startTiming();
+  if (signal.aborted) throw new DOMException("Upload cancelled", "AbortError");
+
+  const task = uploadBytesResumable(ref(storage, slot.path), blob, { contentType });
+  const stop = () => task.cancel();
+  const unsubscribe = task.on("state_changed", (snapshot) => {
+    if (snapshot.totalBytes) options.progress(Math.floor(100 * snapshot.bytesTransferred / snapshot.totalBytes));
+  }, () => undefined);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    const transfer = (async () => (await task).metadata)().finally(() => finishTiming("receipt-transfer", transferStart));
+    const [metadata, sha256] = await Promise.all([transfer, hash]);
+    if (!metadata.generation) throw new Error("upload_generation_missing");
+    return { slotId: slot.slotId, contentType, sizeBytes: blob.size, sha256, generation: metadata.generation };
+  } catch (e) {
+    task.cancel();
+    // Complete the cancelled task before releasing the slot.
+    await task.catch(() => undefined);
+    throw e;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    unsubscribe();
+  }
+}

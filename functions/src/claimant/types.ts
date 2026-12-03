@@ -42,6 +42,9 @@ export interface DraftDoc {
   status: "open" | "submitted" | "void" | "cleaning";
   version: number;
 
+  /** Count of attachment changes, excluding verification and other draft updates. */
+  attachmentVersion?: number;
+
   /** Revision/cancel drafts: the claim's claimant email (cannot change, 6.6). */
   fixedEmail: string | null;
   email: string | null;

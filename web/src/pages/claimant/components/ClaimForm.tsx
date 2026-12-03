@@ -16,18 +16,20 @@ import {
   ownDupSignature,
   receiptFieldId,
   totalCents,
+  toServerForm,
   type FormProblem,
   type OwnCheckResult,
   type UiFile,
   type UiForm,
   type UiReceipt,
 } from "../lib/formModel";
-import { releaseSlot, uploadReceiptFile } from "../lib/upload";
+import { createSlot, getAttachmentState, outcomeUnknown, releaseSlot, uploadReceiptFile, type AttachmentState, type SlotRequest } from "../lib/upload";
+import { reviewAttachmentsMatch } from "../lib/reviewSnapshot";
 import { PrepareError } from "../lib/images";
 import { ApiError } from "../../../lib/api";
 import { ReceiptCard, type ConflictKind } from "./ReceiptCard";
 import { useReceiptOcr } from "../lib/useReceiptOcr";
-import { releaseLock, runRefForSubmit, startLock } from "../lib/ocrState";
+import { runRefForSubmit } from "../lib/ocrState";
 import { ClaimantSection } from "./ClaimantSection";
 import { dropIndex, moveTo } from "../lib/reorder";
 import { useT } from "../../../i18n";
@@ -42,20 +44,32 @@ interface Props {
   email: string;
   onOpenFile: (f: UiFile) => void;
   /** Revision screen: existing files kept in the round changed (server budget, 6.6). */
-  onKeptFilesChanged?: (keptFileIds: string[]) => void;
-  onNext: () => void;
+  revision?: boolean;
+  publicDevice?: boolean;
+  editing: boolean;
+  onNext: (form: UiForm, ownDup: Record<string, OwnCheckResult | null>, state: AttachmentState) => void;
   nextLabel: string;
   /** 6.9.1 기능 표시: ocrAvailable from createDraft / startClaimRevision / getClaimForEdit (false or missing: off). */
   ocrAvailable?: boolean;
   /** The current 6.10 own-claim results per card (shown again on the review screen). */
-  onOwnDupChange?: (m: Record<string, OwnCheckResult | null>) => void;
   /** Shown above the 분류 card (e.g. "지난 청구 정보로 채웠어요 [지우기]"). */
   top?: ReactNode;
   /** Shown after the 청구인 card, before the bottom bar (e.g. the 이 기기 설정 line). */
   beforeBar?: ReactNode;
 }
 
-const isImage = (t: string) => t.startsWith("image/");
+interface UploadAttempt {
+  file: File;
+  request?: SlotRequest;
+  slotId?: string;
+  mayHaveAllocated?: boolean;
+  running: boolean;
+  controller: AbortController;
+}
+
+const clearPreview = (url?: string) => {
+  if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+};
 
 /** Move the focus (and the view) to a field; fall back to its card. */
 function focusField(target?: string, fallback?: string) {
@@ -104,61 +118,159 @@ export function ClaimForm(p: Props) {
   const updateFile = (key: string, patch: Partial<UiFile>) =>
     setForm((f) => ({ ...f, receipts: f.receipts.map((r) => ({ ...r, files: r.files.map((x) => (x.key === key ? { ...x, ...patch } : x)) })) }));
 
-  const keptIds = (f: UiForm) => f.receipts.flatMap((r) => r.files.filter((x) => x.kind === "existing").map((x) => x.fileId!));
-  const isLive = (key: string) =>
-    mounted.current && !removedKeys.current.has(key) && formRef.current.receipts.some((r) => r.files.some((x) => x.key === key));
+  const attempts = useRef(new Map<string, UploadAttempt>());
+  const pendingRelease = useRef(new Map<string, UploadAttempt>());
+  const previews = useRef(new Set<string>());
+  useEffect(() => () => {
+    for (const attempt of attempts.current.values()) attempt.controller.abort();
+    for (const url of previews.current) clearPreview(url);
+    previews.current.clear();
+  }, []);
+  const activeOps = useRef(0);
+  const uploadsRunning = useRef(0);
+  const uploadsWaiting = useRef<(() => void)[]>([]);
+  const pendingKept = useRef<string[] | null>(null);
+  const keptSave = useRef(Promise.resolve());
+  const [attachmentWork, setAttachmentWork] = useState(0);
+  const [attachmentError, setAttachmentError] = useState(false);
+  const [versionMismatch, setVersionMismatch] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const reviewCheckActive = useRef(false);
+
+  function runAttachmentOp<T>(work: () => Promise<T>): Promise<T> {
+    activeOps.current++;
+    setAttachmentWork(activeOps.current);
+    return work().finally(() => {
+      activeOps.current--;
+      if (mounted.current) setAttachmentWork(activeOps.current);
+    });
+  }
+
+  const keptIds = (f: UiForm) => f.receipts.flatMap((r) =>
+    r.files.flatMap((x) => x.kind === "existing" && x.fileId && !removedKeys.current.has(x.key) ? [x.fileId] : []),
+  );
+  const isLive = (key: string) => mounted.current && !removedKeys.current.has(key);
+  const hasCleanupErrors = () => pendingKept.current !== null || pendingRelease.current.size > 0;
+
+  async function cleanAttempt(key: string, attempt: UploadAttempt) {
+    if (!attempt.slotId && !attempt.request) return;
+    try {
+      const id = attempt.slotId ?? (await createSlot(attempt.request!)).slotId;
+      attempt.slotId = id;
+      await releaseSlot(p.draftId, id);
+      attempt.slotId = undefined;
+      attempt.request = undefined;
+      pendingRelease.current.delete(key);
+    } catch {
+      pendingRelease.current.set(key, attempt);
+    } finally {
+      if (mounted.current) setAttachmentError(hasCleanupErrors());
+    }
+  }
+
+  function updateKept(ids: string[]) {
+    pendingKept.current = ids;
+    const run = keptSave.current.then(async () => {
+      try {
+        await call("updateRevisionFiles", { draftId: p.draftId, keptFileIds: ids });
+        if (pendingKept.current === ids) pendingKept.current = null;
+      } catch {
+        // A newer edit already queued a more complete set. Only the latest failed set is retried.
+      } finally {
+        if (mounted.current) setAttachmentError(hasCleanupErrors());
+      }
+    });
+    keptSave.current = run;
+    void runAttachmentOp(() => run);
+  }
+
+  function retryCleanup() {
+    const kept = pendingKept.current;
+    if (kept) updateKept(kept);
+    for (const [key, attempt] of pendingRelease.current) {
+      void runAttachmentOp(() => cleanAttempt(key, attempt));
+    }
+  }
+
+  function beginUpload(key: string, file: File) {
+    const attempt: UploadAttempt = { file, running: true, controller: new AbortController() };
+    attempts.current.set(key, attempt);
+    void runAttachmentOp(async () => {
+      if (uploadsRunning.current >= 2) {
+        await new Promise<void>((resolve) => uploadsWaiting.current.push(resolve));
+      } else {
+        uploadsRunning.current++;
+      }
+      try {
+        if (attempt.controller.signal.aborted) return;
+        const u = await uploadReceiptFile(p.draftId, file, {
+          signal: attempt.controller.signal,
+          preparing: (request) => { attempt.request = request; },
+          allocationUnknown: () => { attempt.mayHaveAllocated = true; },
+          allocated: (slotId) => { attempt.slotId = slotId; },
+          progress: (progress) => { if (isLive(key)) updateFile(key, { progress }); },
+        });
+        if (!isLive(key)) return await cleanAttempt(key, attempt);
+        updateFile(key, { status: "done", slotId: u.slotId, contentType: u.contentType, sizeBytes: u.sizeBytes, sha256: u.sha256, generation: u.generation, progress: undefined });
+      } catch (e) {
+        // A known refusal has not allocated a slot. A lost response may have, even when no ID reached this tab.
+        if (attempt.slotId || (attempt.request && (attempt.mayHaveAllocated || outcomeUnknown(e)))) await cleanAttempt(key, attempt);
+        else attempt.request = undefined;
+        if (!isLive(key)) return;
+        const reason = e instanceof PrepareError ? e.reason : e instanceof ApiError ? e.reason : "upload_failed";
+        updateFile(key, { status: "error", error: reason, progress: undefined });
+      } finally {
+        attempt.running = false;
+        const next = uploadsWaiting.current.shift();
+        if (next) next();
+        else uploadsRunning.current--;
+      }
+    });
+  }
 
   function addFiles(rid: string, files: File[]) {
     for (const file of files) {
       const key = newKey("f");
-      // I1: a photo upload starts the card's input lock (date/merchant/amount, at most 20 s) when auto-read is on.
-      const lock = !!p.ocrAvailable && isImage(file.type);
-      updateReceipt(rid, (r) => {
-        const next: UiReceipt = { ...r, files: [...r.files, { key, kind: "new", contentType: file.type, sizeBytes: file.size, status: "uploading" }] };
-        return lock ? startLock(next, Date.now()) : next;
-      });
-      uploadReceiptFile(p.draftId, file)
-        .then((u) => {
-          // I8: removed while uploading → do not apply; give back the slot and the preview.
-          if (!isLive(key)) {
-            void releaseSlot(p.draftId, u.slotId);
-            if (u.previewUrl) URL.revokeObjectURL(u.previewUrl);
-            return;
-          }
-          updateFile(key, { status: "done", slotId: u.slotId, contentType: u.contentType, sizeBytes: u.sizeBytes, sha256: u.sha256, previewUrl: u.previewUrl, generation: u.generation });
-        })
-        .catch((e) => {
-          if (!isLive(key)) return;
-          const reason = e instanceof PrepareError ? e.reason : e instanceof ApiError ? e.reason : "upload_failed";
-          // The reason code is kept; ReceiptCard shows its text in the current language.
-          updateFile(key, { status: "error", error: reason });
-          // The upload failed: nothing will be read for it. Keep the lock only for another photo still uploading.
-          if (lock) {
-            updateReceipt(rid, (r) =>
-              r.files.some((x) => x.key !== key && x.status === "uploading" && isImage(x.contentType)) ? r : releaseLock(r),
-            );
-          }
-        });
+      const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+      if (previewUrl) previews.current.add(previewUrl);
+      updateReceipt(rid, (r) => ({
+        ...r,
+        attachmentGeneration: (r.attachmentGeneration ?? 0) + 1,
+        files: [...r.files, { key, kind: "new", contentType: file.type, sizeBytes: file.size, filename: file.name, status: "uploading", previewUrl, progress: 0 }],
+      }));
+      beginUpload(key, file);
     }
   }
 
+  function retryUpload(file: UiFile) {
+    const attempt = attempts.current.get(file.key);
+    if (!attempt || pendingRelease.current.has(file.key) || !p.editing) return;
+    updateFile(file.key, { status: "uploading", error: undefined, progress: 0 });
+    beginUpload(file.key, attempt.file);
+  }
+
+  function removeAttachments(files: UiFile[]) {
+    for (const f of files) {
+      if (removedKeys.current.has(f.key)) continue;
+      removedKeys.current.add(f.key);
+      const attempt = attempts.current.get(f.key);
+      if (attempt?.running) attempt.controller.abort();
+      else if (attempt?.slotId && !pendingRelease.current.has(f.key)) {
+        void runAttachmentOp(() => cleanAttempt(f.key, attempt));
+      }
+      clearPreview(f.previewUrl);
+      if (f.previewUrl) previews.current.delete(f.previewUrl);
+      attempts.current.delete(f.key);
+    }
+    if (p.revision && files.some((f) => f.kind === "existing")) updateKept(keptIds(formRef.current));
+  }
+
   function removeFile(rid: string, file: UiFile) {
-    removedKeys.current.add(file.key);
-    if (file.kind === "new" && file.slotId) void releaseSlot(p.draftId, file.slotId);
-    if (file.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(file.previewUrl);
-    setForm((f) => {
-      const next = {
-        ...f,
-        receipts: f.receipts.map((r) => {
-          if (r.receiptId !== rid) return r;
-          const files = r.files.filter((x) => x.key !== file.key);
-          // Deleting the card's last attachment clears the whole receipt block (asked first when it had values, I8).
-          // Any other removal is a photo change: the input lock ends (I1).
-          return files.length ? releaseLock({ ...r, files }) : { ...newReceipt(), receiptId: r.receiptId };
-        }),
-      };
-      if (file.kind === "existing") p.onKeptFilesChanged?.(keptIds(next));
-      return next;
+    removeAttachments([file]);
+    updateReceipt(rid, (r) => {
+      const files = r.files.filter((x) => x.key !== file.key);
+      const attachmentGeneration = (r.attachmentGeneration ?? 0) + 1;
+      return files.length ? { ...r, files, attachmentGeneration } : { ...newReceipt(), receiptId: r.receiptId, attachmentGeneration };
     });
   }
 
@@ -169,20 +281,12 @@ export function ClaimForm(p: Props) {
   };
 
   function removeReceipt(r: UiReceipt, index: number) {
-    const latest = form.receipts.find((x) => x.receiptId === r.receiptId) ?? r;
-    const all = [...r.files, ...latest.files];
-    all.forEach((f) => removedKeys.current.add(f.key));
-    all.forEach((f) => f.kind === "new" && f.slotId && void releaseSlot(p.draftId, f.slotId));
-    // Free the removed photos' previews (card delete and [이 영수증 삭제]), like removeFile does.
-    new Set(all.map((f) => f.previewUrl)).forEach((u) => u?.startsWith("blob:") && URL.revokeObjectURL(u));
+    const latest = formRef.current.receipts.find((x) => x.receiptId === r.receiptId) ?? r;
+    removeAttachments(latest.files);
     setForm((f) => {
       const rest = f.receipts.filter((x) => x.receiptId !== r.receiptId);
-      // [삭제] on the only card clears it: an empty card to fill in (a claim needs at least one).
-      const next = { ...f, receipts: rest.length ? rest : [newReceipt()] };
-      if (r.files.some((x) => x.kind === "existing")) p.onKeptFilesChanged?.(keptIds(next));
-      return next;
+      return { ...f, receipts: rest.length ? rest : [newReceipt()] };
     });
-    // The menu or notice button that was used is gone with the card.
     requestAnimationFrame(() => {
       const a = document.activeElement;
       if (!a || a === document.body || !a.isConnected) focusAfterRemove(index)()?.focus();
@@ -302,19 +406,18 @@ export function ClaimForm(p: Props) {
     return () => clearTimeout(t);
   }, [ownInput, ownOff, p.draftId, form.departmentCode]);
   const ownFor = (r: UiReceipt) => {
-    const x = ownResults[r.receiptId];
+    const x = ownRef.current[r.receiptId];
     return x && x.sig === ownSig(r) && ownDupReady(r) ? x.res : null;
   };
 
-  // Report the current own-claim notice per card (the review screen shows it next to the [계속 청구] reason).
-  const ownReport = JSON.stringify(form.receipts.map((r) => [r.receiptId, ownFor(r)]));
-  useEffect(() => {
-    p.onOwnDupChange?.(Object.fromEntries(JSON.parse(ownReport) as [string, OwnCheckResult | null][]));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ownReport]);
-
   // 6.9 receipt auto-read: photos are read in the background and fill empty fields (nothing else on screen).
-  useReceiptOcr({ draftId: p.draftId, available: !!p.ocrAvailable, form, setForm });
+  useReceiptOcr({
+    draftId: p.draftId,
+    available: !!p.ocrAvailable,
+    editing: p.editing,
+    form,
+    setForm,
+  });
 
   const problems: FormProblem[] = formProblemList(form, undefined, t);
   if (unavailable.size) {
@@ -327,9 +430,31 @@ export function ClaimForm(p: Props) {
     ? Object.fromEntries(problems.filter((x) => x.target?.startsWith("cl-")).map((x) => [x.target!, x.text]))
     : {};
 
-  function next() {
+  async function next() {
     setShowErrors(true);
-    if (!problems.length) return p.onNext();
+    setVersionMismatch(false);
+    if (!problems.length) {
+      if (activeOps.current || hasCleanupErrors() || reviewCheckActive.current) return;
+      reviewCheckActive.current = true;
+      setChecking(true);
+      const startForm = formRef.current;
+      try {
+        const attachmentState = await getAttachmentState(p.draftId);
+        if (!mounted.current || activeOps.current || hasCleanupErrors()) return;
+        const current = formRef.current;
+        if (!reviewAttachmentsMatch(current, attachmentState)) return setVersionMismatch(true);
+        // A change visible in the form while the server is checking attachments needs a fresh review click.
+        if (current !== startForm && JSON.stringify(toServerForm(current)) !== JSON.stringify(toServerForm(startForm))) return;
+        const ownDup = Object.fromEntries(current.receipts.map((r) => [r.receiptId, ownFor(r)]));
+        p.onNext(current, ownDup, attachmentState);
+      } catch {
+        if (mounted.current) setVersionMismatch(true);
+      } finally {
+        reviewCheckActive.current = false;
+        if (mounted.current) setChecking(false);
+      }
+      return;
+    }
     // Error summary on top + focus on the first field to fix (after the errors are drawn).
     const first = problems.find((x) => x.target) ?? problems[0];
     window.setTimeout(() => {
@@ -364,6 +489,12 @@ export function ClaimForm(p: Props) {
         </Notice>
       )}
       {p.top}
+      {versionMismatch && <Notice tone="warn" live>{t("form.attachmentMismatch")}</Notice>}
+      {attachmentError && (
+        <Notice tone="warn" live action={<Button variant="text" onClick={retryCleanup} disabled={attachmentWork > 0}>{t("c.retry")}</Button>}>
+          {t("form.attachmentReleasePending")}
+        </Notice>
+      )}
 
       <Section title={t("form.category")} aria-label={t("form.category")}>
         <Field label={t("form.committee")} required error={showErrors && !form.committeeCode ? t("prob.committee") : undefined}>
@@ -395,7 +526,7 @@ export function ClaimForm(p: Props) {
           conflicts={conflictsFor(r.receiptId)}
           unavailableItems={unavailable}
           showErrors={showErrors}
-          onChange={(nr) => updateReceipt(r.receiptId, () => nr)}
+          onChange={(update) => updateReceipt(r.receiptId, update)}
           onRemove={() => removeReceipt(r, i)}
           fallbackFocus={focusAfterRemove(i)}
           onMove={(d) => moveReceipt(r.receiptId, (from) => from + d)}
@@ -408,6 +539,9 @@ export function ClaimForm(p: Props) {
           onCardDrop={(after) => dropOn(r.receiptId, after)}
           onCardDragEnd={endDrag}
           onAddFiles={(fs) => addFiles(r.receiptId, fs)}
+          onRetryFile={retryUpload}
+          revision={p.revision}
+          publicDevice={p.publicDevice}
           onRemoveFile={(f) => removeFile(r.receiptId, f)}
           onOpenFile={p.onOpenFile}
           ownDup={ownFor(r)}
@@ -421,7 +555,7 @@ export function ClaimForm(p: Props) {
         </button>
       )}
 
-      <ClaimantSection form={form} onChange={(f) => setForm(f)} email={p.email} errors={claimantErrors} />
+      <ClaimantSection form={form} onChange={({ claimant, payee, payeeOn }) => setForm((f) => ({ ...f, claimant, payee, payeeOn }))} email={p.email} errors={claimantErrors} />
 
       {p.beforeBar}
 
@@ -433,8 +567,8 @@ export function ClaimForm(p: Props) {
           </span>
         }
       >
-        <Button variant="primary" onClick={next}>
-          {p.nextLabel}
+        <Button variant="primary" onClick={() => void next()} disabled={attachmentWork > 0 || checking || attachmentError}>
+          {attachmentWork > 0 || checking ? t("form.attachmentsWorking") : p.nextLabel}
         </Button>
       </BottomBar>
     </div>

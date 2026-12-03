@@ -10,10 +10,6 @@ import {
   fingerprintOf,
   isAutoFilled,
   isOcrBusy,
-  OCR_LOCK_MS,
-  expireLock,
-  releaseLock,
-  startLock,
   koreanDateText,
   markManual,
   markSlow,
@@ -226,50 +222,46 @@ describe("polling, texts, ids", () => {
   });
 });
 
-describe("reading indicator and field lock (6.9.1 읽는 동안, I1 20초 잠금)", () => {
-  const T0 = 100_000;
-  /** Upload of one photo started at T0, finished, start sent at T0 + 3 s. */
-  const uploading = () => startLock(card([photo("s1", "1", { status: "uploading", slotId: undefined })]), T0);
-  const sentAfterUpload = () =>
-    beginRequest(syncPhotos({ ...uploading(), files: [photo("s1", "1")] }), { reqId: "q1", nowMs: T0 + 3000, kind: "start" });
+describe("reading indicator and manual entry (6.9.1)", () => {
+  const sent = () => beginRequest(syncPhotos(card([photo("s1", "1")])), { reqId: "q1", nowMs: 1000, kind: "start" });
 
-  it("locks from the upload start, through the upload and the read, for at most 20 seconds", () => {
-    expect(isOcrBusy(card([photo("s1", "1", { status: "uploading" })]), true, T0)).toBe(false); // no lock started
-    expect(isOcrBusy(uploading(), true, T0)).toBe(true);
-    const sent = sentAfterUpload();
-    expect(isOcrBusy(sent, true, T0 + 3000)).toBe(true);
-    expect(isOcrBusy(sent, true, T0 + OCR_LOCK_MS - 1)).toBe(true);
-    // 20 s from the UPLOAD start (not from the request): released even without an answer.
-    expect(isOcrBusy(sent, true, T0 + OCR_LOCK_MS)).toBe(false);
-    expect(isOcrBusy(expireLock(sent, T0 + OCR_LOCK_MS), true, T0)).toBe(false);
-    expect(expireLock(sent, T0 + 5000)).toBe(sent); // not yet
+  it("indicates pending reading without treating a pending run as applied", () => {
+    const r = sent();
+    expect(isOcrBusy(r, true)).toBe(true);
+    expect(isOcrBusy(r, false)).toBe(false);
+    const pending = applyResponse(r, resp("q1", { status: "pending" }));
+    expect(isOcrBusy(pending, true)).toBe(true);
+    expect(runRefForSubmit(pending)).toBeNull();
+    expect(isOcrBusy(applyResponse(r, resp("q1")), true)).toBe(false);
+    expect(isOcrBusy(applyCallError(r, "q1"), true)).toBe(false);
   });
-  it("releases on the result, a failure, removal, or when the feature is off", () => {
-    const sent = sentAfterUpload();
-    expect(isOcrBusy(applyResponse(sent, resp("q1")), true, T0 + 4000)).toBe(false);
-    expect(isOcrBusy(applyResponse(sent, resp("q1", { status: "unreadable" })), true, T0 + 4000)).toBe(false);
-    expect(isOcrBusy(applyResponse(sent, resp("q1", { status: "limited" })), true, T0 + 4000)).toBe(false);
-    expect(isOcrBusy(applyResponse(sent, resp("q1", { status: "pending" })), true, T0 + 4000)).toBe(true);
-    expect(isOcrBusy(applyCallError(sent, "q1"), true, T0 + 4000)).toBe(false);
-    expect(isOcrBusy(releaseLock(sent), true, T0 + 4000)).toBe(false);
-    expect(isOcrBusy(sent, false, T0 + 4000)).toBe(false);
+
+  it("preserves intentionally cleared fields even when edited before reading starts", () => {
+    const start = card([photo("s1", "1")], { merchant: "Typed" });
+    const cleared = markManual(start, { ...start, merchant: "" });
+    const finished = read(cleared, "q1");
+    expect(finished.merchant).toBe("");
+    expect(finished.receiptAmount).toBe("12.34");
   });
-  it("each photo set has its own deadline; an answer for the older set does not unlock a newer upload", () => {
-    const sent = sentAfterUpload();
-    // A second photo starts uploading at T0 + 10 s: new deadline T0 + 30 s.
-    const second = startLock({ ...sent, files: [...sent.files, photo("s2", "2", { status: "uploading", slotId: undefined })] }, T0 + 10_000);
-    expect(isOcrBusy(second, true, T0 + 25_000)).toBe(true);
-    const oldAnswer = applyResponse(second, resp("q1"));
-    expect(isOcrBusy(oldAnswer, true, T0 + 12_000)).toBe(true);
-    expect(isOcrBusy(oldAnswer, true, T0 + 30_000)).toBe(false);
+
+  it("does not submit an OCR reference when nothing from the response entered the form", () => {
+    const allManual = readCard({ receiptAmount: "10.00", receiptDate: "2026-03-02", merchant: "Store" });
+    expect(allManual.ocr?.phase).toBe("ok");
+    expect(runRefForSubmit(allManual)).toBeNull();
   });
-  it("a late result after the lock ends fills only empty or untouched auto fields", () => {
-    const sent = expireLock(sentAfterUpload(), T0 + OCR_LOCK_MS);
-    const typed = markManual(sent, { ...sent, merchant: "Typed" });
-    const late = applyResponse(typed, resp("q1"));
-    expect(late.merchant).toBe("Typed");
-    expect(late.receiptAmount).toBe("12.34");
-    expect(isAutoFilled(late, "merchant")).toBe(false);
+
+  it("rejects an older generation even if switching attachments left the same final fingerprint", () => {
+    const r = sent();
+    const newer = { ...r, attachmentGeneration: 2 };
+    expect(fingerprintOf(newer)).toBe(fingerprintOf(r));
+    expect(applyResponse(newer, resp("q1"))).toBe(newer);
+  });
+
+  it("ignores a result for the older set while another file is uploading", () => {
+    const r = sent();
+    const next = { ...r, files: [...r.files, photo("s2", "2", { status: "uploading" })] };
+    expect(applyResponse(next, resp("q1"))).toBe(next);
+    expect(runRefForSubmit(next)).toBeNull();
   });
 });
 

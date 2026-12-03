@@ -1,5 +1,5 @@
 // In-page receipt scanner, phase 1 (design.md 8.1 영수증 스캔, Q40). Loaded lazily (ReceiptCard uses
-// React.lazy), so the detection/warp code is only downloaded when someone scans.
+// ScannerEntry). The direct attachment path remains available if the module cannot load.
 // Used for both [영수증 스캔] (camera, `source: "camera"`) and photos picked from the album/files or dropped
 // (`source: "file"`, one scanner per photo; 8.1 사진 (1.14)).
 // Flow per page: a photo → corners found automatically on a small copy (falls back to
@@ -18,6 +18,7 @@ import { trapTab } from "../../../ui/focus";
 import { dist, clampPt, fitBox, fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
 import { detectCorners, exportPage, loadSource, releaseSource, type ScanSource } from "../lib/scanImage";
 import { releaseCanvas } from "../lib/images";
+import { finishTiming, startTiming } from "../../../lib/performance";
 import { useT, type MsgKey } from "../../../i18n";
 
 export const LIVE_SCAN_ENABLED = false;
@@ -25,6 +26,9 @@ export const LIVE_SCAN_ENABLED = false;
 export interface ScannerProps {
   /** The first photo (taken by the card's [영수증 스캔] camera input, or picked/dropped). */
   initialFile: File;
+  initialPreview?: string;
+  receivedAt?: number;
+  onInitialPreview?: () => void;
   /** camera: [다시 찍기] / [다음 장 추가] use the camera; file: [다시 고르기] picks another file. */
   source?: "camera" | "file";
   /** How many pages this receipt can still take (1-3). */
@@ -65,6 +69,14 @@ export default function Scanner(p: ScannerProps) {
   const camRef = useRef<HTMLInputElement>(null);
   const curRef = useRef<Current | null>(null);
   const closed = useRef(false);
+  const generation = useRef(0);
+  const activeUrl = useRef<string | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<{ url: string; receivedAt: number; initial: boolean } | null>(null);
+
+  function freePreview() {
+    if (activeUrl.current) URL.revokeObjectURL(activeUrl.current);
+    activeUrl.current = null;
+  }
   const afterPick = useRef<"replace" | "next">("replace");
   const dialogRef = useRef<HTMLDivElement>(null);
   const topRef = useRef<HTMLElement>(null);
@@ -95,6 +107,8 @@ export default function Scanner(p: ScannerProps) {
     closed.current = false;
     return () => {
       closed.current = true;
+      generation.current++;
+      freePreview();
       releaseSource(curRef.current?.src);
       curRef.current = null;
     };
@@ -107,26 +121,45 @@ export default function Scanner(p: ScannerProps) {
   };
 
   /** `before`: the pages finished so far (passed in, since finishCurrent's setPages is not visible in this closure). */
-  async function acceptPhoto(file: File, before: File[] = pages) {
+  async function acceptPhoto(file: File, before: File[] = pages, initial = false, receivedAt = startTiming()) {
+    const current = ++generation.current;
+    const isCurrent = () => !closed.current && current === generation.current;
+    freePreview();
+    const url = initial && p.initialPreview ? p.initialPreview : URL.createObjectURL(file);
+    if (url !== p.initialPreview) activeUrl.current = url;
+    setPhotoPreview({ url, receivedAt, initial });
     setBusy("sc.corners");
     setNote(null);
+    let src: ScanSource | null = null;
     try {
-      const src = await loadSource(file);
-      if (closed.current) return releaseSource(src);
+      // Let the first preview and processing message paint before the potentially heavy canvas preparation.
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      if (!isCurrent()) return;
+      const decode = startTiming();
+      src = await loadSource(file).finally(() => finishTiming("photo-decode", decode));
+      if (!isCurrent()) return;
+      const detect = startTiming();
       const found = detectCorners(src);
+      finishTiming("photo-corners", detect);
       setCurrent({ src, quad: found ?? fullQuad(src.view.width, src.view.height), detected: !!found, file });
+      src = null; // canvas ownership transferred to curRef
       setView("adjust");
       setNote(found ? null : "sc.noCorners");
     } catch {
-      // The browser cannot decode it here (e.g. HEIC): use the photo as it is; the normal upload path explains.
-      if (!closed.current) p.onDone([...before, file]);
+      // The browser cannot decode it here (e.g. HEIC): the normal attachment path explains which types can be uploaded.
+      if (isCurrent()) p.onDone([...before, file]);
     } finally {
-      if (!closed.current) setBusy(null);
+      releaseSource(src);
+      if (isCurrent()) {
+        freePreview();
+        setPhotoPreview(null);
+        setBusy(null);
+      }
     }
   }
 
   useEffect(() => {
-    void acceptPhoto(p.initialFile);
+    void acceptPhoto(p.initialFile, [], true, p.receivedAt);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -135,11 +168,15 @@ export default function Scanner(p: ScannerProps) {
     if (!c) return pages;
     setBusy("sc.cropping");
     let file: File;
+    const start = startTiming();
     try {
       file = await exportPage(c.src, c.quad, pages.length + 1);
     } catch {
       file = c.file; // could not crop: keep the original photo
+    } finally {
+      finishTiming("photo-export", start);
     }
+    if (closed.current) return pages;
     const next = [...pages, file];
     setPages(next);
     setCurrent(null);
@@ -155,13 +192,14 @@ export default function Scanner(p: ScannerProps) {
   async function onPicked(list: FileList | null) {
     const f = list?.[0];
     if (!f) return;
+    const receivedAt = startTiming();
     const before = afterPick.current === "next" ? await finishCurrent() : pages;
-    await acceptPhoto(f, before);
+    if (!closed.current) await acceptPhoto(f, before, false, receivedAt);
   }
 
   async function done() {
     const files = await finishCurrent();
-    p.onDone(files);
+    if (!closed.current) p.onDone(files);
   }
 
   const camera = (p.source ?? "camera") === "camera";
@@ -180,7 +218,12 @@ export default function Scanner(p: ScannerProps) {
       {note && <p style={{ margin: "0.25rem 0.75rem", color: "#ffd479", fontSize: "0.9rem" }}>{t(note)}</p>}
 
       <div style={stage}>
-        {busy && <p aria-live="polite">{t(busy)}</p>}
+        {busy && (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", width: "100%", height: "100%" }}>
+            <p role="status">{t(busy)}</p>
+            {photoPreview && <img src={photoPreview.url} alt={t("sc.original")} style={{ minHeight: 0, maxWidth: "100%", maxHeight: "85%", objectFit: "contain" }} onLoad={() => photoPreview.initial ? p.onInitialPreview?.() : finishTiming("photo-preview", photoPreview.receivedAt)} />}
+          </div>
+        )}
         {!busy && cur && view === "original" && <CanvasView canvas={cur.src.view} label={t("sc.original")} />}
         {!busy && cur && view === "adjust" && (
           <CornerEditor

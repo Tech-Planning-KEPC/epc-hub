@@ -5,11 +5,11 @@
 //   - Photo strip: 72×96 thumbnails (✕ = "사진 삭제") and two dashed tiles [영수증 스캔] / [사진첩/파일에서 고르기]; above
 //     them one line "AI로 날짜·상호·금액을 추출합니다." + [자세히] (privacy details sheet, 10.4). Every photo goes
 //     through the scanner one by one; PDFs are uploaded as they are. Thumbnails show the greyscale preview (6.11).
-//   - While the photos are read: "영수증을 읽는 중…" and date/merchant/amount locked (max 20 s, I1).
+//   - While the photos are read: "영수증을 읽는 중…" while date, merchant and amount remain editable.
 //   - Deleting the last photo/PDF of a card with values asks first (I8), since the card values are cleared with it.
 //   - 일부만 청구 under the amount, 항목 나누기 under the item: small text buttons; [전액 청구로 되돌리기] / [나누기 취소]
 //     appear in the same place.
-import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { LIMITS } from "@shared/constants";
 import { formatCents, parseDollarsToCents } from "@shared/money";
 import { addDays, pacificDate } from "@shared/time";
@@ -31,24 +31,12 @@ import {
 import { grayPreviewPixels, releaseCanvas } from "../lib/images";
 import { isOcrBusy, markManual } from "../lib/ocrState";
 import { warmOcr } from "../lib/ocrWarm";
-import type { ScannerProps } from "./Scanner";
+import { ScannerEntry } from "./ScannerEntry";
+import { finishTiming, startTiming } from "../../../lib/performance";
 import { useT, type MsgKey } from "../../../i18n";
 import { reasonText } from "../../../i18n/errors";
 
 export { receiptCardDomId };
-
-/**
- * The scanner (detection + warp code) is downloaded only on first use. If the download fails, the photo that was
- * just taken is used as it is (8.1: 실패하면 자르지 않은 사진을 그대로 쓴다).
- */
-const Scanner = lazy<ComponentType<ScannerProps>>(() =>
-  import("./Scanner").catch(() => ({
-    default: function ScannerUnavailable(p: ScannerProps) {
-      useEffect(() => p.onDone([p.initialFile]), []); // eslint-disable-line react-hooks/exhaustive-deps
-      return null;
-    },
-  })),
-);
 
 /** "same_receipt" is a display marker (1.17 ② 보조 판정 "매우 높음"), always together with a same_info kind. */
 export type ConflictKind = "same_file" | "same_file_in_claim" | "same_info" | "same_info_in_claim" | "same_receipt";
@@ -69,7 +57,7 @@ interface Props {
   conflicts: ConflictKind[];
   unavailableItems: Set<string>;
   showErrors: boolean;
-  onChange: (r: UiReceipt) => void;
+  onChange: (update: (r: UiReceipt) => UiReceipt) => void;
   /** Drop the card (the only card is replaced by an empty one). Called after the confirm sheet when needed. */
   onRemove: () => void;
   onMove: (dir: -1 | 1) => void;
@@ -83,6 +71,9 @@ interface Props {
   onCardDragOver?: (after: boolean) => void;
   onCardDrop?: (after: boolean) => void;
   onCardDragEnd?: () => void;
+  onRetryFile?: (f: UiFile) => void;
+  revision?: boolean;
+  publicDevice?: boolean;
   onAddFiles: (files: File[]) => void;
   /** Remove one attachment (the confirm for the last one is done here). */
   onRemoveFile: (f: UiFile) => void;
@@ -91,7 +82,7 @@ interface Props {
   ownDup?: OwnCheckResult | null;
   /** [이 영수증 삭제] in the own-claim notice: drop this card. */
   onDropReceipt?: () => void;
-  /** 6.9.1: auto-read is on (ocrAvailable): the one-line notice, reading indicator and lock. */
+  /** 6.9.1: auto-read is on (ocrAvailable): the one-line notice and reading indicator. */
   ocrHint?: boolean;
   /** Draft id, for the auto-read warm-up ping when a scan or pick starts (6.9.3 깨우기). */
   draftId?: string;
@@ -101,6 +92,7 @@ interface ScanJob {
   id: number;
   file: File;
   source: "camera" | "file";
+  receivedAt: number;
 }
 let scanSeq = 0;
 
@@ -135,11 +127,13 @@ export function ReceiptCard(p: Props) {
   const n = p.index + 1;
   // Changing date, amount or merchant clears [계속 청구] (6.10 처리 흐름 6); the old check result goes stale too.
   // Fields the user changes are never overwritten by auto-read again (6.9.1).
-  const set = (patch: Partial<UiReceipt>) => p.onChange(markManual(r, withOwnDupReset(r, patch)));
+  const set = (patch: Partial<UiReceipt>) => p.onChange((current) => markManual(current, withOwnDupReset(current, patch)));
   const own = p.ownDup ? ownDupNotice(p.ownDup, t) : null;
   const ownKind = p.ownDup?.matches.some((m) => m.strength === "strong") ? "own_strong" : "own_weak";
   const albumRef = useRef<HTMLInputElement>(null);
   const scanRef = useRef<HTMLInputElement>(null);
+  const attachmentArea = useRef<HTMLDivElement>(null);
+  const cameraStarted = useRef<number | null>(null);
   // Photos waiting for the scanner, one at a time ("camera": [영수증 스캔], "file": picked or dropped).
   const [queue, setQueue] = useState<ScanJob[]>([]);
   const [over, setOver] = useState(false);
@@ -149,7 +143,7 @@ export function ReceiptCard(p: Props) {
   const today = pacificDate(new Date());
   const problems = p.showErrors ? receiptProblems(r, today, t) : [];
   const errorOf = (field: string) => problems.find((x) => x.field === field)?.text;
-  // 6.9.1 / I1: while the photos are read, the three fields are locked (at most 20 s) and "읽는 중…" is shown.
+  // The OCR status is informational. Users can edit the fields throughout reading.
   const busy = isOcrBusy(r, !!p.ocrHint);
   const receiptCents = parseDollarsToCents(r.receiptAmount);
   const claimed = claimedCents(r);
@@ -162,6 +156,33 @@ export function ReceiptCard(p: Props) {
   const infoConflict = p.conflicts.includes("same_info") || p.conflicts.includes("same_info_in_claim");
   const id = (s: string) => `${rid}-${s}`;
 
+  useEffect(() => {
+    const area = attachmentArea.current;
+    if (!area) return;
+    let cancelIdle: (() => void) | undefined;
+    const schedule = () => {
+      if (cancelIdle) return;
+      // The warm import never supplies a cached fallback component to the actual scanner entry.
+      const preload = () => { void import("./Scanner").catch(() => undefined); };
+      if ("requestIdleCallback" in window) {
+        const handle = window.requestIdleCallback(preload);
+        cancelIdle = () => window.cancelIdleCallback(handle);
+      } else {
+        const handle = globalThis.setTimeout(preload, 500);
+        cancelIdle = () => globalThis.clearTimeout(handle);
+      }
+    };
+    const observer = typeof IntersectionObserver !== "undefined" ? new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) {
+        schedule();
+        observer?.disconnect();
+      }
+    }) : null;
+    if (observer) observer.observe(area);
+    else schedule();
+    return () => { observer?.disconnect(); cancelIdle?.(); };
+  }, []);
+
   /** Picked or dropped files: PDFs (and other non-images) upload as they are; photos go to the scanner one by one. */
   const pick = (list: FileList | null) => {
     if (!list?.length) return;
@@ -170,7 +191,7 @@ export function ReceiptCard(p: Props) {
     const direct = files.filter((f) => !f.type.startsWith("image/"));
     const photos = files.filter((f) => f.type.startsWith("image/"));
     if (direct.length) p.onAddFiles(direct);
-    if (photos.length) setQueue((q) => [...q, ...photos.map((file) => ({ id: ++scanSeq, file, source: "file" as const }))]);
+    if (photos.length) setQueue((q) => [...q, ...photos.map((file) => ({ id: ++scanSeq, file, source: "file" as const, receivedAt: startTiming() }))]);
   };
   const onDrop = (e: DragEvent) => {
     if (isCardDrag(e)) return; // a card dropped on the file zone: let the card handler below reorder
@@ -259,6 +280,7 @@ export function ReceiptCard(p: Props) {
           {t(CONFLICT_KEY[k])}
         </Notice>
       ))}
+      {r.ocrAckReset && <Notice tone="info" live>{t("form.ownAckReset")}</Notice>}
       {own && (
         <Notice tone={own.ask ? "warn" : "info"} className={own.ask ? "own-dup-notice ask" : "own-dup-notice"} live>
           {own.lines.map((line) => (
@@ -267,7 +289,7 @@ export function ReceiptCard(p: Props) {
           {own.ask && !r.duplicateAck && (
             <div className="row notice-actions">
               <Button onClick={() => p.onDropReceipt?.()}>{t("rc.delete")}</Button>
-              <Button onClick={() => set({ duplicateAck: { kind: ownKind, reason: "" } })}>{t("rc.keep")}</Button>
+              <Button onClick={() => set({ duplicateAck: { kind: ownKind, reason: "" }, ocrAckReset: false })}>{t("rc.keep")}</Button>
             </div>
           )}
         </Notice>
@@ -315,6 +337,7 @@ export function ReceiptCard(p: Props) {
       <div
         id={id("files")}
         tabIndex={-1}
+        ref={attachmentArea}
         className={`photo-strip receipt-files${over ? " over" : ""}`}
         onDragOver={(e) => {
           if (isCardDrag(e) || !canAddFile) return;
@@ -327,19 +350,23 @@ export function ReceiptCard(p: Props) {
         {r.files.map((f, i) => {
           const photo = f.kind === "new" && f.previewUrl && f.contentType.startsWith("image/");
           return (
-            <div key={f.key} className="file-thumb">
-              <button type="button" className="thumb-open" onClick={() => p.onOpenFile(f)} disabled={f.status !== "done"} aria-label={t("rc.viewFile", { n: i + 1 })}>
+            <div key={f.key} className="file-thumb" data-upload-status={f.status}>
+              <button type="button" className="thumb-open" onClick={() => p.onOpenFile(f)} disabled={f.status !== "done" && !f.previewUrl} aria-label={t("rc.viewFile", { n: i + 1 })}>
                 {photo ? (
                   <GrayPreview src={f.previewUrl!} maxSide={192} label={t("rc.grayPreview")} />
                 ) : (
                   <span className="thumb-kind">
                     <Icon name="file" />
-                    {f.contentType === "application/pdf" ? "PDF" : t("rc.photo")}
+                    {f.contentType === "application/pdf" ? <span title={f.filename} style={{ overflow: "hidden", maxWidth: "100%", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.filename ?? "PDF"}</span> : t("rc.photo")}
                   </span>
                 )}
               </button>
-              {f.status === "uploading" && <span className="thumb-status">{t("rc.uploading")}</span>}
-              {f.status === "error" && <span className="thumb-status error">{t("rc.error")}</span>}
+              {f.status === "uploading" && <span className="thumb-status">{f.progress ? t("rc.uploadProgress", { percent: f.progress }) : t("rc.uploading")}</span>}
+              {f.status === "error" && (
+                <span className="thumb-status error">
+                  {p.onRetryFile ? <Button variant="text" className="small-text" onClick={() => p.onRetryFile?.(f)}>{t("rc.retryUpload")}</Button> : t("rc.error")}
+                </span>
+              )}
               <button type="button" className="thumb-remove" aria-label={t("rc.removePhoto")} onClick={() => removeFile(f)}>
                 <Icon name="x" />
               </button>
@@ -359,7 +386,9 @@ export function ReceiptCard(p: Props) {
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 e.target.value = "";
-                if (f) setQueue((q) => [...q, { id: ++scanSeq, file: f, source: "camera" }]);
+                if (cameraStarted.current !== null) finishTiming("camera-picker", cameraStarted.current);
+                cameraStarted.current = null;
+                if (f) setQueue((q) => [...q, { id: ++scanSeq, file: f, source: "camera", receivedAt: startTiming() }]);
               }}
             />
             <button
@@ -368,6 +397,7 @@ export function ReceiptCard(p: Props) {
               aria-label={t("rc.scan")}
               onClick={() => {
                 warmOcr(p.draftId, !!p.ocrHint);
+                cameraStarted.current = startTiming();
                 scanRef.current?.click();
               }}
             >
@@ -407,14 +437,14 @@ export function ReceiptCard(p: Props) {
         </p>
       )}
 
-      <div className="receipt-fields" aria-busy={busy || undefined}>
+      <div className="receipt-fields" data-reading={busy || undefined}>
         <div className="date-amount">
           <Field label={t("rc.date")} error={errorOf("receiptDate")} hint={old ? t("rc.oldHint") : undefined} required>
-            <input id={id("date")} type="date" max={today} value={r.receiptDate} disabled={busy} onChange={(e) => set({ receiptDate: e.target.value })} />
+            <input id={id("date")} data-ocr-receipt={rid} type="date" max={today} value={r.receiptDate} onChange={(e) => set({ receiptDate: e.target.value })} />
           </Field>
           <div className="amount-block">
             <Field label={t("rc.amount")} error={errorOf("receiptAmount")} required>
-              <input id={id("amount")} inputMode="decimal" placeholder="0.00" value={r.receiptAmount} disabled={busy} onChange={(e) => set({ receiptAmount: e.target.value })} />
+              <input id={id("amount")} data-ocr-receipt={rid} inputMode="decimal" placeholder="0.00" value={r.receiptAmount} onChange={(e) => set({ receiptAmount: e.target.value })} />
             </Field>
             {!r.partial ? (
               <Button
@@ -447,15 +477,16 @@ export function ReceiptCard(p: Props) {
           <Field label={t("rc.merchant")} error={errorOf("merchant")} required={!r.noMerchant}>
             <input
               id={id("merchant")}
+              data-ocr-receipt={rid}
               value={r.noMerchant ? "" : r.merchant}
-              disabled={busy || r.noMerchant}
+              disabled={r.noMerchant}
               maxLength={LIMITS.merchantMaxLen}
               placeholder={t("rc.merchantPh")}
               onChange={(e) => set({ merchant: e.target.value })}
             />
           </Field>
           <label className="row no-merchant">
-            <input type="checkbox" checked={r.noMerchant} disabled={busy} onChange={(e) => set({ noMerchant: e.target.checked })} />
+            <input type="checkbox" checked={r.noMerchant} onChange={(e) => set({ noMerchant: e.target.checked })} />
             {t("rc.noMerchant")}
           </label>
         </div>
@@ -542,19 +573,20 @@ export function ReceiptCard(p: Props) {
       </div>
 
       {job && (
-        <Suspense fallback={<p role="status" className="muted">{t("rc.scannerLoading")}</p>}>
-          <Scanner
-            key={job.id}
-            initialFile={job.file}
-            source={job.source}
-            maxPages={Math.max(1, room)}
-            onDone={(files) => {
-              if (files.length) p.onAddFiles(files.slice(0, Math.max(0, room)));
-              nextJob();
-            }}
-            onClose={() => setQueue([])}
-          />
-        </Suspense>
+        <ScannerEntry
+          key={job.id}
+          initialFile={job.file}
+          source={job.source}
+          receivedAt={job.receivedAt}
+          revision={!!p.revision}
+          publicDevice={!!p.publicDevice}
+          maxPages={Math.max(1, room)}
+          onDone={(files) => {
+            if (files.length) p.onAddFiles(files.slice(0, Math.max(0, room)));
+            nextJob();
+          }}
+          onClose={() => setQueue([])}
+        />
       )}
 
       <Sheet
