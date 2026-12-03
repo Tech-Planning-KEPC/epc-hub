@@ -1,12 +1,12 @@
 // Scheduled cleanup (9.11 정리, 11장): cleanupAuthAccounts and cleanupAnonymousUsers.
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { logger } from "firebase-functions/v2";
 import type { UserRecord } from "firebase-admin/auth";
 import { REGION, TIME_ZONE } from "../shared/constants";
 import { addDays, pacificDate } from "../shared/time";
 import { auth, db, FieldValue, Timestamp } from "../lib/firebase";
 import { enqueueMail } from "../lib/mailEvents";
 import { loginEmailFor } from "../lib/session";
-import { LINK_SIGNING_KEY } from "../lib/links";
 import { adminsRef, attemptUidRef, authAccountRef, getUserTx, opRef, userRef, type CredentialAttempt, type CredentialOpDoc } from "./model";
 import { authOps } from "./authOps";
 import { disableRetiredLogin } from "./revoke";
@@ -211,32 +211,42 @@ export async function runCleanupAuthAccounts(opts: { nowMs?: number; full?: bool
  * open draft (re-checked right before each delete). Firebase's own anonymous auto-delete stays OFF.
  */
 export async function runCleanupAnonymousUsers(opts: { nowMs?: number } = {}): Promise<{ deleted: number; kept: number }> {
+  let deleted = 0;
+  let kept = 0;
+  let pageToken: string | null = null;
+  do {
+    const r = await cleanupAnonymousUsersPage({ nowMs: opts.nowMs, pageToken, pageSize: 1000 });
+    deleted += r.deleted;
+    kept += r.kept;
+    pageToken = r.nextPageToken;
+  } while (pageToken);
+  return { deleted, kept };
+}
+
+/** One Auth user page of the anonymous cleanup (cleanupJobs step with a resume point, 7.5.1 E). */
+export async function cleanupAnonymousUsersPage(opts: { nowMs?: number; pageToken?: string | null; pageSize?: number }): Promise<{ deleted: number; kept: number; nextPageToken: string | null }> {
   const nowMs = opts.nowMs ?? Date.now();
   let deleted = 0;
   let kept = 0;
-  let pageToken: string | undefined;
-  do {
-    const page = await auth.listUsers(1000, pageToken);
-    for (const u of page.users) {
-      if (!isAnonymousUser(u)) continue;
-      if (nowMs - lastActivityMs(u) < ANON_IDLE_DAYS * 86400_000) continue;
-      if (await hasOpenDraft(u.uid, nowMs)) {
-        kept++;
-        continue;
-      }
-      // Re-check right before deleting (9.11): the user may have come back and opened a draft meanwhile.
-      const fresh = await auth.getUser(u.uid).catch(() => null);
-      if (!fresh || !isAnonymousUser(fresh) || nowMs - lastActivityMs(fresh) < ANON_IDLE_DAYS * 86400_000) continue;
-      if (await hasOpenDraft(u.uid, nowMs)) {
-        kept++;
-        continue;
-      }
-      await authOps.deleteLoginUser(u.uid);
-      deleted++;
+  const page = await auth.listUsers(opts.pageSize ?? 1000, opts.pageToken ?? undefined);
+  for (const u of page.users) {
+    if (!isAnonymousUser(u)) continue;
+    if (nowMs - lastActivityMs(u) < ANON_IDLE_DAYS * 86400_000) continue;
+    if (await hasOpenDraft(u.uid, nowMs)) {
+      kept++;
+      continue;
     }
-    pageToken = page.pageToken;
-  } while (pageToken);
-  return { deleted, kept };
+    // Re-check right before deleting (9.11): the user may have come back and opened a draft meanwhile.
+    const fresh = await auth.getUser(u.uid).catch(() => null);
+    if (!fresh || !isAnonymousUser(fresh) || nowMs - lastActivityMs(fresh) < ANON_IDLE_DAYS * 86400_000) continue;
+    if (await hasOpenDraft(u.uid, nowMs)) {
+      kept++;
+      continue;
+    }
+    await authOps.deleteLoginUser(u.uid);
+    deleted++;
+  }
+  return { deleted, kept, nextPageToken: page.pageToken ?? null };
 }
 
 const lastActivityMs = (u: UserRecord) =>
@@ -259,12 +269,15 @@ export async function hasOpenDraft(uid: string, nowMs: number = Date.now()): Pro
   });
 }
 
-const scheduleOpts = { region: REGION, timeZone: TIME_ZONE, secrets: [LINK_SIGNING_KEY], timeoutSeconds: 540 };
+const scheduleOpts = { region: REGION, timeZone: TIME_ZONE, timeoutSeconds: 60 };
 
+// 1.20 (7.5, 7.5.1 E): both steps now run inside cleanupJobs (jobs/cleanupRun.ts) with per-step progress records.
+// TODO(1.20 F step 3): delete these two schedules in the follow-up deploy (jobs/transition.ts). Until then they are
+// deliberate no-ops so the same cleanup never runs under two schedulers.
 export const cleanupAuthAccounts = onSchedule({ ...scheduleOpts, schedule: "every day 03:30" }, async () => {
-  await runCleanupAuthAccounts();
+  logger.info("cleanupAuthAccounts: no-op, runs as a cleanupJobs step since 1.20");
 });
 
 export const cleanupAnonymousUsers = onSchedule({ ...scheduleOpts, schedule: "every day 04:00" }, async () => {
-  await runCleanupAnonymousUsers();
+  logger.info("cleanupAnonymousUsers: no-op, runs as a cleanupJobs step since 1.20");
 });

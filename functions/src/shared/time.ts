@@ -54,3 +54,18 @@ export function pacificMidnightMs(date: string): number {
 export function redirectEndsAtMs(endsOn: string | null | undefined): number | null {
   return endsOn ? pacificMidnightMs(addDays(endsOn, 1)) : null;
 }
+
+/**
+ * UTC milliseconds of a Pacific wall-clock time on a "YYYY-MM-DD" date (DST-safe for times that exist on that day,
+ * i.e. anything outside 02:00-03:00 on the spring-forward day).
+ */
+export function pacificWallClockMs(date: string, hour: number, minute = 0): number {
+  if (!isValidDateString(date)) throw new Error("invalid date");
+  const [y, m, d] = date.split("-").map(Number);
+  const want = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  for (const off of [7, 8]) {
+    const t = Date.UTC(y, m - 1, d, hour + off, minute);
+    if (pacificDate(new Date(t)) === date && pacificHourMinute(t) === want) return t;
+  }
+  throw new Error("pacific wall clock time not found");
+}

@@ -10,6 +10,7 @@
 import { z } from "zod";
 import type { CallableRequest } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { logger } from "firebase-functions/v2";
 import { FieldPath, type Timestamp as Ts } from "firebase-admin/firestore";
 import { defineCallable } from "../lib/callable";
 import { db, FieldValue } from "../lib/firebase";
@@ -301,9 +302,11 @@ export async function runExpireAdminSetPasswords(nowMs = Date.now()): Promise<{ 
   return { retired };
 }
 
+// 1.20 (7.5.1 E): runs as the "adminSetPasswords" step of cleanupJobs. TODO(1.20 F step 3): delete this schedule in
+// the follow-up deploy (jobs/transition.ts); until then it is a no-op so the step never runs under two schedulers.
 export const expireAdminSetPasswords = onSchedule(
-  { region: REGION, timeZone: TIME_ZONE, secrets: [LINK_SIGNING_KEY], timeoutSeconds: 540, schedule: "every day 03:45" },
+  { region: REGION, timeZone: TIME_ZONE, timeoutSeconds: 60, schedule: "every day 03:45" },
   async () => {
-    await runExpireAdminSetPasswords();
+    logger.info("expireAdminSetPasswords: no-op, runs as a cleanupJobs step since 1.20");
   },
 );

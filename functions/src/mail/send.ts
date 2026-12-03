@@ -14,8 +14,11 @@ import { classifySendError, nextAttemptAfter } from "./retry";
 import { planCodeScrub, TERMINAL_JOB_STATUSES } from "./scrub";
 import { hasTemplate, template, type TemplateCtx } from "./templates";
 import { getTransportFactory } from "./transport";
+import { intentMatches, newIntent, QUEUE, scheduleIntent, type Intent } from "../lib/tasks";
 
 export const LEASE_MS = 5 * 60_000;
+/** The lease_check intent runs this long after the lease expires (7.5: "선점 만료 1분 뒤 확인"). */
+export const LEASE_CHECK_DELAY_MS = 60_000;
 export const DAILY_WARNING_THRESHOLD = 1000;
 
 const CLAIMANT_PURPOSES: Record<string, ClaimLinkPurpose[]> = {
@@ -27,28 +30,38 @@ const CLAIMANT_PURPOSES: Record<string, ClaimLinkPurpose[]> = {
   claim_restored: ["view", "edit", "cancel"],
 };
 
-const jobRef = (id: string) => db.doc(`mailJobs/${id}`);
+export const jobRef = (id: string) => db.doc(`mailJobs/${id}`);
 
 export type ProcessOutcome = "sent" | "retry" | "failed" | "cancelled" | "not_leased" | "lease_lost";
 
-/** Take the lease if the job is due (or `force`). Returns the lease id or null. */
-async function lease(jobId: string, force: boolean): Promise<{ leaseId: string; job: JobDoc } | null> {
+/**
+ * Take the lease if the job is due (or `force`). Returns the lease id or null.
+ * The lease transaction also writes the lease_check intent (7.5.1 A): expiry + 1 min. It replaces any earlier intent,
+ * so an older mail_send task arriving later finds a different gen and does nothing.
+ * With `intentGen`, the job must still carry that mail_send intent (a task executor).
+ */
+async function lease(jobId: string, opts: { force?: boolean; intentGen?: number }): Promise<{ leaseId: string; job: JobDoc; intent: Intent } | null> {
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(jobRef(jobId));
-    const job = snap.data() as (JobDoc & { nextAttemptAt?: Timestamp | null }) | undefined;
+    const job = snap.data() as (JobDoc & { nextAttemptAt?: Timestamp | null; intentGen?: number }) | undefined;
     if (!job) return null;
     if (!["queued", "retry", "unknown"].includes(job.status)) return null;
-    const due = !job.nextAttemptAt || job.nextAttemptAt.toMillis() <= Date.now();
-    if (!due && !force) return null;
+    if (opts.intentGen !== undefined && !intentMatches(job, "mail_send", opts.intentGen)) return null;
+    const nowMs = Date.now();
+    const due = !job.nextAttemptAt || job.nextAttemptAt.toMillis() <= nowMs;
+    if (!due && !opts.force) return null;
     const leaseId = randomId(12);
+    const expMs = nowMs + LEASE_MS;
+    const ni = newIntent(job.intentGen, "lease_check", expMs + LEASE_CHECK_DELAY_MS, leaseId);
     tx.update(jobRef(jobId), {
       status: "sending",
       leaseId,
-      leaseExpiresAt: Timestamp.fromMillis(Date.now() + LEASE_MS),
+      leaseExpiresAt: Timestamp.fromMillis(expMs),
       attempts: FieldValue.increment(1),
+      ...ni,
       updatedAt: FieldValue.serverTimestamp(),
     });
-    return { leaseId, job: { ...job, attempts: (job.attempts ?? 0) + 1 } };
+    return { leaseId, job: { ...job, attempts: (job.attempts ?? 0) + 1 }, intent: ni.intent };
   });
 }
 
@@ -58,11 +71,15 @@ type Result =
   | { status: "failed"; code: string }
   | { status: "retry"; code: string; at: Date };
 
-/** Write the result only if our lease is still in place (another worker may have reclaimed an expired lease). */
-async function finish(jobId: string, leaseId: string, job: JobDoc, r: Result): Promise<boolean> {
+/**
+ * Write the result only if our lease is still in place (another worker may have reclaimed an expired lease).
+ * `retry` writes the mail_send intent at the backoff time in the same transaction (7.5.1 A); the task is enqueued
+ * by the caller after commit. Final states clear the intent (intentGen stays).
+ */
+async function finish(jobId: string, leaseId: string, job: JobDoc, r: Result): Promise<{ ok: boolean; intent: Intent | null }> {
   return db.runTransaction(async (tx) => {
-    const cur = (await tx.get(jobRef(jobId))).data() as JobDoc | undefined;
-    if (!cur || cur.status !== "sending" || cur.leaseId !== leaseId) return false;
+    const cur = (await tx.get(jobRef(jobId))).data() as (JobDoc & { intentGen?: number }) | undefined;
+    if (!cur || cur.status !== "sending" || cur.leaseId !== leaseId) return { ok: false, intent: null };
 
     const today = pacificDate(new Date());
     const counterRef = db.doc(`counters/mail-sent-${today}`);
@@ -77,7 +94,8 @@ async function finish(jobId: string, leaseId: string, job: JobDoc, r: Result): P
       TERMINAL_JOB_STATUSES.has(r.status) ? planCodeScrub(tx, job.type, job.eventId, jobId) : Promise.resolve(null),
     ]);
 
-    const base = { leaseId: null, leaseExpiresAt: null, updatedAt: FieldValue.serverTimestamp() };
+    const base = { leaseId: null, leaseExpiresAt: null, intent: null, updatedAt: FieldValue.serverTimestamp() };
+    let nextIntent: Intent | null = null;
     if (r.status === "sent") {
       tx.update(jobRef(jobId), { ...base, status: "sent", sentAt: FieldValue.serverTimestamp(), nextAttemptAt: null, lastError: null });
       const prev = Number(counter?.get("count") ?? 0);
@@ -90,7 +108,9 @@ async function finish(jobId: string, leaseId: string, job: JobDoc, r: Result): P
     } else if (r.status === "failed") {
       tx.update(jobRef(jobId), { ...base, status: "failed", nextAttemptAt: null, lastError: r.code });
     } else {
-      tx.update(jobRef(jobId), { ...base, status: "retry", nextAttemptAt: Timestamp.fromDate(r.at), lastError: r.code });
+      const ni = newIntent(cur.intentGen, "mail_send", r.at.getTime());
+      nextIntent = ni.intent;
+      tx.update(jobRef(jobId), { ...base, ...ni, status: "retry", nextAttemptAt: Timestamp.fromDate(r.at), lastError: r.code });
     }
 
     // Test mail of a pending sender change: record its outcome on the pending change (same change id only).
@@ -102,7 +122,7 @@ async function finish(jobId: string, leaseId: string, job: JobDoc, r: Result): P
     }
     // Last open job of a code mail is done: remove the code from the event.
     scrub?.();
-    return true;
+    return { ok: true, intent: nextIntent };
   });
 }
 
@@ -191,14 +211,29 @@ function senderFor(job: JobDoc, ctx: SendContext): SenderConfig | null {
 }
 
 /**
- * Process one job: lease → recheck → send → record. Safe to call concurrently (trigger, worker, admin retry):
- * only the lease holder sends, and only a matching lease id may write the result.
+ * Process one job: lease → recheck → send → record. Safe to call concurrently (trigger, worker, tasks, sweep, admin
+ * retry): only the lease holder sends, and only a matching lease id may write the result.
+ * `intentGen`: called by a mail_send intent executor; leases only while the job still carries that intent.
  */
-export async function processJob(jobId: string, opts: { force?: boolean } = {}): Promise<ProcessOutcome> {
-  const l = await lease(jobId, !!opts.force);
+export async function processJob(jobId: string, opts: { force?: boolean; intentGen?: number } = {}): Promise<ProcessOutcome> {
+  const l = await lease(jobId, opts);
   if (!l) return "not_leased";
-  const { leaseId, job } = l;
-  const done = async (r: Result): Promise<ProcessOutcome> => ((await finish(jobId, leaseId, job, r)) ? r.status : "lease_lost");
+  // After the lease commit: the lease_check task (expiry + 1 min) recovers a send cut off part-way (7.5).
+  const leaseCheck = scheduleIntent(jobRef(jobId), QUEUE.mail, l.intent);
+  try {
+    return await sendLeased(jobId, l.leaseId, l.job);
+  } finally {
+    await leaseCheck;
+  }
+}
+
+async function sendLeased(jobId: string, leaseId: string, job: JobDoc): Promise<ProcessOutcome> {
+  const done = async (r: Result): Promise<ProcessOutcome> => {
+    const f = await finish(jobId, leaseId, job, r);
+    if (!f.ok) return "lease_lost";
+    if (f.intent) await scheduleIntent(jobRef(jobId), QUEUE.mail, f.intent);
+    return r.status;
+  };
   const failOrRetry = (code: string, permanent = false): Promise<ProcessOutcome> => {
     const at = permanent ? null : nextAttemptAfter(job.attempts, new Date());
     return done(at ? { status: "retry", code, at } : { status: "failed", code: permanent ? code : `${code}_retries_exhausted` });

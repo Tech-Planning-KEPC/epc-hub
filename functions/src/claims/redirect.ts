@@ -21,14 +21,17 @@
 // period, redirectHistory/{deptCode}_{redirectVersion}, created when a redirect is set, closed when it is
 // changed/cleared. movedCount / routedCount / returnedCount count claims moved, routed at submit, and returned.
 import { z } from "zod";
-import type { Transaction } from "firebase-admin/firestore";
+import type { QueryDocumentSnapshot, Transaction } from "firebase-admin/firestore";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { onTaskDispatched } from "firebase-functions/v2/tasks";
 import { logger } from "firebase-functions/v2";
 import { REGION, TIME_ZONE } from "../shared/constants";
 import type { Committee, Department, LeaderRedirect, MailRecipient, UserAccount } from "../shared/types";
 import { isValidReason } from "../shared/claimRules";
-import { addDays, isValidDateString, pacificDate, redirectEndsAtMs } from "../shared/time";
+import { addDays, isValidDateString, pacificDate, pacificWallClockMs, redirectEndsAtMs } from "../shared/time";
+import { intentMatches, intentOf, newIntent, QUEUE, scheduleIntent, type Intent } from "../lib/tasks";
+import { RUNTIME_SA, MAIL_SEND_SA } from "../lib/serviceAccounts";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
 import { actorOf, recheckStaffInTx, requireStaff } from "../lib/session";
@@ -64,6 +67,10 @@ export interface RedirectMove {
   moved: number;
   createdAt: unknown;
   setBy: { accountId: string; authUid: string };
+  /** 7.5.1 D: last claim id handled (resume point) and the redirect_resume intent. */
+  cursor?: string | null;
+  intentGen?: number;
+  intent?: Intent | null;
 }
 
 /** 9.14.10 F 되돌리기: one per release with return. Id = `${deptCode}_${releaseVersion}` (the release op id). */
@@ -84,9 +91,14 @@ export interface RedirectReturn {
   /** Claims left with the target because the original account was not processable. */
   keptOriginalUnavailable: number;
   createdAt: unknown;
+  cursor?: string | null;
+  intentGen?: number;
+  intent?: Intent | null;
 }
 
 const deptRef = (code: string) => db.doc(`departments/${code}`);
+/** Service accounts that enqueue tasks (and mint their OIDC tokens): invoker on the task functions. */
+const TASK_INVOKERS = [RUNTIME_SA, MAIL_SEND_SA].filter((x): x is string => !!x);
 export const redirectMoveId = (deptCode: string, version: number) => `${deptCode}_${version}`;
 export const redirectReturnId = (deptCode: string, releaseVersion: number) => `${deptCode}_${releaseVersion}`;
 
@@ -237,7 +249,7 @@ export async function readReleaseTx(tx: Transaction, dept: Department | undefine
 export function applyRelease(
   tx: Transaction,
   x: ReleaseReads,
-  opts: { endKind: RedirectEndKind; by: ReleaseBy; reason?: string | null; returnMoved: boolean },
+  opts: { endKind: RedirectEndKind; by: ReleaseBy; reason?: string | null; returnMoved: boolean; notBeforeMs?: number | null },
 ): { redirectVersion: number; returnId: string | null } {
   const dept = x.dept;
   const r = dept.redirect;
@@ -265,6 +277,9 @@ export function applyRelease(
       returned: 0,
       keptOriginalUnavailable: 0,
       createdAt: FieldValue.serverTimestamp(),
+      cursor: null,
+      // 7.5.1 A: safety-net intent written with the op; cleared when the op finishes (the trigger normally does it).
+      ...newIntent(0, "redirect_resume", Date.now() + RESUME_DELAY_MS),
     };
     tx.set(db.doc(`redirectReturns/${returnId}`), ret);
   }
@@ -301,6 +316,8 @@ export function applyRelease(
         returnMoved: opts.returnMoved,
         reason: opts.reason ?? null,
       },
+      // 7.5.1 D: an expiry released at midnight is announced at 08:00 PT (the permission change is immediate).
+      notBefore: opts.notBeforeMs ?? null,
     });
   }
   // 9.14.10 F: the target can no longer process and the original cannot either → chair/admins must act.
@@ -367,7 +384,7 @@ export const setLeaderRedirectDef = defineCallable(
     if (data.toDeptCode && data.endsOn) checkEndsOn(data.endsOn, nowMs);
     const s = await requireStaff(req, { types: ["chair", "admin"] });
 
-    return db.runTransaction(async (tx) => {
+    const out = await db.runTransaction(async (tx) => {
       const dSnap = await tx.get(deptRef(data.deptCode));
       const dept = dSnap.data() as Department | undefined;
       if (!dept) notFound("department_not_found");
@@ -475,6 +492,8 @@ export const setLeaderRedirectDef = defineCallable(
           moved: 0,
           createdAt: FieldValue.serverTimestamp(),
           setBy: { accountId: s.accountId, authUid: s.uid },
+          cursor: null,
+          ...newIntent(0, "redirect_resume", Date.now() + RESUME_DELAY_MS),
         };
         tx.create(db.doc(`redirectMoves/${moveId}`), move);
       }
@@ -507,49 +526,133 @@ export const setLeaderRedirectDef = defineCallable(
       }
       return { redirectVersion: version, moveId, returnId: null as string | null };
     });
+    // After the commit (7.5.1 A): enqueue the safety-net resume task of the op this change created.
+    if (out.moveId) await scheduleRedirectOp("redirectMoves", out.moveId);
+    if (out.returnId) await scheduleRedirectOp("redirectReturns", out.returnId);
+    return out;
   },
 );
 
 // ---------------------------------------------------------------------------------------------------------
-// Worker: move claims waiting on the original leader account to the redirect target (6.3).
+// Workers: move waiting claims to the target (6.3) / return them on release (9.14.1, 9.14.10 F).
+// One driver for both (7.5, 7.5.1 D): pages through the claims assigned to the op's `fromAccountId`, one transaction
+// per claim, saving the resume point (cursor) and counts after every page. When it cannot finish (time budget,
+// error), it writes a redirect_resume intent 5 minutes later in a transaction and enqueues it after the commit
+// (redirectMoves queue, id `{opId}-redirect_resume-{gen}`), bound to the op id + its redirectVersion.
 
 const MOVE_PAGE = 50;
+/** Resume a move/return this long after it was interrupted (7.5). */
+export const RESUME_DELAY_MS = 5 * 60_000;
+/** Work budget of one run (functions time out at 540 s). */
+export const REDIRECT_RUN_BUDGET_MS = 480_000;
+
+export type OpCollection = "redirectMoves" | "redirectReturns";
+export type OpRunStatus = RedirectMove["status"] | "interrupted" | "stale";
+
+export interface OpRunOpts {
+  /** Stop (and schedule a resume) once this instant passes. Default: now + 480 s. */
+  deadlineMs?: number;
+  /** Stop after this many claims (tests, batching). */
+  maxClaims?: number;
+  /** Called by a redirect_resume executor: run only while the op still carries this intent gen. */
+  intentGen?: number;
+}
+
+type OpDoc = (RedirectMove | RedirectReturn) & { fromAccountId: string; redirectVersion: number };
+
+/** Enqueue the op's current intent (if any) after a commit. */
+export async function scheduleRedirectOp(col: OpCollection, id: string): Promise<void> {
+  const ref = db.doc(`${col}/${id}`);
+  const d = (await ref.get()).data();
+  const i = intentOf(d);
+  if (i) await scheduleIntent(ref, QUEUE.redirect, i, { redirectVersion: d!.redirectVersion ?? null });
+}
+
+/** Write a resume intent (5 min) on an unfinished op, then enqueue it. */
+async function interruptOp(col: OpCollection, id: string, why: string): Promise<void> {
+  const ref = db.doc(`${col}/${id}`);
+  const intent = await db.runTransaction(async (tx) => {
+    const cur = (await tx.get(ref)).data() as OpDoc | undefined;
+    if (!cur || cur.status === "done" || cur.status === "superseded") return null;
+    const ni = newIntent(cur.intentGen, "redirect_resume", Date.now() + RESUME_DELAY_MS);
+    tx.update(ref, { ...ni, interruptedAt: FieldValue.serverTimestamp(), interruptReason: why.slice(0, 200) });
+    return { intent: ni.intent, redirectVersion: cur.redirectVersion };
+  });
+  if (intent) await scheduleIntent(ref, QUEUE.redirect, intent.intent, { redirectVersion: intent.redirectVersion });
+}
+
+async function driveOp<R extends string>(
+  col: OpCollection,
+  id: string,
+  opts: OpRunOpts,
+  perClaim: (doc: QueryDocumentSnapshot, op: OpDoc) => Promise<R | "superseded">,
+  fields: Partial<Record<R, string>>,
+): Promise<{ status: OpRunStatus; counts: Partial<Record<R, number>> }> {
+  const ref = db.doc(`${col}/${id}`);
+  const op = (await ref.get()).data() as OpDoc | undefined;
+  const counts: Partial<Record<R, number>> = {};
+  if (!op || op.status === "done" || op.status === "superseded") return { status: op?.status ?? "done", counts };
+  if (opts.intentGen !== undefined && !intentMatches(op, "redirect_resume", opts.intentGen)) return { status: "stale", counts };
+  await ref.update({ status: "running" });
+  const deadline = opts.deadlineMs ?? Date.now() + REDIRECT_RUN_BUDGET_MS;
+  let cursor: string | null = op.cursor ?? null;
+  let processed = 0;
+
+  const flush = async (page: Partial<Record<R, number>>, extra: Record<string, unknown> = {}) => {
+    const upd: Record<string, unknown> = { cursor, ...extra };
+    for (const [k, f] of Object.entries(fields) as [R, string][]) if (page[k]) upd[f] = FieldValue.increment(page[k]!);
+    await ref.update(upd);
+  };
+
+  try {
+    for (;;) {
+      let q = db.collection("claims").where("currentAssigneeIds", "array-contains", op.fromAccountId).orderBy("__name__").limit(MOVE_PAGE);
+      if (cursor) q = q.startAfter(cursor);
+      const page = await q.get();
+      if (page.empty) break;
+      const pageCounts: Partial<Record<R, number>> = {};
+      let stopped = false;
+      for (const doc of page.docs) {
+        if (Date.now() >= deadline || (opts.maxClaims !== undefined && processed >= opts.maxClaims)) {
+          stopped = true;
+          break;
+        }
+        const r = await perClaim(doc, op);
+        processed++;
+        if (r === "superseded") {
+          // The redirect changed (release, new delegation, expiry): this op ends; a newer op continues on its own terms.
+          await flush(pageCounts, { status: "superseded", intent: null, finishedAt: FieldValue.serverTimestamp() });
+          return { status: "superseded", counts };
+        }
+        pageCounts[r] = (pageCounts[r] ?? 0) + 1;
+        counts[r] = (counts[r] ?? 0) + 1;
+        cursor = doc.id;
+      }
+      await flush(pageCounts);
+      if (stopped) {
+        await interruptOp(col, id, "budget");
+        return { status: "interrupted", counts };
+      }
+      if (page.size < MOVE_PAGE) break;
+    }
+  } catch (e) {
+    logger.warn("redirect op interrupted", { col, id, error: e instanceof Error ? e.message : String(e) });
+    await interruptOp(col, id, e instanceof Error ? e.message : String(e)).catch(() => undefined);
+    return { status: "interrupted", counts };
+  }
+  await ref.update({ status: "done", intent: null, finishedAt: FieldValue.serverTimestamp() });
+  return { status: "done", counts };
+}
 
 /**
- * Process redirectMoves/{moveId}. Safe to run repeatedly. Each claim moves in its own transaction that
- * re-checks: the department's redirectVersion and target are unchanged, and the claim is still assigned to
- * the original account at the dept stage. Stops (superseded) when the redirect changed.
+ * Process redirectMoves/{moveId}. Safe to run repeatedly and concurrently. Each claim moves in its own transaction
+ * that re-checks: the department's redirectVersion and target are unchanged, the redirect is still in effect
+ * (now < endsAt), the target can process, and the claim is still assigned to the original account at the dept
+ * stage. Stops (superseded) when the redirect changed.
  */
-export async function processRedirectMove(moveId: string): Promise<{ moved: number; status: RedirectMove["status"] }> {
-  const moveRef = db.doc(`redirectMoves/${moveId}`);
-  const move = (await moveRef.get()).data() as RedirectMove | undefined;
-  if (!move || move.status === "done" || move.status === "superseded") return { moved: 0, status: move?.status ?? "done" };
-  await moveRef.update({ status: "running" });
-
-  let moved = 0;
-  let cursor: string | null = null;
-  for (;;) {
-    let q = db
-      .collection("claims")
-      .where("currentAssigneeIds", "array-contains", move.fromAccountId)
-      .orderBy("__name__")
-      .limit(MOVE_PAGE);
-    if (cursor) q = q.startAfter(cursor);
-    const page = await q.get();
-    if (page.empty) break;
-    for (const doc of page.docs) {
-      const r = await moveOne(doc.id, move);
-      if (r === "superseded") {
-        await moveRef.update({ status: "superseded", moved: FieldValue.increment(moved), finishedAt: FieldValue.serverTimestamp() });
-        return { moved, status: "superseded" };
-      }
-      if (r === "moved") moved++;
-    }
-    cursor = page.docs[page.docs.length - 1].id;
-    if (page.size < MOVE_PAGE) break;
-  }
-  await moveRef.update({ status: "done", moved: FieldValue.increment(moved), finishedAt: FieldValue.serverTimestamp() });
-  return { moved, status: "done" };
+export async function processRedirectMove(moveId: string, opts: OpRunOpts = {}): Promise<{ moved: number; status: OpRunStatus }> {
+  const r = await driveOp("redirectMoves", moveId, opts, (doc, op) => moveOne(doc.id, op as RedirectMove), { moved: "moved" });
+  return { moved: r.counts.moved ?? 0, status: r.status };
 }
 
 async function moveOne(claimId: string, move: RedirectMove): Promise<"moved" | "skipped" | "superseded"> {
@@ -640,47 +743,15 @@ export const moveRedirectedClaims = onDocumentCreated(
  * A target approval that committed first leaves the claim alone; a return that commits first makes the target's
  * approval fail (not_assignee) at commit.
  */
-export async function processRedirectReturn(returnId: string): Promise<{ returned: number; kept: number; status: RedirectReturn["status"] }> {
-  const ref = db.doc(`redirectReturns/${returnId}`);
-  const ret = (await ref.get()).data() as RedirectReturn | undefined;
-  if (!ret || ret.status === "done" || ret.status === "superseded") return { returned: 0, kept: 0, status: ret?.status ?? "done" };
-  await ref.update({ status: "running" });
-  let returned = 0;
-  let kept = 0;
-  let cursor: string | null = null;
-  for (;;) {
-    let q = db
-      .collection("claims")
-      .where("currentAssigneeIds", "array-contains", ret.fromAccountId)
-      .orderBy("__name__")
-      .limit(MOVE_PAGE);
-    if (cursor) q = q.startAfter(cursor);
-    const page = await q.get();
-    if (page.empty) break;
-    for (const doc of page.docs) {
-      const r = await returnOne(doc.id, Number(doc.get("round") ?? 0), ret, returnId);
-      if (r === "superseded") {
-        await ref.update({
-          status: "superseded",
-          returned: FieldValue.increment(returned),
-          keptOriginalUnavailable: FieldValue.increment(kept),
-          finishedAt: FieldValue.serverTimestamp(),
-        });
-        return { returned, kept, status: "superseded" };
-      }
-      if (r === "returned") returned++;
-      if (r === "original_unavailable") kept++;
-    }
-    cursor = page.docs[page.docs.length - 1].id;
-    if (page.size < MOVE_PAGE) break;
-  }
-  await ref.update({
-    status: "done",
-    returned: FieldValue.increment(returned),
-    keptOriginalUnavailable: FieldValue.increment(kept),
-    finishedAt: FieldValue.serverTimestamp(),
-  });
-  return { returned, kept, status: "done" };
+export async function processRedirectReturn(returnId: string, opts: OpRunOpts = {}): Promise<{ returned: number; kept: number; status: OpRunStatus }> {
+  const r = await driveOp(
+    "redirectReturns",
+    returnId,
+    opts,
+    (doc, op) => returnOne(doc.id, Number(doc.get("round") ?? 0), op as RedirectReturn, returnId),
+    { returned: "returned", original_unavailable: "keptOriginalUnavailable" },
+  );
+  return { returned: r.counts.returned ?? 0, kept: r.counts.original_unavailable ?? 0, status: r.status };
 }
 
 async function returnOne(
@@ -770,8 +841,9 @@ export const returnRedirectedClaims = onDocumentCreated(
 async function releaseIf(
   deptCode: string,
   decide: (dept: Department, x: ReleaseReads, targetProcessable: boolean, targetDeptOk: boolean) => RedirectEndKind | null,
+  mailNotBefore: (endKind: RedirectEndKind) => number | null = () => null,
 ): Promise<{ released: boolean; endKind: RedirectEndKind | null; returnId: string | null }> {
-  return db.runTransaction(async (tx) => {
+  const out = await db.runTransaction(async (tx) => {
     const dept = (await tx.get(deptRef(deptCode))).data() as Department | undefined;
     if (!dept?.redirect) return { released: false, endKind: null, returnId: null };
     const r = dept.redirect;
@@ -783,19 +855,26 @@ async function releaseIf(
     const targetDeptOk = !!td && orgIsActive(td) && td.leaderId === r.toId;
     const endKind = decide(dept, x!, tCheck.processable, targetDeptOk);
     if (!endKind) return { released: false, endKind: null, returnId: null };
-    const out = applyRelease(tx, x!, { endKind, by: "system", returnMoved: true });
-    return { released: true, endKind, returnId: out.returnId };
+    const res = applyRelease(tx, x!, { endKind, by: "system", returnMoved: true, notBeforeMs: mailNotBefore(endKind) });
+    return { released: true, endKind, returnId: res.returnId };
   });
+  if (out.returnId) await scheduleRedirectOp("redirectReturns", out.returnId);
+  return out;
 }
 
-/** 9.14.1 끝나는 날: release every redirect whose end has passed; return is always on. */
+/**
+ * 9.14.1 끝나는 날 (run by nightlySweep at 00:05 PT, 7.5): release every redirect whose end has passed (now >= endsAt,
+ * 00:00 PT after the last delegated day); return is always on. The release mails wait until 08:00 PT that day
+ * (notBefore, 7.5.1 D); the permission change is already in effect at midnight.
+ */
 export async function expireRedirects(nowMs = Date.now()): Promise<{ expired: string[]; failed: number }> {
   const snap = await db.collection("departments").where("redirect.endsAt", "<=", Timestamp.fromMillis(nowMs)).get();
   const expired: string[] = [];
   let failed = 0;
+  const notBefore = pacificWallClockMs(pacificDate(new Date(nowMs)), 8);
   for (const d of snap.docs) {
     try {
-      const r = await releaseIf(d.id, (dept) => (redirectInEffect(dept.redirect, nowMs) ? null : "expired"));
+      const r = await releaseIf(d.id, (dept) => (redirectInEffect(dept.redirect, nowMs) ? null : "expired"), (k) => (k === "expired" && notBefore > nowMs ? notBefore : null));
       if (r.released) {
         expired.push(d.id);
         if (r.returnId) await processRedirectReturn(r.returnId).catch((e) => logger.warn("redirect return failed", { id: r.returnId, e: String(e) }));
@@ -860,6 +939,41 @@ export async function resumeStalledRedirectMoves(now = Date.now()): Promise<{ re
   return { resumed, resumedReturns };
 }
 
+/** redirectMoves queue (7.5): resume an interrupted move/return. Stale gen / other redirectVersion → nothing. */
+export interface RedirectTaskPayload {
+  path: string;
+  kind: "redirect_resume";
+  gen: number;
+  redirectVersion?: number | null;
+}
+
+export async function runRedirectIntent(p: RedirectTaskPayload, nowMs = Date.now()): Promise<OpRunStatus | "early"> {
+  const [col, id, ...rest] = String(p?.path ?? "").split("/");
+  if ((col !== "redirectMoves" && col !== "redirectReturns") || !id || rest.length) return "stale";
+  const d = (await db.doc(`${col}/${id}`).get()).data();
+  if (!intentMatches(d, "redirect_resume", p.gen)) return "stale";
+  if (p.redirectVersion != null && d!.redirectVersion !== p.redirectVersion) return "stale";
+  if (intentOf(d)!.runAt.toMillis() > nowMs) return "early";
+  const r = col === "redirectMoves" ? await processRedirectMove(id, { intentGen: p.gen }) : await processRedirectReturn(id, { intentGen: p.gen });
+  return r.status;
+}
+
+export const redirectMoves = onTaskDispatched<RedirectTaskPayload>(
+  {
+    region: REGION,
+    timeoutSeconds: 540,
+    retryConfig: { maxAttempts: 3, minBackoffSeconds: 60 },
+    rateLimits: { maxConcurrentDispatches: 2 },
+    ...(TASK_INVOKERS.length ? { invoker: TASK_INVOKERS } : {}),
+  },
+  async (req) => {
+    const out = await runRedirectIntent(req.data);
+    logger.info("redirect intent", { path: req.data?.path, gen: req.data?.gen, out });
+  },
+);
+
+// TODO(1.20 F step 3): remove resumeRedirectMoves after the task / nightlySweep paths are verified (jobs/transition.ts).
+// Until then it calls the same per-op drivers (same per-claim transactions), so running both is safe.
 export const resumeRedirectMoves = onSchedule(
   { region: REGION, timeZone: TIME_ZONE, schedule: "every 30 minutes", timeoutSeconds: 540, retryCount: 0 },
   async () => {

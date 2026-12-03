@@ -14,7 +14,7 @@ import { processRejectedClaims } from "./rejected";
 import { missingScanJobs } from "./scanJobs";
 import { reprocessOcrStatEvents } from "../ocr/stats";
 import { eachIsolated, PartialFailure, type JobCtx, type Task } from "./runner";
-import { expireRedirects, releaseUnavailableRedirects } from "../claims/redirect";
+import { mailWaitingCheck, nightlySweepCheck, taskEnqueueFailuresCheck } from "./alerts";
 import { isProcessableAccount } from "../accounts/processable";
 
 export const STALE_APPROVAL_DAYS = 7;
@@ -181,16 +181,7 @@ export async function unregisteredLeaderNotices(ctx: JobCtx) {
   return out;
 }
 
-// ---------- redirects: 끝나는 날 and unavailable targets (9.14.1, 9.14.10 F) ----------
-
-/** expireRedirects: 끝나는 날이 된 리다이렉트 해제 (되돌리기 항상 켬); also releases redirects whose target cannot process. */
-export async function redirectExpiry(ctx: JobCtx) {
-  const exp = await expireRedirects(ctx.nowMs);
-  const un = await releaseUnavailableRedirects();
-  const out = { expired: exp.expired.length, targetUnavailable: un.released.length, failed: exp.failed + un.failed };
-  if (out.failed) throw new PartialFailure(`${out.failed} redirect release(s) failed`, out);
-  return out;
-}
+// ---------- redirects: 끝나는 날 and unavailable targets moved to nightlySweep (7.5, jobs/nightly.ts) ----------
 
 // ---------- registration requests (9.5) ----------
 
@@ -259,8 +250,6 @@ export const DAILY_TASKS: Task[] = [
   { name: "rejectedClaims", run: processRejectedClaims },
   { name: "staleApprovals", run: staleApprovalReminders },
   { name: "checkPendingOverdue", run: checkPendingOverdue },
-  // Before the leader notices: an expired redirect's claims return first.
-  { name: "expireRedirects", run: redirectExpiry },
   { name: "unregisteredLeaders", run: unregisteredLeaderNotices },
   { name: "adminQueue", run: adminQueueAlarms },
   { name: "lastFinance", run: lastFinanceAlarm },
@@ -271,4 +260,8 @@ export const DAILY_TASKS: Task[] = [
   { name: "stuckScanJobs", run: stuckScanJobs },
   // 6.9.7: auto-read statistics events left unprocessed for over 10 minutes (the trigger failed or never ran).
   { name: "ocrStatEvents", run: ocrStatEventsReprocess },
+  // 7.5.1 C alerts: last night's nightlySweep, enqueue failures, approval/deposit mails waiting over 6 hours.
+  { name: "nightlySweepCheck", run: nightlySweepCheck },
+  { name: "taskEnqueueFailures", run: taskEnqueueFailuresCheck },
+  { name: "mailWaiting", run: mailWaitingCheck },
 ];

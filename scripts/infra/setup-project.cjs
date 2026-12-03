@@ -61,7 +61,7 @@ const APIS = [
   "eventarc.googleapis.com", "pubsub.googleapis.com", "secretmanager.googleapis.com", "cloudscheduler.googleapis.com",
   "iamcredentials.googleapis.com", "iam.googleapis.com", "firebaseappcheck.googleapis.com", "recaptchaenterprise.googleapis.com",
   "identitytoolkit.googleapis.com", "firebasehosting.googleapis.com", "firebaserules.googleapis.com", "compute.googleapis.com",
-  "firestore.googleapis.com", "firebasestorage.googleapis.com", "storage.googleapis.com",
+  "firestore.googleapis.com", "firebasestorage.googleapis.com", "storage.googleapis.com", "cloudtasks.googleapis.com",
 ];
 // Runtime accounts of the existing functions (Firestore, Storage, secrets per 7.2).
 const SAS = { "epc-fn-runtime": "EPC functions runtime", "epc-fn-mail-send": "EPC mail sending functions", "epc-fn-mail-admin": "EPC mail sender settings functions" };
@@ -71,6 +71,8 @@ const OCR_SA_DISPLAY = "EPC receipt reading model caller";
 const OCR_ROLE_ID = "epcOcrPredict";
 const OCR_ROLE_PERMS = ["aiplatform.endpoints.predict"];
 const ALL_OUR_SAS = [...Object.keys(SAS), OCR_SA];
+// Runtimes that enqueue Cloud Tasks (functions/src/lib/tasks.ts): default runtime and the mail-sending runtime.
+const TASK_ENQUEUERS = ["epc-fn-runtime", "epc-fn-mail-send"];
 
 const email = (n) => `${n}@${P}.iam.gserviceaccount.com`;
 const sa = (n) => `serviceAccount:${email(n)}`;
@@ -120,6 +122,8 @@ async function base() {
   const add = {};
   for (const n of Object.keys(SAS)) for (const r of BASE) (add[r] ??= []).push(sa(n));
   (add["roles/firebaseauth.admin"] ??= []).push(sa("epc-fn-runtime"));
+  // 7.5 (1.20): task-queue functions. These two runtimes enqueue (firebase-admin getFunctions().taskQueue()).
+  for (const n of TASK_ENQUEUERS) (add["roles/cloudtasks.enqueuer"] ??= []).push(sa(n));
   (add["roles/logging.logWriter"] ??= []).push(sa(OCR_SA));
   (add[`projects/${P}/roles/${OCR_ROLE_ID}`] ??= []).push(sa(OCR_SA));
   // storage.rules reads Firestore docs with firestore.get(): the Storage service agent needs this role
@@ -131,6 +135,14 @@ async function base() {
   // V4 signed URLs (signBlob) check the permission on the signing account itself: grant on its own SA resource only.
   const rt = `https://iam.googleapis.com/v1/projects/${P}/serviceAccounts/${email("epc-fn-runtime")}`;
   await addPolicy("epc-fn-runtime self tokenCreator", { get: { url: `${rt}:getIamPolicy`, method: "POST" }, set: { url: `${rt}:setIamPolicy`, method: "POST" } }, { "roles/iam.serviceAccountTokenCreator": [sa("epc-fn-runtime")] });
+
+  // 7.5 (1.20): a task carries an OIDC token minted for the ENQUEUING runtime account itself, which needs actAs on
+  // itself (iam.serviceAccountUser on its own SA resource only). run.invoker on the task functions is set by the
+  // `invoker` option of onTaskDispatched at deploy.
+  for (const n of TASK_ENQUEUERS) {
+    const u = `https://iam.googleapis.com/v1/projects/${P}/serviceAccounts/${email(n)}`;
+    await addPolicy(`${n} self serviceAccountUser`, { get: { url: `${u}:getIamPolicy`, method: "POST" }, set: { url: `${u}:setIamPolicy`, method: "POST" } }, { "roles/iam.serviceAccountUser": [sa(n)] });
+  }
 
   await api(`https://secretmanager.googleapis.com/v1/projects/${P}/secrets?secretId=GMAIL_APP_PASSWORD`, { method: "POST", body: JSON.stringify({ replication: { automatic: {} } }), allow: [409] });
   const secretRoles = {

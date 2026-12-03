@@ -2,7 +2,7 @@
 import { adminListMailJobsDef, adminRetryMailJobDef } from "./jobsAdmin";
 import { adminGetMailSettingsDef, adminRevertMailSenderDef, adminUpdateMailSenderDef, confirmMailSenderChangeDef } from "./senderAdmin";
 
-export { onMailEventCreated, onMailJobCreated, mailWorker } from "./triggers";
+export { onMailEventCreated, onMailJobCreated, mailRetry, mailWorker } from "./triggers";
 
 export const adminUpdateMailSender = adminUpdateMailSenderDef.fn;
 export const confirmMailSenderChange = confirmMailSenderChangeDef.fn;

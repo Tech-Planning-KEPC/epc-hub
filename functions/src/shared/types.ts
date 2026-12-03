@@ -381,8 +381,14 @@ export interface MailEvent {
   cc: MailRecipient[];
   data: Record<string, unknown>; // template data. Never contains link tokens (built at send time).
   dedupeKey: string | null;
-  status: "pending" | "expanded" | "no_recipient" | "done";
+  status: "pending" | "expanded" | "no_recipient" | "done" | "error";
   createdAt: Ts;
+  /** 7.5.1 D: jobs are not sent before this instant. */
+  notBefore?: Ts | null;
+  /** Set while a multi-chunk expansion is in progress (7.5.1 F: re-expansion only adds missing jobs). */
+  expansionStartedAt?: Ts | null;
+  /** status "error": permanent expansion error recorded by the trigger (7.5.1 F). */
+  errorReason?: string;
   noRecipientAccountIds?: string[];
   missingToAccountIds?: string[];
   missingCcAccountIds?: string[];

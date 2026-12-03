@@ -179,7 +179,7 @@ describe("cleanupJobs", () => {
     await db.doc("mailEvents/recent").set({ status: "expanded", createdAt: ago(10) });
     await db.doc("jobRuns/dailyJobs-old").set({ job: "dailyJobs", status: "done", startedAt: ago(91) });
     await db.doc("jobRuns/dailyJobs-recent").set({ job: "dailyJobs", status: "done", startedAt: ago(5) });
-    expect(await cleanupOldMail(ctxAt())).toEqual({ mailJobs: 1, mailEvents: 1, jobRuns: 1 });
+    expect(await cleanupOldMail(ctxAt())).toEqual({ mailJobs: 1, mailEvents: 1, jobRuns: 1, cleanupRuns: 0 });
     expect(await has("jobRuns/dailyJobs-recent")).toBe(true);
     expect(await has("mailJobs/old")).toBe(false);
     expect(await has("mailJobs/recent")).toBe(true);

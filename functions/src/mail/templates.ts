@@ -642,6 +642,14 @@ const T: Record<MailType, Template> = {
   }),
 };
 
+const ALERT_TITLES: Record<string, string> = {
+  nightly_sweep_missing: "밤 12시 점검이 끝나지 않았습니다",
+  task_enqueue_failures: "예약 걸기 실패가 많습니다",
+  mail_waiting: "오래 기다리는 메일이 있습니다",
+  cleanup_incomplete: "정리 작업이 끝나지 않았습니다",
+  cleanup_previous_incomplete: "어제 정리 작업이 끝나지 않았습니다",
+};
+
 /** job_failed, including the auth alerts of cleanupAuthAccounts (job = '<kind>:<accountId>' or a job name). */
 function jobFailed(c: TemplateCtx): TemplateOut {
   const job = str(c.data.job);
@@ -676,6 +684,12 @@ function jobFailed(c: TemplateCtx): TemplateOut {
           ...err,
           ...app(c, PATHS.adminAudit),
         ],
+      };
+    case "alert":
+      // 7.5.1 C operational alerts (lib/opsAlert.raiseAlert). The same event is also a log-based Cloud Monitoring alert.
+      return {
+        subject: `운영 경보: ${ALERT_TITLES[id] ?? id}`,
+        blocks: [{ p: str(c.data.error) || (ALERT_TITLES[id] ?? id) }, { p: "자세한 내용은 함수 로그에서 확인해 주세요." }, ...app(c, PATHS.adminAudit)],
       };
     case "cleanupAuthAccounts":
       return {

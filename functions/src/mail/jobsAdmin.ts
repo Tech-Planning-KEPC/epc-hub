@@ -8,6 +8,7 @@ import { actorOf, recheckStaffInTx, requireStaff } from "../lib/session";
 import { writeAudit } from "../lib/audit";
 import { pacificDate } from "../shared/time";
 import { processJob } from "./send";
+import { newIntent, QUEUE, scheduleIntent } from "../lib/tasks";
 
 const LISTED = ["failed", "retry", "unknown"] as const;
 const ms = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : null);
@@ -49,27 +50,37 @@ export const adminListMailJobsDef = defineCallable(
   },
 );
 
-/** Put a failed job back in the queue with a fresh retry schedule, then try it once right away. */
+/**
+ * Put a failed job back in the queue with a fresh retry schedule (7.5.1 B): in one transaction the status goes back to
+ * `retry`, attempts restart, and the intent gen is bumped with an IMMEDIATE mail_send intent. After the commit the task
+ * is enqueued and the job is tried once right away; whichever runs first leases it, the other finds a different gen.
+ * Old tasks of earlier generations that arrive late do nothing.
+ */
 export const adminRetryMailJobDef = defineCallable({ schema: z.object({ jobId: z.string().min(1).max(1500) }), options: MAIL_SEND_SA ? { serviceAccount: MAIL_SEND_SA } : undefined }, async (data, req) => {
   const s = await requireStaff(req, { types: ["admin"] });
   const ref = db.doc(`mailJobs/${data.jobId}`);
-  await db.runTransaction(async (tx) => {
+  const intent = await db.runTransaction(async (tx) => {
     const user = await recheckStaffInTx(tx, s);
     const snap = await tx.get(ref);
     if (!snap.exists) notFound("mail_job_not_found");
     if (snap.get("status") !== "failed") precondition("mail_job_not_failed");
+    const nowMs = Date.now();
+    const ni = newIntent(snap.get("intentGen"), "mail_send", nowMs);
     tx.update(ref, {
       status: "retry",
       attempts: 0,
       unknownRetried: false,
-      nextAttemptAt: Timestamp.now(),
+      nextAttemptAt: Timestamp.fromMillis(nowMs),
       lastError: null,
+      ...ni,
       retriedBy: { accountId: s.accountId, authUid: s.uid },
       updatedAt: FieldValue.serverTimestamp(),
     });
     const a = actorOf(s, user);
     writeAudit(tx, { action: "mail.job.retry", actor: { accountId: a.accountId, authUid: a.authUid }, target: `mailJobs/${data.jobId}` });
+    return ni.intent;
   });
-  const outcome = await processJob(data.jobId);
+  await scheduleIntent(ref, QUEUE.mail, intent);
+  const outcome = await processJob(data.jobId, { intentGen: intent.gen });
   return { outcome };
 });

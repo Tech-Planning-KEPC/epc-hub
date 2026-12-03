@@ -389,7 +389,7 @@ function RedirectForm({ dept, all, onDone }: { dept: DeptView; all: DeptView[]; 
       <Field label="사유 (5자 이상)">
         <input value={reason} maxLength={200} placeholder={leaderActive ? "예: 부장 해외 출장" : "예: 2027년 부장 미선출"} onChange={(e) => setReason(e.target.value)} />
       </Field>
-      <Field label="끝나는 날" optional hint={`비워 두면 직접 풀 때까지 이어집니다. 오늘부터 90일(${maxDay}) 안.`} error={endsOnBad ? "오늘부터 90일 안의 날짜를 골라 주세요." : undefined}>
+      <Field label="끝나는 날(이 날까지 위임)" optional hint={`비워 두면 직접 풀 때까지 이어집니다. 오늘부터 90일(${maxDay}) 안.`} error={endsOnBad ? "오늘부터 90일 안의 날짜를 골라 주세요." : undefined}>
         <input type="date" value={endsOn} min={today} max={maxDay} onChange={(e) => setEndsOn(e.target.value)} />
       </Field>
       <label className="row">

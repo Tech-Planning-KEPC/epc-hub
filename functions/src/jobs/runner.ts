@@ -7,7 +7,7 @@ import { db, Timestamp } from "../lib/firebase";
 import { pacificDate } from "../shared/time";
 import { enqueueOnce } from "./mail";
 
-export type JobName = "dailyJobs" | "weeklyJobs" | "cleanupJobs";
+export type JobName = "dailyJobs" | "weeklyJobs" | "cleanupJobs" | "nightlySweep";
 
 export interface JobCtx {
   /** Logical "now" for the run (tests pass a fixed value). */

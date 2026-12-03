@@ -187,6 +187,19 @@ async function cleanDraft(snap: QueryDocumentSnapshot, nowMs: number, out: Draft
 }
 
 export async function cleanupExpiredDrafts(ctx: JobCtx): Promise<DraftCleanupCounts> {
+  const r = await cleanupExpiredDraftsBatch(ctx, {});
+  if (r.out.failed) throw new PartialFailure(`${r.out.failed} draft(s) could not be cleaned`, r.out);
+  return r.out;
+}
+
+/**
+ * Expired drafts in (expiresAt, id) order from `cursor` ("<expiresAtMs>:<draftId>"), at most `cap` drafts (default:
+ * up to MAX_PAGES pages). Returns the resume point; done = nothing left after it (cleanupJobs step, 7.5.1 E).
+ */
+export async function cleanupExpiredDraftsBatch(
+  ctx: JobCtx,
+  opts: { cap?: number; cursor?: string | null; deadlineMs?: number },
+): Promise<{ out: DraftCleanupCounts; done: boolean; cursor: string | null }> {
   const out: DraftCleanupCounts = {
     expired: 0,
     deleted: 0,
@@ -197,21 +210,30 @@ export async function cleanupExpiredDrafts(ctx: JobCtx): Promise<DraftCleanupCou
     strayCopiesDeleted: 0,
     failed: 0,
   };
-  let cursor: QueryDocumentSnapshot | undefined;
-  for (let page = 0; page < MAX_PAGES; page++) {
-    let q = db.collection("drafts").where("expiresAt", "<=", Timestamp.fromMillis(ctx.nowMs)).orderBy("expiresAt").limit(PAGE);
-    if (cursor) q = q.startAfter(cursor);
+  const cap = opts.cap ?? PAGE * MAX_PAGES;
+  let cursor = opts.cursor ?? null;
+  for (;;) {
+    if (out.expired >= cap || (opts.deadlineMs !== undefined && Date.now() >= opts.deadlineMs)) return { out, done: false, cursor };
+    let q = db
+      .collection("drafts")
+      .where("expiresAt", "<=", Timestamp.fromMillis(ctx.nowMs))
+      .orderBy("expiresAt")
+      .orderBy(FieldPath.documentId())
+      .limit(Math.min(PAGE, cap - out.expired));
+    if (cursor) {
+      const i = cursor.indexOf(":");
+      q = q.startAfter(Timestamp.fromMillis(Number(cursor.slice(0, i))), cursor.slice(i + 1));
+    }
     const snap = await q.get();
-    if (snap.empty) break;
-    cursor = snap.docs[snap.size - 1];
+    if (snap.empty) return { out, done: true, cursor };
+    const last = snap.docs[snap.size - 1];
     out.expired += snap.size;
     out.failed += await eachIsolated(snap.docs, (d) => cleanDraft(d, ctx.nowMs, out), (d, e) =>
       logger.warn("draft cleanup failed", { draftId: d.id, error: e instanceof Error ? e.message : String(e) }),
     );
-    if (snap.size < PAGE) break;
+    cursor = `${(last.get("expiresAt") as Timestamp).toMillis()}:${last.id}`;
+    if (snap.size < Math.min(PAGE, cap - out.expired + snap.size)) return { out, done: true, cursor };
   }
-  if (out.failed) throw new PartialFailure(`${out.failed} draft(s) could not be cleaned`, out);
-  return out;
 }
 
 // ---------- monthly orphan sweep (6.9.8): draft subcollection docs whose parent draft is gone ----------
@@ -329,8 +351,16 @@ export async function cleanupOldMail(ctx: JobCtx) {
   const cutoff = Timestamp.fromMillis(ctx.nowMs - MAIL_RETENTION_DAYS * DAY_MS);
   const mailJobs = await deleteOlderThan("mailJobs", cutoff);
   const mailEvents = await deleteOlderThan("mailEvents", cutoff, (d) => d.get("status") === "pending");
-  const jobRuns = await deleteOlderThan("jobRuns", cutoff, (d) => d.get("status") === "running", "startedAt");
-  return { mailJobs, mailEvents, jobRuns };
+  const jobRuns = await deleteOlderThan("jobRuns", cutoff, (d) => d.get("status") === "running" || d.id.startsWith("cleanup-"), "startedAt");
+  // cleanupJobs date records (jobRuns/cleanup-{date}) go with their steps subcollection.
+  let cleanupRuns = 0;
+  const old = await db.collection("jobRuns").where("startedAt", "<=", cutoff).orderBy("startedAt").limit(PAGE).get();
+  for (const d of old.docs) {
+    if (!d.id.startsWith("cleanup-")) continue;
+    await db.recursiveDelete(d.ref);
+    cleanupRuns++;
+  }
+  return { mailJobs, mailEvents, jobRuns, cleanupRuns };
 }
 
 // ---------- duplicate reservations of claims cancelled more than 30 days ago (6.8 보관과 정리) ----------
