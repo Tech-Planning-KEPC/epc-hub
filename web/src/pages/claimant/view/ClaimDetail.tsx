@@ -184,7 +184,7 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
           <p>수표 번호 <strong>{c.payment.checkNumber}</strong> · 이 청구 <strong>{formatCents(c.totalCents)}</strong></p>
           <p>은행에 입금하셨으면 눌러 주세요.</p>
           <div className="view-action-buttons">
-            <LinkButton variant="primary" to={tokenHref(PATHS.claimDeposit, c.actions.depositToken)}>디파짓 완료</LinkButton>
+            <LinkButton variant="primary" to={tokenHref(PATHS.claimDeposit, c.actions.depositToken)}>입금 완료</LinkButton>
           </div>
         </Notice>
       )}
@@ -205,7 +205,7 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
         {c.payment && (
           <div className="muted">
             수표 {c.payment.checkNumber} · 발행일 {c.payment.issuedDate} ·{" "}
-            {c.payment.status === "void" ? "무효 처리됨" : c.payment.status === "deposited" ? "디파짓 완료" : c.payment.delivery === "mail" ? "우편 발송" : "교회에서 수령"}
+            {c.payment.status === "void" ? "무효 처리됨" : c.payment.status === "deposited" ? "입금 완료" : c.payment.delivery === "mail" ? "우편 발송" : "교회에서 수령"}
           </div>
         )}
         <hr className="ui-divider" />

@@ -1,4 +1,4 @@
-/* 내 청구 목록 · 개인 조회 · 취소 · 디파짓 (design 8.3.4 ⑥⑦⑧). Tokens only (styles.css :root). */
+/* 내 청구 목록 · 개인 조회 · 취소 · 입금 (design 8.3.4 ⑥⑦⑧). Tokens only (styles.css :root). */
 .view-page .ui-page-title { margin-top: var(--space-4); }
 .view-detail, .view-list, .view-email { display: flex; flex-direction: column; gap: var(--card-gap); }
 .view-detail > .ui-section + .ui-section, .view-list .ui-section + .ui-section { margin-top: 0; }
@@ -10,7 +10,7 @@
 .view-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 .view-claimno { font-size: var(--font-big); font-weight: var(--weight-bold); line-height: var(--line-height-heading); }
 
-/* action box (반려 / 디파짓 대기) */
+/* action box (반려 / 입금 대기) */
 .view-action p { margin: 0 0 var(--space-2); }
 .view-reason { white-space: pre-wrap; }
 .view-strong { font-weight: var(--weight-bold); }

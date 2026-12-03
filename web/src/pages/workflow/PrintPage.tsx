@@ -281,7 +281,7 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
               <td>
                 재정부 승인: {c.approvals?.finance ? approvalLine(c.approvals.finance).replace("전자 승인: ", "") : ""}
                 <br />
-                수표 번호: {staffAll ? payment?.checkNumber ?? "" : ""} &nbsp; 발행일: {staffAll ? payment?.issuedDate ?? "" : ""} &nbsp; 디파짓 완료일:{" "}
+                수표 번호: {staffAll ? payment?.checkNumber ?? "" : ""} &nbsp; 발행일: {staffAll ? payment?.issuedDate ?? "" : ""} &nbsp; 입금 완료일:{" "}
                 {staffAll && payment?.deposited ? fmtDate(payment.deposited.at) : ""}
               </td>
             </tr>

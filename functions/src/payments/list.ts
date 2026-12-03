@@ -1,4 +1,4 @@
-// Read helpers for the finance payments screen (design.md 8.2 수표 발송 대기 목록, 디파짓 대기 목록).
+// Read helpers for the finance payments screen (design.md 8.2 수표 발송 대기 목록, 입금 대기 목록).
 // Screens read through these callables so contact addresses are only returned to finance (10.2, 10.4).
 import { z } from "zod";
 import { defineCallable } from "../lib/callable";

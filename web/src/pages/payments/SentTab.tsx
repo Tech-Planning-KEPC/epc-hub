@@ -1,4 +1,4 @@
-// 디파짓 대기 목록 (수표 단위, 경과일, 안내 횟수), 대리 디파짓 완료, 수표 무효, 무효 수표 실물 상태 기록 (design 8.2).
+// 입금 대기 목록 (수표 단위, 경과일, 안내 횟수), 대리 입금 완료, 수표 무효, 무효 수표 실물 상태 기록 (design 8.2).
 import { useEffect, useState } from "react";
 import { formatCents } from "@shared/money";
 import { call, ApiError } from "../../lib/api";
@@ -35,10 +35,10 @@ export function SentTab({ reloadKey }: { reloadKey: number }) {
   return (
     <div className="stack">
       <div className="row">
-        <h2 className="spacer">디파짓 대기 ({sent.length}장)</h2>
+        <h2 className="spacer">입금 대기 ({sent.length}장)</h2>
         <button className="btn ghost" onClick={() => void load()}>새로 고침</button>
       </div>
-      {sent.length === 0 && <p className="muted">디파짓을 기다리는 수표가 없습니다.</p>}
+      {sent.length === 0 && <p className="muted">입금을 기다리는 수표가 없습니다.</p>}
       {sent.map((p) => (
         <div key={p.paymentId} className="card">
           <div className="row">
@@ -61,7 +61,7 @@ export function SentTab({ reloadKey }: { reloadKey: number }) {
             )}
           </div>
           <div className="row" style={{ marginTop: "0.5rem" }}>
-            <button className="btn" onClick={() => setAction({ kind: "deposit", p })}>대리 디파짓 완료</button>
+            <button className="btn" onClick={() => setAction({ kind: "deposit", p })}>대리 입금 완료</button>
             <button className="btn danger-text" onClick={() => setAction({ kind: "void", p })}>수표 무효</button>
           </div>
         </div>
@@ -104,7 +104,7 @@ export function SentTab({ reloadKey }: { reloadKey: number }) {
                 <td>
                   {p.status === "deposited" && p.deposited && (
                     <>
-                      <span className="badge ok">디파짓 완료</span>{" "}
+                      <span className="badge ok">입금 완료</span>{" "}
                       <span className="muted">
                         {fmtDate(p.deposited.at)} {p.deposited.by === "claimant" ? "청구자" : `재정부 ${p.deposited.byName ?? ""} (${p.deposited.memo ?? ""})`}
                       </span>
@@ -147,7 +147,7 @@ function ActionDialog({ action, onClose, onDone }: { action: NonNullable<Action>
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const title = kind === "deposit" ? "대리 디파짓 완료" : kind === "void" ? "수표 무효" : "회수·지급 중지 확인 기록";
+  const title = kind === "deposit" ? "대리 입금 완료" : kind === "void" ? "수표 무효" : "회수·지급 중지 확인 기록";
   const ready = kind === "physical" ? !!physical : text.trim().length >= 5 && (kind === "deposit" || !!physical);
 
   async function submit() {

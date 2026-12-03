@@ -91,7 +91,7 @@ export function AdminClaimTools({ claim }: { claim: WorkflowClaim }) {
         ))}
       <div className="stack" style={{ marginTop: "0.75rem" }}>
         <p className="muted">
-          청구인 링크가 다른 사람에게 넘어간 것 같으면, 지금까지 보낸 링크(보기·수정·취소·디파짓 완료)를 모두 못 쓰게 하고 새 링크를 보낼 수 있습니다.
+          청구인 링크가 다른 사람에게 넘어간 것 같으면, 지금까지 보낸 링크(보기·수정·취소·입금 완료)를 모두 못 쓰게 하고 새 링크를 보낼 수 있습니다.
         </p>
         <div>
           <button className="btn" onClick={() => setOpen("rotate")}>청구인 링크 재발급</button>

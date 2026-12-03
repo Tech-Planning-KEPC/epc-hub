@@ -71,7 +71,7 @@ export default function FinanceCsvPage() {
         </div>
         <div className="card stack">
           <h2 className="card-title">미처리 CSV</h2>
-          <p className="muted" style={{ margin: 0 }}>오늘 기준 끝나지 않은 청구(결재 중, 수표 발송 대기, 디파짓 대기, 청구자 수정 대기)와 현재 단계입니다.</p>
+          <p className="muted" style={{ margin: 0 }}>오늘 기준 끝나지 않은 청구(결재 중, 수표 발송 대기, 입금 대기, 청구자 수정 대기)와 현재 단계입니다.</p>
           <button className="btn" disabled={busy} onClick={() => void run({ kind: "open" })}>미처리 CSV 내려받기</button>
         </div>
         {msg && <p className="ok">{msg}</p>}

@@ -31,7 +31,7 @@ export const MONTHLY_HEADER = [
   "청구 번호", "회차", "영수증 순번", "영수증 날짜", "상호", "영수증 금액", "일부만 청구",
   "위원회", "부서", "항목 코드", "항목명", "사용 내역",
   "줄 금액", "청구 합계", "수표 금액",
-  "청구인", "실제 수취인", "실제 수취인 보낼 곳", "수표 번호", "발송일", "디파짓 완료일",
+  "청구인", "실제 수취인", "실제 수취인 보낼 곳", "수표 번호", "발송일", "입금 완료일",
   "부장 승인", "위원장 승인", "재정부 승인",
 ];
 
@@ -73,7 +73,7 @@ const STATUS_KO: Record<string, string> = {
   chair_review: "위원장 승인 대기",
   finance_review: "재정부 확인 대기",
   check_pending: "수표 발송 대기",
-  check_sent: "디파짓 대기",
+  check_sent: "입금 대기",
   rejected: "반려 (청구자 수정 대기)",
 };
 
@@ -88,7 +88,7 @@ export function openRows(claims: { id: string; c: Claim }[], payments: Map<strin
     const who =
       c.status === "rejected" ? "청구자" :
       c.assignee?.role === "finance" || c.status === "finance_review" || c.status === "check_pending" ? "재정부" :
-      c.status === "check_sent" ? "청구자 (디파짓)" :
+      c.status === "check_sent" ? "청구자 (입금)" :
       c.assignee?.accountId ?? "관리자 대기열";
     return [
       c.claimNo, c.round, STATUS_KO[c.status] ?? c.status, who,

@@ -70,7 +70,7 @@ export function stepsLabel(status: ClaimStatus): string | null {
   if (i == null) return null;
   if (i <= 2) return `${STEP_NAMES[i]} 승인을 기다리는 중`;
   if (status === "check_pending") return "수표를 준비하는 중";
-  if (status === "check_sent") return "수표를 보냈어요. 디파짓을 기다리는 중";
+  if (status === "check_sent") return "수표를 보냈어요. 입금을 기다리는 중";
   return CLAIM_STATUS_LABEL[status];
 }
 

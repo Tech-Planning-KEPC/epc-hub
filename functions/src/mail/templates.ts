@@ -58,7 +58,7 @@ const NO_MORE_REVISION = "제출 가능한 횟수(10회)를 모두 사용하여 
 function paymentLinks(c: TemplateCtx): Block[] {
   if (c.cc) return [];
   return [
-    ...link("디파짓 완료 알리기", c.depositLink),
+    ...link("입금 완료 알리기", c.depositLink),
     ...c.items.flatMap((i) => link(`청구 ${i.claimNo} 보기`, i.links.view)),
   ];
 }
@@ -150,15 +150,15 @@ const T: Record<MailType, Template> = {
     blocks: [
       { p: c.data.delivery === "mail" ? "청구하신 금액의 수표를 우편으로 보내 드렸습니다." : "청구하신 금액의 수표가 준비되었습니다. 교회에서 받아 가 주세요." },
       { kv: [["수표 번호", str(c.data.checkNumber)], ["금액", money(c.data.totalCents)], ["청구 번호", nos(c.data.claimNos)]] },
-      { p: "수표를 은행에 입금(디파짓)하신 뒤 아래 버튼을 눌러 알려 주세요." },
+      { p: "수표를 은행에 입금(입금)하신 뒤 아래 버튼을 눌러 알려 주세요." },
       ...paymentLinks(c),
     ],
   }),
   deposit_reminder: (c) => ({
-    subject: `수표 ${str(c.data.checkNumber)} 디파짓 확인 요청`,
+    subject: `수표 ${str(c.data.checkNumber)} 입금 확인 요청`,
     blocks: [
-      { p: "보내 드린 수표의 디파짓 완료가 아직 확인되지 않았습니다. 입금하셨다면 아래 버튼을 눌러 알려 주세요. 발송 후 30일이 지나면 새 청구를 하실 수 없습니다." },
-      { p: "이미 디파짓 완료를 누르셨다면 이 메일은 무시하세요." },
+      { p: "보내 드린 수표의 입금 완료가 아직 확인되지 않았습니다. 입금하셨다면 아래 버튼을 눌러 알려 주세요. 발송 후 30일이 지나면 새 청구를 하실 수 없습니다." },
+      { p: "이미 입금 완료를 누르셨다면 이 메일은 무시하세요." },
       { kv: [["수표 번호", str(c.data.checkNumber)], ["금액", money(c.data.totalCents)], ["청구 번호", nos(c.data.claimNos)]] },
       ...paymentLinks(c),
     ],
@@ -172,13 +172,13 @@ const T: Record<MailType, Template> = {
         ...link("청구 내용 보기", i.links.view),
         ...link("수정해서 다시 제출", i.links.edit),
         ...link("청구 취소하기", i.links.cancel),
-        ...link("디파짓 완료 알리기", i.links.deposit),
+        ...link("입금 완료 알리기", i.links.deposit),
       ]),
     ],
   }),
   deposited: (c) => ({
-    subject: `수표 ${str(c.data.checkNumber)} 디파짓 완료`,
-    blocks: [{ p: `수표 ${str(c.data.checkNumber)}의 디파짓 완료가 확인되었습니다. 감사합니다.` }, { kv: [["청구 번호", nos(c.data.claimNos)]] }],
+    subject: `수표 ${str(c.data.checkNumber)} 입금 완료`,
+    blocks: [{ p: `수표 ${str(c.data.checkNumber)}의 입금 완료가 확인되었습니다. 감사합니다.` }, { kv: [["청구 번호", nos(c.data.claimNos)]] }],
   }),
   payment_void: (c) => ({
     subject: `수표 ${str(c.data.checkNumber)} 무효 안내`,
@@ -272,7 +272,7 @@ const T: Record<MailType, Template> = {
     return {
       subject: `미입금 30일 넘은 수표 ${items.length}장`,
       blocks: [
-        { p: "발송 후 30일이 넘도록 디파짓이 확인되지 않은 수표 목록입니다." },
+        { p: "발송 후 30일이 넘도록 입금이 확인되지 않은 수표 목록입니다." },
         { list: items.map((i: any) => `수표 ${str(i.checkNumber)} · 발송일 ${str(i.sentOn)} · 청구 ${nos(i.claimNos)}`) },
         ...app(c, PATHS.financePayments),
       ],

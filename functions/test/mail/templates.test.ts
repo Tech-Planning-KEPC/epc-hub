@@ -43,7 +43,7 @@ describe("templates", () => {
 
   it("deposit reminder tells the claimant to ignore it if already confirmed (6.4)", () => {
     expect(text("deposit_reminder", ctx({ checkNumber: "1", totalCents: 100, claimNos: ["1"] }))).toContain(
-      "이미 디파짓 완료를 누르셨다면 이 메일은 무시하세요.",
+      "이미 입금 완료를 누르셨다면 이 메일은 무시하세요.",
     );
   });
 

@@ -27,7 +27,7 @@ export function installFocusReveal(doc: Document = document): () => void {
     if (t.closest(".ui-bottombar, nav.tabbar, [role=dialog]")) return;
     requestAnimationFrame(() => {
       const d = revealDelta(t.getBoundingClientRect().bottom, window.innerHeight, coveredBottom(doc));
-      if (d > 0) window.scrollBy({ top: d });
+      if (d > 0) window.scrollBy({ top: d, behavior: "instant" as ScrollBehavior });
     });
   };
   doc.addEventListener("focusin", onFocus);

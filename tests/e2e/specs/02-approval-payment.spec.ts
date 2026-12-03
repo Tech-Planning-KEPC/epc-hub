@@ -55,7 +55,7 @@ test("approval chain, check sent, claimant confirms deposit", async ({ page, bro
 
   // Finance sends a check
   await fin.getByRole("link", { name: "수표 발송", exact: true }).click();
-  await expect(fin.getByRole("heading", { name: "수표 발송과 디파짓" })).toBeVisible();
+  await expect(fin.getByRole("heading", { name: "수표 발송과 입금" })).toBeVisible();
   const group = fin.locator(".card", { has: fin.getByText(nameEn, { exact: true }) });
   await group.locator("label", { hasText: claimNo }).locator('input[type="checkbox"]').check();
   const checkNumber = String(100000 + Math.floor(Math.random() * 800000));
@@ -69,11 +69,11 @@ test("approval chain, check sent, claimant confirms deposit", async ({ page, bro
   const paymentId = (await getClaim(claimId)).paymentId as string;
   const mail = await readMail({ type: "check_sent", paymentId, address: email });
   await page.goto(linkTo(mail, "/claim/deposit"));
-  await expect(page.getByRole("heading", { name: "수표 디파짓 완료" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "수표 입금 완료" })).toBeVisible();
   await expect(page.getByText(checkNumber, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "디파짓 완료" }).click();
+  await page.getByRole("button", { name: "입금 완료" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "확인" }).click();
-  await expect(page.getByText("디파짓 완료로 처리했습니다. 감사합니다.")).toBeVisible();
+  await expect(page.getByText("입금 완료로 처리했습니다. 감사합니다.")).toBeVisible();
   await waitFor("claim deposited", async () => (await getClaim(claimId)).status === "deposited", 30_000);
 
   // The view link now shows 완료.

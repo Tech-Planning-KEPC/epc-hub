@@ -1,4 +1,4 @@
-// requestClaimLinks (design.md 10.3 링크 다시 받기, 6.4 [디파짓 완료 링크를 이메일로 다시 받기]).
+// requestClaimLinks (design.md 10.3 링크 다시 받기, 6.4 [입금 완료 링크를 이메일로 다시 받기]).
 // Sends links for what can be done now, only to the verified email. Always answers the same way (no hint whether
 // the email has claims, and rate-limit hits are silent): email/IP 1 hour 3 times.
 import { z } from "zod";

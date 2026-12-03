@@ -11,7 +11,7 @@ const TYPE: Record<string, string> = {
   claim_received: "접수 확인",
   claim_rejected: "반려 안내",
   check_sent: "수표 발송",
-  deposit_reminder: "디파짓 안내",
+  deposit_reminder: "입금 안내",
   finance_review_request: "재정부 확인 요청",
   registration_approved: "등록 승인",
   password_reset_link: "비밀번호 재설정",

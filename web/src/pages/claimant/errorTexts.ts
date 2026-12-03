@@ -43,7 +43,7 @@ registerErrorTexts({
   file_not_kept: "뺀 영수증 파일을 다시 쓰려면 화면을 새로 고쳐 주세요.",
   file_not_in_claim: "이 청구서의 파일이 아닙니다.",
   form_invalid: "입력 내용을 확인해 주세요.",
-  claimant_blocked: "아직 디파짓되지 않은 수표가 있어 새 청구를 할 수 없습니다.",
+  claimant_blocked: "아직 입금되지 않은 수표가 있어 새 청구를 할 수 없습니다.",
   department_closed: "고른 부서는 지금 청구할 수 없습니다. 다른 부서를 골라 주세요.",
   item_unavailable: "사용이 중지되었거나 청구할 수 없는 항목이 있습니다. 표시된 영수증의 항목을 다시 골라 주세요.",
   link_invalid: "링크가 올바르지 않거나 기간이 지났습니다. 이메일의 링크를 다시 확인하거나 새 링크를 받아 주세요.",

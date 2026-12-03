@@ -48,8 +48,8 @@ const EVENT_LABEL: Record<string, string> = {
   redirected: "리다이렉트로 이동",
   reassigned: "결재자 재지정",
   check_sent: "수표 발송",
-  deposit_reminder: "디파짓 안내",
-  deposited: "디파짓 완료",
+  deposit_reminder: "입금 안내",
+  deposited: "입금 완료",
   payment_void: "수표 무효",
   note: "메모",
 };

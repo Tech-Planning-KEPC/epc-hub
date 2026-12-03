@@ -4,7 +4,7 @@ export const STATUS_TEXT: Record<string, string> = {
   chair_review: "위원장 승인 대기",
   finance_review: "재정부 확인 대기",
   check_pending: "수표 발송 대기",
-  check_sent: "수표 발송됨 (디파짓 대기)",
+  check_sent: "수표 발송됨 (입금 대기)",
   deposited: "완료",
   rejected: "반려됨",
   cancelled: "취소됨",
@@ -24,8 +24,8 @@ export function eventText(type: string, stage: string | null): string {
     case "redirected":
     case "reassigned": return "담당자 변경";
     case "check_sent": return "수표 발송";
-    case "deposit_reminder": return "디파짓 안내";
-    case "deposited": return "디파짓 완료";
+    case "deposit_reminder": return "입금 안내";
+    case "deposited": return "입금 완료";
     case "payment_void": return "수표 무효 처리";
     default: return "기록";
   }

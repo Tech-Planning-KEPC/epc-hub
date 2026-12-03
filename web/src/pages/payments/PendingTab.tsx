@@ -85,7 +85,7 @@ export function PendingTab({ onSent }: { onSent: () => void }) {
                     </label>
                     {blocked && (
                       <div className="warn pay-blocked">
-                        이전 수표 {c.blockedByVoid.join(", ")}번이 무효 처리된 뒤 회수·지급 중지 확인이 아직 없습니다. [디파짓 대기·기록] 탭에서 먼저 기록해 주세요.
+                        이전 수표 {c.blockedByVoid.join(", ")}번이 무효 처리된 뒤 회수·지급 중지 확인이 아직 없습니다. [입금 대기·기록] 탭에서 먼저 기록해 주세요.
                       </div>
                     )}
                   </li>

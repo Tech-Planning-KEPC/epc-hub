@@ -140,7 +140,7 @@ test("guide screens", async ({ page, browser }, info) => {
   await shot(fin, "f01-detail");
   await approve(fin, claimNo);
   await fin.getByRole("link", { name: "수표 발송", exact: true }).click();
-  await expect(fin.getByRole("heading", { name: "수표 발송과 디파짓" })).toBeVisible();
+  await expect(fin.getByRole("heading", { name: "수표 발송과 입금" })).toBeVisible();
   const group = fin.locator(".card", { has: fin.getByText("GILDONG HONG", { exact: true }) });
   await group.locator("label", { hasText: claimNo }).locator('input[type="checkbox"]').check();
   const checkNo = String(102000 + Math.floor(Math.random() * 900));
@@ -154,7 +154,7 @@ test("guide screens", async ({ page, browser }, info) => {
   const paymentId = (await getClaim(claimId)).paymentId as string;
   const m2 = await readMail({ type: "check_sent", paymentId, address: email });
   await page.goto(linkTo(m2, "/claim/deposit"));
-  await expect(page.getByRole("heading", { name: "수표 디파짓 완료" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "수표 입금 완료" })).toBeVisible();
   await page.waitForTimeout(500);
   await shot(page, "c12-deposit");
 });

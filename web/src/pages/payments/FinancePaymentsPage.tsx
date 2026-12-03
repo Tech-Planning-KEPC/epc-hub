@@ -1,4 +1,4 @@
-// /finance/payments: 수표 발송 대기 목록·수표 발송, 디파짓 대기 목록·대리 완료·무효 (design 8.2).
+// /finance/payments: 수표 발송 대기 목록·수표 발송, 입금 대기 목록·대리 완료·무효 (design 8.2).
 import { useState } from "react";
 import { StaffLayout } from "../../components/StaffLayout";
 import { PendingTab } from "./PendingTab";
@@ -12,13 +12,13 @@ export default function FinancePaymentsPage() {
   return (
     <StaffLayout allow={["finance"]}>
       <main className="page">
-        <PageTitle>수표 발송과 디파짓</PageTitle>
+        <PageTitle>수표 발송과 입금</PageTitle>
         <div className="row pay-tabs" role="tablist">
           <button role="tab" aria-selected={tab === "pending"} className={tab === "pending" ? "btn on" : "btn"} onClick={() => setTab("pending")}>
             수표 발송 대기
           </button>
           <button role="tab" aria-selected={tab === "sent"} className={tab === "sent" ? "btn on" : "btn"} onClick={() => setTab("sent")}>
-            디파짓 대기·기록
+            입금 대기·기록
           </button>
         </div>
         {tab === "pending" ? <PendingTab onSent={() => setSentReload((n) => n + 1)} /> : <SentTab reloadKey={sentReload} />}

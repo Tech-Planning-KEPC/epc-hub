@@ -171,7 +171,7 @@ const SCREENS: Screen[] = [
     key: true,
     run: async ({ actor, seed }, check) => {
       const p = await actor(ACCOUNTS.finance);
-      await go(p, "/finance/payments", "수표 발송과 디파짓", sees(seed.long.payeeNameEn));
+      await go(p, "/finance/payments", "수표 발송과 입금", sees(seed.long.payeeNameEn));
       await check(p);
     },
   },
@@ -180,7 +180,7 @@ const SCREENS: Screen[] = [
     key: true,
     run: async ({ actor, seed }, check) => {
       const p = await actor(ACCOUNTS.finance);
-      await go(p, "/finance/payments", "수표 발송과 디파짓", sees(seed.long.payeeNameEn));
+      await go(p, "/finance/payments", "수표 발송과 입금", sees(seed.long.payeeNameEn));
       await p.locator("label", { hasText: seed.long.no }).locator('input[type="checkbox"]').check();
       await expect(p.locator("#checkNumber")).toBeVisible();
       await check(p, { focus: 'main input[type="date"], main select, #checkNumber, #amount' });
@@ -190,9 +190,9 @@ const SCREENS: Screen[] = [
     id: "finance-payments-sent-tab",
     run: async ({ actor }, check) => {
       const p = await actor(ACCOUNTS.finance);
-      await go(p, "/finance/payments", "수표 발송과 디파짓");
-      await p.getByRole("tab", { name: /발송한 수표|디파짓/ }).first().click();
-      await expect(p.getByRole("heading", { name: /디파짓 대기/ })).toBeVisible();
+      await go(p, "/finance/payments", "수표 발송과 입금");
+      await p.getByRole("tab", { name: /발송한 수표|입금/ }).first().click();
+      await expect(p.getByRole("heading", { name: /입금 대기/ })).toBeVisible();
       await check(p);
     },
   },
