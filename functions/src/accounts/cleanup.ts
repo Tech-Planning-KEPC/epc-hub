@@ -2,7 +2,7 @@
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import type { UserRecord } from "firebase-admin/auth";
 import { REGION, TIME_ZONE } from "../shared/constants";
-import { pacificDate } from "../shared/time";
+import { addDays, pacificDate } from "../shared/time";
 import { auth, db, FieldValue, Timestamp } from "../lib/firebase";
 import { enqueueMail } from "../lib/mailEvents";
 import { loginEmailFor } from "../lib/session";
@@ -11,6 +11,8 @@ import { adminsRef, attemptUidRef, authAccountRef, getUserTx, opRef, userRef, ty
 import { authOps } from "./authOps";
 import { disableRetiredLogin } from "./revoke";
 import { quarantineTx } from "./lifecycle";
+import { checkChairResetRedirects } from "./reset";
+import { scrubDueAddressMails } from "../mail/scrub";
 import type { DraftDoc } from "../claimant/types";
 
 export const MISSING_RECHECK_DAYS = 7;
@@ -25,6 +27,9 @@ export interface CleanupReport {
   emailMismatches: string[];
   investigate: string[];
   failures: number;
+  /** 9.14.10 D: reset-mail addresses scrubbed at the 7-day deadline, chair reset/redirect watch mails sent. */
+  addressScrubbedEvents: number;
+  chairWatchMails: number;
 }
 
 /** Is this uid linked to any position account right now? (checked right before deleting, 9.11 정리) */
@@ -170,7 +175,7 @@ async function reconcileAll(report: CleanupReport) {
 
 export async function runCleanupAuthAccounts(opts: { nowMs?: number; full?: boolean } = {}): Promise<CleanupReport> {
   const nowMs = opts.nowMs ?? Date.now();
-  const report: CleanupReport = { opsExpired: 0, attemptsReclaimed: 0, usersDeleted: 0, neverCreated: 0, retiredDisabled: 0, emailMismatches: [], investigate: [], failures: 0 };
+  const report: CleanupReport = { opsExpired: 0, attemptsReclaimed: 0, usersDeleted: 0, neverCreated: 0, retiredDisabled: 0, emailMismatches: [], investigate: [], failures: 0, addressScrubbedEvents: 0, chairWatchMails: 0 };
   const ops = await db.collection("credentialOps").where("needsCleanup", "==", true).get();
   for (const d of ops.docs) {
     try {
@@ -188,6 +193,13 @@ export async function runCleanupAuthAccounts(opts: { nowMs?: number; full?: bool
     else report.failures++;
   }
   await checkLoginEmails(report);
+  // 9.14.10 D: reset mail addresses past their 7-day deadline; chair resets redirected to one leader yesterday.
+  try {
+    report.addressScrubbedEvents = (await scrubDueAddressMails(nowMs)).events;
+    report.chairWatchMails = await checkChairResetRedirects(addDays(pacificDate(new Date(nowMs)), -1));
+  } catch {
+    report.failures++;
+  }
   const dayOfMonth = Number(pacificDate(new Date(nowMs)).slice(8, 10));
   if (opts.full || dayOfMonth === 1) await reconcileAll(report);
   if (report.failures > 0) await alarm("cleanupAuthAccounts", `정리 실패 ${report.failures}건`);

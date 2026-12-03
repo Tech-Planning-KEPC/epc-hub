@@ -34,6 +34,8 @@ export const PATHS = {
   adminMailJobs: "/admin/mail/jobs",
   adminQueue: "/admin/queue",
   adminAudit: "/admin/audit",
+  passwordSelfReset: "/password/self-reset", // 9.14.8 self reset by personal email
+  passwordMustChange: "/password/must-change", // 9.14.10 A forced change of an admin-set password
 } as const;
 
 export const withToken = (base: string, path: string, token: string) => `${base}${path}#t=${encodeURIComponent(token)}`;

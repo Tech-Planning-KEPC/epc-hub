@@ -18,11 +18,17 @@ export async function newActor(browser: Browser, info: TestInfo): Promise<Page> 
   return ctx.newPage();
 }
 
-export async function login(page: Page, a: E2EAccount) {
+/** Login screen (9.14.4): login id -> [다음] -> password -> [로그인]. Stops on the next screen. */
+export async function submitLogin(page: Page, loginId: string, password: string) {
   await page.goto("/login");
-  await page.locator("#login-id").fill(a.loginId);
-  await page.locator("#login-pw").fill(a.password);
-  await page.getByRole("button", { name: "로그인" }).click();
+  await page.locator("#login-id").fill(loginId);
+  await page.getByRole("button", { name: "다음" }).click();
+  await page.locator("#login-pw").fill(password);
+  await page.getByRole("button", { name: "로그인", exact: true }).click();
+}
+
+export async function login(page: Page, a: Pick<E2EAccount, "loginId" | "password" | "holderName">, opts: { loginId?: string } = {}) {
+  await submitLogin(page, opts.loginId ?? a.loginId, a.password);
   await expect(page.getByRole("heading", { name: "결재 대기" })).toBeVisible();
   await expect(page.locator(".topbar")).toContainText(a.holderName);
 }

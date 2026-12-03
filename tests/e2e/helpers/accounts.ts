@@ -40,6 +40,18 @@ export const ACCOUNTS = {
     holderName: "이위원장",
     notifyEmail: "chair@e2e.example.com",
   },
+  /** Leader of 2.3 (미디어부): the delegation target in 10-account-ops (9.14.1). */
+  media: {
+    accountId: "media",
+    loginId: loginIdOf("media"),
+    uid: "e2e-uid-media",
+    password: "Media-pass-2026!",
+    accountType: "dept",
+    scopeCode: "2.3",
+    label: "media",
+    holderName: "최미디어",
+    notifyEmail: "media@e2e.example.com",
+  },
   finance: {
     accountId: "finance",
     loginId: loginIdOf("finance"),

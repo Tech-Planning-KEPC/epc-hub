@@ -49,7 +49,6 @@ export const SETTINGS_APP_DEFAULTS = {
   churchName: "임마누엘장로교회",
   timeZone: "America/Los_Angeles",
   deposit: { firstReminderDays: 7, everyDays: 3, blockAfterDays: 30 },
-  initialLoginDays: 14,
   opsEmail: "tech-planning@kepc.org",
   appBaseUrl: "",
 };

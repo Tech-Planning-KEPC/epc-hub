@@ -1,26 +1,41 @@
-// Leader redirect for departments without an active leader (design.md 6.3, 6.7 "리다이렉트 이동", 11).
-// setLeaderRedirect validates everything in one transaction and bumps redirectVersion; claims already waiting
-// on the original leader account are moved by a worker (redirectMoves/{deptCode}_{version} + trigger), one
-// transaction per claim, stopping as soon as the redirect changes. The trigger retries on failure and a
-// scheduled sweep (resumeRedirectMoves) resumes moves left pending/running, so a crash cannot strand claims.
+// Leader redirect (design.md 6.3, 6.7 "리다이렉트 이동", 11) and 1.19 temporary delegation (9.14.1, 9.14.10 F).
 //
-// Redirect history (6.3 관리자는 리다이렉트 이력(기간·이동 건수·설정 위원장)을 본다): one document per
-// redirect period, redirectHistory/{deptCode}_{redirectVersion}, created when a redirect is set, closed when it
-// is changed/cleared (auto-clear on leader registration calls closeRedirectHistory too). movedCount counts
-// waiting claims moved by the worker; routedCount counts claims assigned through the redirect at submit time.
+// setLeaderRedirect validates everything in one transaction and bumps redirectVersion. A redirect may be set on any
+// department of the committee: kind "vacancy" when the leader account is not active (6.3), "delegation" when it is
+// (임시 위임, 9.14.1). Optional 끝나는 날 (endsOn, Pacific date ≤ 90 days ahead): new submissions compare endsAt
+// (00:00 PT of the next day) directly, so an expired redirect never routes even if the daily job is late.
+//
+// Claims already waiting on the original leader account are moved (when "대기 중인 건도 넘기기" is on) by a worker
+// (redirectMoves/{deptCode}_{version} + trigger), one transaction per claim, stopping as soon as the redirect changes.
+// When it is off, the claims stay on the original account as "처리 대기 (위임 중)": the original holder cannot
+// approve/reject them while the redirect is in effect (claims/approve.ts assertNotDelegatedAway), until the redirect
+// ends or an admin reassigns the claim.
+//
+// Release (chair/admin, 끝나는 날 job, target no longer processable): one transaction clears the redirect and bumps
+// redirectVersion; with "넘어간 대기 건 되돌리기" a return worker (redirectReturns/{deptCode}_{releaseVersion}) moves
+// claims that went to the target through THIS redirect and are still at dept_review back to the original account,
+// one transaction per claim (9.14.10 F conditions). Registration completion releases any redirect without return
+// (prepareRedirectAutoReleaseTx, called by the accounts module).
+//
+// Redirect history (6.3 관리자는 리다이렉트 이력(기간·이동 건수·설정 위원장)을 본다): one document per redirect
+// period, redirectHistory/{deptCode}_{redirectVersion}, created when a redirect is set, closed when it is
+// changed/cleared. movedCount / routedCount / returnedCount count claims moved, routed at submit, and returned.
 import { z } from "zod";
 import type { Transaction } from "firebase-admin/firestore";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { logger } from "firebase-functions/v2";
 import { REGION, TIME_ZONE } from "../shared/constants";
-import type { Committee, Department, UserAccount } from "../shared/types";
+import type { Committee, Department, LeaderRedirect, MailRecipient, UserAccount } from "../shared/types";
 import { isValidReason } from "../shared/claimRules";
+import { addDays, isValidDateString, pacificDate, redirectEndsAtMs } from "../shared/time";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
 import { actorOf, recheckStaffInTx, requireStaff } from "../lib/session";
 import { denied, invalid, notFound, precondition } from "../lib/errors";
 import { enqueueMail } from "../lib/mailEvents";
 import { writeAudit } from "../lib/audit";
+import { readProcessable, readProcessableTx } from "../accounts/processable";
 import {
   accountRecipient,
   claimRef,
@@ -35,6 +50,9 @@ import {
   type ClaimDoc,
 } from "./common";
 
+/** The department's redirect as stored (LeaderRedirect + the 9.14.1 "move waiting claims" choice). */
+export type RedirectDoc = LeaderRedirect & { moveExisting?: boolean };
+
 export interface RedirectMove {
   deptCode: string;
   departmentName: string;
@@ -48,12 +66,53 @@ export interface RedirectMove {
   setBy: { accountId: string; authUid: string };
 }
 
+/** 9.14.10 F 되돌리기: one per release with return. Id = `${deptCode}_${releaseVersion}` (the release op id). */
+export interface RedirectReturn {
+  deptCode: string;
+  departmentName: string;
+  /** The redirect target (claims are taken from it). */
+  fromAccountId: string;
+  /** The department's leader account (claims go back to it). */
+  toAccountId: string;
+  /** redirectVersion of the released redirect (= the redirect id; claims carry it in assignee.redirectedFrom). */
+  redirectVersion: number;
+  /** redirectVersion right after the release; a later redirect bumps it again and stops the return. */
+  releaseVersion: number;
+  endKind: RedirectEndKind;
+  status: "pending" | "running" | "done" | "superseded";
+  returned: number;
+  /** Claims left with the target because the original account was not processable. */
+  keptOriginalUnavailable: number;
+  createdAt: unknown;
+}
+
 const deptRef = (code: string) => db.doc(`departments/${code}`);
 export const redirectMoveId = (deptCode: string, version: number) => `${deptCode}_${version}`;
+export const redirectReturnId = (deptCode: string, releaseVersion: number) => `${deptCode}_${releaseVersion}`;
+
+/** Max days ahead for 끝나는 날 (9.14.1). */
+export const REDIRECT_MAX_DAYS = 90;
+
+/** End instant (ms) of a redirect: stored endsAt, else derived from endsOn; null = no end. */
+export function redirectEndsAt(r: Pick<LeaderRedirect, "endsAt" | "endsOn"> | null | undefined): number | null {
+  if (!r) return null;
+  const stored = millis(r.endsAt as { toMillis(): number } | null | undefined);
+  if (stored !== null) return stored;
+  return r.endsOn ? redirectEndsAtMs(r.endsOn) : null;
+}
+
+/** The redirect routes claims right now (exists and its 끝나는 날 has not passed, 9.14.10 F). */
+export function redirectInEffect(r: LeaderRedirect | null | undefined, nowMs = Date.now()): r is LeaderRedirect {
+  if (!r || !r.toId) return false;
+  const end = redirectEndsAt(r);
+  return end === null || nowMs < end;
+}
+
+export const redirectKindOf = (r: Pick<LeaderRedirect, "kind"> | null | undefined) => r?.kind ?? "vacancy";
 
 // ---------- redirect history ----------
 
-export type RedirectEndKind = "changed" | "cleared" | "auto_cleared";
+export type RedirectEndKind = "changed" | "cleared" | "auto_cleared" | "expired" | "target_unavailable";
 
 export interface RedirectHistory {
   deptCode: string;
@@ -63,6 +122,9 @@ export interface RedirectHistory {
   toDeptName: string | null;
   toId: string;
   reason: string;
+  kind?: "vacancy" | "delegation";
+  endsOn?: string | null;
+  moveExisting?: boolean;
   setBy: { accountId: string; authUid: string; holderName?: string | null };
   setAt: unknown;
   redirectVersion: number;
@@ -70,10 +132,14 @@ export interface RedirectHistory {
   endKind: RedirectEndKind | null;
   endedBy: { accountId: string; holderName: string | null } | "system" | null;
   endReason: string | null;
+  /** Release with "넘어간 대기 건 되돌리기". */
+  returnMoved?: boolean;
   /** Waiting claims moved to the target by the move worker. */
   movedCount: number;
   /** Claims assigned through this redirect at submit/resubmit time. */
   routedCount: number;
+  /** Claims returned to the original account on release. */
+  returnedCount?: number;
 }
 
 export const redirectHistoryRef = (deptCode: string, version: number) => db.doc(`redirectHistory/${redirectMoveId(deptCode, version)}`);
@@ -91,6 +157,8 @@ function historyBase(dept: Department): Partial<RedirectHistory> {
     toDeptCode: r.toDeptCode,
     toId: r.toId,
     reason: r.reason ?? "",
+    kind: redirectKindOf(r),
+    endsOn: r.endsOn ?? null,
     setBy: r.setBy,
     setAt: r.setAt ?? null,
     redirectVersion: dept.redirectVersion ?? 0,
@@ -99,17 +167,24 @@ function historyBase(dept: Department): Partial<RedirectHistory> {
 
 /**
  * Close the history record of the department's current redirect (write only; call after all reads).
- * Used here for change/clear and by the accounts module for the auto-clear on leader registration.
+ * Used for change/clear/expiry and by the accounts module for the auto-clear on leader registration.
  */
 export function closeRedirectHistory(
   tx: Transaction,
   dept: Department,
-  end: { kind: RedirectEndKind; by: { accountId: string; holderName: string | null } | "system"; reason?: string | null },
+  end: { kind: RedirectEndKind; by: { accountId: string; holderName: string | null } | "system"; reason?: string | null; returnMoved?: boolean },
 ): void {
   if (!dept.redirect) return;
   tx.set(
     redirectHistoryRef(dept.code, dept.redirectVersion ?? 0),
-    { ...historyBase(dept), endedAt: Timestamp.now(), endKind: end.kind, endedBy: end.by, endReason: end.reason ?? null },
+    {
+      ...historyBase(dept),
+      endedAt: Timestamp.now(),
+      endKind: end.kind,
+      endedBy: end.by,
+      endReason: end.reason ?? null,
+      returnMoved: end.returnMoved ?? false,
+    },
     { merge: true },
   );
 }
@@ -120,19 +195,176 @@ export function countRedirected(tx: Transaction, dept: Department, field: "moved
   tx.set(redirectHistoryRef(dept.code, dept.redirectVersion ?? 0), { ...historyBase(dept), [field]: FieldValue.increment(1) }, { merge: true });
 }
 
+// ---------- release (shared by the callable, the expiry job, the target-unavailable sweep, registration) ----------
+
+export type ReleaseBy = { accountId: string; authUid: string; holderName: string | null } | "system";
+
+interface ReleaseReads {
+  dept: Department & { redirect: RedirectDoc };
+  leader: UserAccount | undefined;
+  leaderProcessable: boolean;
+  target: UserAccount | undefined;
+  targetDeptName: string;
+  chair: UserAccount | undefined;
+}
+
+/** Reads for a release (call before any write). Returns null when the department has no redirect. */
+export async function readReleaseTx(tx: Transaction, dept: Department | undefined): Promise<ReleaseReads | null> {
+  if (!dept?.redirect) return null;
+  const r = dept.redirect;
+  const [leaderCheck, targetSnap, tdSnap, cSnap] = await Promise.all([
+    dept.leaderId ? readProcessableTx(tx, dept.leaderId) : Promise.resolve(null),
+    tx.get(userRef(r.toId)),
+    tx.get(deptRef(r.toDeptCode)),
+    tx.get(db.doc(`committees/${dept.committeeCode}`)),
+  ]);
+  const committee = cSnap.data() as Committee | undefined;
+  const chair = committee?.chairId ? ((await tx.get(userRef(committee.chairId))).data() as UserAccount | undefined) : undefined;
+  return {
+    dept: dept as ReleaseReads["dept"],
+    leader: leaderCheck?.user ?? undefined,
+    leaderProcessable: !!leaderCheck?.processable,
+    target: targetSnap.data() as UserAccount | undefined,
+    targetDeptName: ((tdSnap.data() as Department | undefined)?.name ?? r.toDeptCode) as string,
+    chair,
+  };
+}
+
+/**
+ * Writes of a release: clears the redirect, bumps redirectVersion, closes the history period, optionally creates the
+ * return op, audits and mails (target + original holder for a delegation, cc chair). Returns the new version.
+ */
+export function applyRelease(
+  tx: Transaction,
+  x: ReleaseReads,
+  opts: { endKind: RedirectEndKind; by: ReleaseBy; reason?: string | null; returnMoved: boolean },
+): { redirectVersion: number; returnId: string | null } {
+  const dept = x.dept;
+  const r = dept.redirect;
+  const version = (dept.redirectVersion ?? 0) + 1;
+  const byHistory = opts.by === "system" ? "system" : { accountId: opts.by.accountId, holderName: opts.by.holderName };
+  closeRedirectHistory(tx, dept, { kind: opts.endKind, by: byHistory, reason: opts.reason ?? null, returnMoved: opts.returnMoved });
+  tx.update(deptRef(dept.code), {
+    redirect: null,
+    redirectVersion: version,
+    updatedAt: FieldValue.serverTimestamp(),
+    updatedBy: opts.by === "system" ? "system" : opts.by.accountId,
+  });
+  let returnId: string | null = null;
+  if (opts.returnMoved && dept.leaderId && dept.leaderId !== r.toId) {
+    returnId = redirectReturnId(dept.code, version);
+    const ret: RedirectReturn = {
+      deptCode: dept.code,
+      departmentName: dept.name,
+      fromAccountId: r.toId,
+      toAccountId: dept.leaderId,
+      redirectVersion: dept.redirectVersion ?? 0,
+      releaseVersion: version,
+      endKind: opts.endKind,
+      status: "pending",
+      returned: 0,
+      keptOriginalUnavailable: 0,
+      createdAt: FieldValue.serverTimestamp(),
+    };
+    tx.set(db.doc(`redirectReturns/${returnId}`), ret);
+  }
+  writeAudit(tx, {
+    action: opts.endKind === "cleared" ? "redirect.clear" : `redirect.${opts.endKind}`,
+    actor: opts.by === "system" ? "system" : { accountId: opts.by.accountId, authUid: opts.by.authUid },
+    target: `departments/${dept.code}`,
+    reason: opts.reason ?? null,
+    details: {
+      toDeptCode: r.toDeptCode,
+      toId: r.toId,
+      kind: redirectKindOf(r),
+      endsOn: r.endsOn ?? null,
+      redirectVersion: version,
+      returnMoved: opts.returnMoved,
+      ...(opts.by !== "system" ? { holderName: opts.by.holderName } : {}),
+    },
+  });
+  const to: MailRecipient[] = [];
+  if (isActiveUser(x.target)) to.push(accountRecipient(x.target));
+  if (redirectKindOf(r) === "delegation" && isActiveUser(x.leader)) to.push(accountRecipient(x.leader));
+  const cc: MailRecipient[] = isActiveUser(x.chair) ? [accountRecipient(x.chair)] : [];
+  if (to.length || cc.length) {
+    enqueueMail(tx, {
+      type: "redirect_changed",
+      to: to.length ? to : cc,
+      cc: to.length ? cc : [],
+      data: {
+        departmentName: dept.name,
+        targetDepartmentName: x.targetDeptName,
+        action: opts.endKind,
+        kind: redirectKindOf(r),
+        endsOn: r.endsOn ?? null,
+        returnMoved: opts.returnMoved,
+        reason: opts.reason ?? null,
+      },
+    });
+  }
+  // 9.14.10 F: the target can no longer process and the original cannot either → chair/admins must act.
+  if (opts.endKind === "target_unavailable" && !x.leaderProcessable) {
+    enqueueMail(tx, {
+      type: "redirect_target_unavailable",
+      to: isActiveUser(x.chair) ? [accountRecipient(x.chair)] : [{ kind: "admins" }],
+      cc: [{ kind: "admins" }],
+      data: { departmentName: dept.name, deptCode: dept.code, targetDepartmentName: x.targetDeptName },
+    });
+  }
+  return { redirectVersion: version, returnId };
+}
+
+/**
+ * Registration completion (9.14.1 풀림, 6.3/Q16): releases ANY redirect (vacancy or delegation) on the department led
+ * by `accountId`, without returning claims (moved claims stay with the target). For the accounts module.
+ * Pattern: prepare (reads only) → apply() (writes only). apply() is a no-op when there is nothing to release.
+ */
+export async function prepareRedirectAutoReleaseTx(tx: Transaction, accountId: string): Promise<{ released: boolean; apply(): void }> {
+  const u = (await tx.get(userRef(accountId))).data() as UserAccount | undefined;
+  if (!u || u.accountType !== "dept" || !u.scopeCode) return { released: false, apply() {} };
+  const dept = (await tx.get(deptRef(u.scopeCode))).data() as Department | undefined;
+  if (!dept?.redirect || dept.leaderId !== accountId) return { released: false, apply() {} };
+  const x = await readReleaseTx(tx, dept);
+  if (!x) return { released: false, apply() {} };
+  return {
+    released: true,
+    apply() {
+      applyRelease(tx, x, { endKind: "auto_cleared", by: "system", returnMoved: false });
+    },
+  };
+}
+
+// ---------- setLeaderRedirect (set / change / release) ----------
+
+function checkEndsOn(endsOn: string, nowMs: number) {
+  const today = pacificDate(new Date(nowMs));
+  if (!isValidDateString(endsOn) || endsOn < today || endsOn > addDays(today, REDIRECT_MAX_DAYS)) {
+    invalid("invalid_ends_on", `끝나는 날은 오늘부터 ${REDIRECT_MAX_DAYS}일 안이어야 합니다.`);
+  }
+}
+
 export const setLeaderRedirectDef = defineCallable(
   {
     schema: z.object({
       deptCode: z.string().min(1).max(20),
-      /** null clears the redirect. */
+      /** null releases the redirect. */
       toDeptCode: z.string().min(1).max(20).nullable(),
       reason: z.string().max(400).default(""),
+      /** 끝나는 날 (Pacific date, inclusive, ≤ 90 days ahead); null/missing = until released. */
+      endsOn: z.string().max(10).nullable().optional(),
+      /** 대기 중인 건도 넘기기 (default on). */
+      moveExisting: z.boolean().default(true),
+      /** Release only: 넘어간 대기 건 되돌리기 (default on). */
+      returnMoved: z.boolean().default(true),
     }),
   },
   async (data, req) => {
     const reason = data.reason.trim();
     if (data.toDeptCode && !isValidReason(reason)) invalid("reason_too_short", "사유를 5자 이상 적어 주세요.");
     if (reason.length > 200) invalid("reason_too_long");
+    const nowMs = Date.now();
+    if (data.toDeptCode && data.endsOn) checkEndsOn(data.endsOn, nowMs);
     const s = await requireStaff(req, { types: ["chair", "admin"] });
 
     return db.runTransaction(async (tx) => {
@@ -141,53 +373,27 @@ export const setLeaderRedirectDef = defineCallable(
       if (!dept) notFound("department_not_found");
       const cSnap = await tx.get(db.doc(`committees/${dept.committeeCode}`));
       const committee = cSnap.data() as Committee | undefined;
-      const chairUser = committee?.chairId ? ((await tx.get(userRef(committee.chairId))).data() as UserAccount | undefined) : undefined;
       const me = await recheckStaffInTx(tx, s);
       if (s.accountType === "chair" && (s.scopeCode !== dept.committeeCode || committee?.chairId !== s.accountId)) {
         denied("not_committee_chair");
       }
       if (!dept.leaderId) precondition("no_leader_account");
-      const leaderSnap = await tx.get(userRef(dept.leaderId));
-      const leader = leaderSnap.data() as UserAccount | undefined;
-      const version = (dept.redirectVersion ?? 0) + 1;
+      const holderName = actorOf(s, me).holderName ?? null;
 
       if (data.toDeptCode === null) {
-        // ---- clear ----
+        // ---- release ----
         if (!dept.redirect) precondition("no_redirect", "설정된 리다이렉트가 없습니다.");
-        const prevTargetSnap = await tx.get(userRef(dept.redirect.toId));
-        const prevTarget = prevTargetSnap.data() as UserAccount | undefined;
-        const prevTargetDept = (await tx.get(deptRef(dept.redirect.toDeptCode))).data() as Department | undefined;
-        closeRedirectHistory(tx, dept, { kind: "cleared", by: { accountId: s.accountId, holderName: me.holderName ?? null }, reason: reason || null });
-        tx.update(deptRef(dept.code), {
-          redirect: null,
-          redirectVersion: version,
-          updatedAt: FieldValue.serverTimestamp(),
-          updatedBy: s.accountId,
-        });
-        writeAudit(tx, {
-          action: "redirect.clear",
-          actor: { accountId: s.accountId, authUid: s.uid },
-          target: `departments/${dept.code}`,
+        const x = (await readReleaseTx(tx, dept))!;
+        const r = applyRelease(tx, x, {
+          endKind: "cleared",
+          by: { accountId: s.accountId, authUid: s.uid, holderName },
           reason: reason || null,
-          details: { toDeptCode: dept.redirect.toDeptCode, toId: dept.redirect.toId, redirectVersion: version, holderName: me.holderName },
+          returnMoved: data.returnMoved,
         });
-        if (prevTarget) {
-          enqueueMail(tx, {
-            type: "redirect_changed",
-            to: [accountRecipient(prevTarget)],
-            cc: chairUser ? [accountRecipient(chairUser)] : [],
-            data: {
-              departmentName: dept.name,
-              targetDepartmentName: prevTargetDept?.name ?? dept.redirect.toDeptCode,
-              action: "cleared",
-              reason: reason || null,
-            },
-          });
-        }
-        return { redirectVersion: version, moveId: null as string | null };
+        return { redirectVersion: r.redirectVersion, moveId: null as string | null, returnId: r.returnId };
       }
 
-      // ---- set (all checks of 6.3 in this transaction) ----
+      // ---- set / change (all checks of 6.3 / 9.14.1 in this transaction) ----
       if (data.toDeptCode === dept.code) precondition("redirect_self", "자기 부서로는 리다이렉트할 수 없습니다.");
       const tdSnap = await tx.get(deptRef(data.toDeptCode));
       const td = tdSnap.data() as Department | undefined;
@@ -195,26 +401,36 @@ export const setLeaderRedirectDef = defineCallable(
       if (td.committeeCode !== dept.committeeCode) precondition("redirect_other_committee", "같은 위원회의 부서만 고를 수 있습니다.");
       if (!orgIsActive(td) || !td.leaderId) precondition("target_not_active", "대상 부서의 부장 계정이 사용 중이 아닙니다.");
       if (td.leaderId === dept.leaderId) precondition("redirect_self");
-      const [tuSnap, chainSnap] = await Promise.all([
-        tx.get(userRef(td.leaderId)),
+      const [leaderSnap, targetCheck, chainSnap] = await Promise.all([
+        tx.get(userRef(dept.leaderId)),
+        readProcessableTx(tx, td.leaderId),
         tx.get(db.collection("departments").where("redirect.toId", "==", dept.leaderId).limit(5)),
       ]);
-      const tu = tuSnap.data() as UserAccount | undefined;
-      if (isActiveUser(leader)) precondition("leader_active", "부장 계정이 사용 중인 부서는 리다이렉트할 수 없습니다.");
-      if (!isActiveUser(tu)) precondition("target_not_active", "대상 부서의 부장 계정이 사용 중이 아닙니다.");
+      const chairUser = committee?.chairId ? ((await tx.get(userRef(committee.chairId))).data() as UserAccount | undefined) : undefined;
+      const leader = leaderSnap.data() as UserAccount | undefined;
+      const tu = targetCheck.user ?? undefined;
+      // 9.14.10 C: the target must be able to process right now (active, linked login, no forced password change).
+      if (!targetCheck.processable || !tu) precondition("target_not_active", "대상 부서의 부장 계정이 지금 처리할 수 없는 상태입니다.");
       if (td.redirect) precondition("target_redirected", "대상 부서가 다른 곳으로 리다이렉트되어 있습니다.");
       if (chainSnap.docs.some((d) => d.id !== dept.code)) {
         precondition("leader_is_redirect_target", "이 부서의 부장 계정이 다른 부서의 리다이렉트 대상입니다.");
       }
 
-      const redirect = {
+      const version = (dept.redirectVersion ?? 0) + 1;
+      const kind: "vacancy" | "delegation" = isActiveUser(leader) ? "delegation" : "vacancy";
+      const endsOn = data.endsOn || null;
+      const endsAtMs = redirectEndsAtMs(endsOn);
+      const redirect: RedirectDoc = {
         toDeptCode: td.code,
         toId: td.leaderId,
         reason,
         setBy: { accountId: s.accountId, authUid: s.uid },
         setAt: Timestamp.now(),
+        kind,
+        endsOn,
+        endsAt: endsAtMs === null ? null : Timestamp.fromMillis(endsAtMs),
+        moveExisting: data.moveExisting,
       };
-      const holderName = actorOf(s, me).holderName ?? null;
       if (dept.redirect) closeRedirectHistory(tx, dept, { kind: "changed", by: { accountId: s.accountId, holderName }, reason });
       const history: RedirectHistory = {
         deptCode: dept.code,
@@ -224,6 +440,9 @@ export const setLeaderRedirectDef = defineCallable(
         toDeptName: td.name,
         toId: td.leaderId,
         reason,
+        kind,
+        endsOn,
+        moveExisting: data.moveExisting,
         setBy: { ...redirect.setBy, holderName },
         setAt: redirect.setAt,
         redirectVersion: version,
@@ -233,6 +452,7 @@ export const setLeaderRedirectDef = defineCallable(
         endReason: null,
         movedCount: 0,
         routedCount: 0,
+        returnedCount: 0,
       };
       tx.set(redirectHistoryRef(dept.code, version), history);
       tx.update(deptRef(dept.code), {
@@ -241,20 +461,23 @@ export const setLeaderRedirectDef = defineCallable(
         updatedAt: FieldValue.serverTimestamp(),
         updatedBy: s.accountId,
       });
-      const moveId = redirectMoveId(dept.code, version);
-      const move: RedirectMove = {
-        deptCode: dept.code,
-        departmentName: dept.name,
-        fromAccountId: dept.leaderId,
-        toAccountId: td.leaderId,
-        toDeptCode: td.code,
-        redirectVersion: version,
-        status: "pending",
-        moved: 0,
-        createdAt: FieldValue.serverTimestamp(),
-        setBy: { accountId: s.accountId, authUid: s.uid },
-      };
-      tx.create(db.doc(`redirectMoves/${moveId}`), move);
+      let moveId: string | null = null;
+      if (data.moveExisting) {
+        moveId = redirectMoveId(dept.code, version);
+        const move: RedirectMove = {
+          deptCode: dept.code,
+          departmentName: dept.name,
+          fromAccountId: dept.leaderId,
+          toAccountId: td.leaderId,
+          toDeptCode: td.code,
+          redirectVersion: version,
+          status: "pending",
+          moved: 0,
+          createdAt: FieldValue.serverTimestamp(),
+          setBy: { accountId: s.accountId, authUid: s.uid },
+        };
+        tx.create(db.doc(`redirectMoves/${moveId}`), move);
+      }
       writeAudit(tx, {
         action: dept.redirect ? "redirect.change" : "redirect.set",
         actor: { accountId: s.accountId, authUid: s.uid },
@@ -263,18 +486,26 @@ export const setLeaderRedirectDef = defineCallable(
         details: {
           toDeptCode: td.code,
           toId: td.leaderId,
+          kind,
+          endsOn,
+          moveExisting: data.moveExisting,
           previous: dept.redirect ? { toDeptCode: dept.redirect.toDeptCode, toId: dept.redirect.toId } : null,
           redirectVersion: version,
-          holderName: actorOf(s, me).holderName,
+          holderName,
         },
       });
+      const mailData = { departmentName: dept.name, targetDepartmentName: td.name, action: "set", reason, kind, endsOn, moveExisting: data.moveExisting };
       enqueueMail(tx, {
         type: "redirect_changed",
         to: [accountRecipient(tu)],
-        cc: chairUser ? [accountRecipient(chairUser)] : [],
-        data: { departmentName: dept.name, targetDepartmentName: td.name, action: "set", reason },
+        cc: isActiveUser(chairUser) ? [accountRecipient(chairUser)] : [],
+        data: mailData,
       });
-      return { redirectVersion: version, moveId: moveId as string | null };
+      // 9.14.1: the original holder (active) is told the chair handed the department's approvals to the target.
+      if (kind === "delegation" && leader) {
+        enqueueMail(tx, { type: "redirect_delegated", to: [accountRecipient(leader)], data: mailData });
+      }
+      return { redirectVersion: version, moveId, returnId: null as string | null };
     });
   },
 );
@@ -323,24 +554,27 @@ export async function processRedirectMove(moveId: string): Promise<{ moved: numb
 
 async function moveOne(claimId: string, move: RedirectMove): Promise<"moved" | "skipped" | "superseded"> {
   return db.runTransaction(async (tx) => {
-    const [dSnap, cSnap, tSnap] = await Promise.all([
+    const [dSnap, cSnap, tCheck] = await Promise.all([
       tx.get(deptRef(move.deptCode)),
       tx.get(claimRef(claimId)),
-      tx.get(userRef(move.toAccountId)),
+      readProcessableTx(tx, move.toAccountId),
     ]);
     const dept = dSnap.data() as Department | undefined;
     if (!dept || (dept.redirectVersion ?? 0) !== move.redirectVersion || dept.redirect?.toId !== move.toAccountId) {
       return "superseded" as const;
     }
-    const target = tSnap.data() as UserAccount | undefined;
-    if (!isActiveUser(target)) return "superseded" as const;
+    // An expired redirect or a target that can no longer process stops the move (the sweep releases it).
+    if (!redirectInEffect(dept.redirect)) return "superseded" as const;
+    const target = tCheck.user;
+    if (!tCheck.processable || !target) return "superseded" as const;
     const claim = cSnap.data() as ClaimDoc | undefined;
     if (
       !claim ||
       claim.status !== "dept_review" ||
       claim.departmentCode !== move.deptCode ||
       claim.assignee?.stage !== "dept" ||
-      claim.assignee.accountId !== move.fromAccountId
+      claim.assignee.accountId !== move.fromAccountId ||
+      claim.assignee.via === "reassign"
     ) {
       return "skipped" as const;
     }
@@ -378,6 +612,7 @@ async function moveOne(claimId: string, move: RedirectMove): Promise<"moved" | "
         totalCents: claim.totalCents,
         claimantName: claim.claimant?.nameKo ?? "",
         redirectedFromDeptName: move.departmentName,
+        redirectKind: redirectKindOf(dept.redirect),
         isResubmit: claim.round > 1,
       },
     });
@@ -394,26 +629,242 @@ export const moveRedirectedClaims = onDocumentCreated(
   },
 );
 
-/** Moves still pending/running this long after creation are considered stalled and are resumed by the sweep. */
+// ---------------------------------------------------------------------------------------------------------
+// Worker: return claims moved through a released redirect to the original account (9.14.1, 9.14.10 F).
+
+/**
+ * Process redirectReturns/{returnId}. Safe to run repeatedly. Each claim returns in its own transaction that checks
+ * (9.14.10 F): the department's redirectVersion is still the release version (no newer redirect) and it has no
+ * redirect; the claim is at the same round as listed, at dept_review, assigned to the target THROUGH this redirect
+ * (assignee.redirectedFrom = this department + released redirectVersion); the original account is processable.
+ * A target approval that committed first leaves the claim alone; a return that commits first makes the target's
+ * approval fail (not_assignee) at commit.
+ */
+export async function processRedirectReturn(returnId: string): Promise<{ returned: number; kept: number; status: RedirectReturn["status"] }> {
+  const ref = db.doc(`redirectReturns/${returnId}`);
+  const ret = (await ref.get()).data() as RedirectReturn | undefined;
+  if (!ret || ret.status === "done" || ret.status === "superseded") return { returned: 0, kept: 0, status: ret?.status ?? "done" };
+  await ref.update({ status: "running" });
+  let returned = 0;
+  let kept = 0;
+  let cursor: string | null = null;
+  for (;;) {
+    let q = db
+      .collection("claims")
+      .where("currentAssigneeIds", "array-contains", ret.fromAccountId)
+      .orderBy("__name__")
+      .limit(MOVE_PAGE);
+    if (cursor) q = q.startAfter(cursor);
+    const page = await q.get();
+    if (page.empty) break;
+    for (const doc of page.docs) {
+      const r = await returnOne(doc.id, Number(doc.get("round") ?? 0), ret, returnId);
+      if (r === "superseded") {
+        await ref.update({
+          status: "superseded",
+          returned: FieldValue.increment(returned),
+          keptOriginalUnavailable: FieldValue.increment(kept),
+          finishedAt: FieldValue.serverTimestamp(),
+        });
+        return { returned, kept, status: "superseded" };
+      }
+      if (r === "returned") returned++;
+      if (r === "original_unavailable") kept++;
+    }
+    cursor = page.docs[page.docs.length - 1].id;
+    if (page.size < MOVE_PAGE) break;
+  }
+  await ref.update({
+    status: "done",
+    returned: FieldValue.increment(returned),
+    keptOriginalUnavailable: FieldValue.increment(kept),
+    finishedAt: FieldValue.serverTimestamp(),
+  });
+  return { returned, kept, status: "done" };
+}
+
+async function returnOne(
+  claimId: string,
+  listedRound: number,
+  ret: RedirectReturn,
+  returnId: string,
+): Promise<"returned" | "skipped" | "superseded" | "original_unavailable"> {
+  return db.runTransaction(async (tx) => {
+    const [dSnap, cSnap, oCheck] = await Promise.all([
+      tx.get(deptRef(ret.deptCode)),
+      tx.get(claimRef(claimId)),
+      readProcessableTx(tx, ret.toAccountId),
+    ]);
+    const dept = dSnap.data() as Department | undefined;
+    // Release op id: this return belongs to the release that set redirectVersion = releaseVersion; anything newer wins.
+    if (!dept || (dept.redirectVersion ?? 0) !== ret.releaseVersion || dept.redirect || dept.leaderId !== ret.toAccountId) {
+      return "superseded" as const;
+    }
+    const claim = cSnap.data() as ClaimDoc | undefined;
+    const a = claim?.assignee;
+    if (
+      !claim ||
+      claim.round !== listedRound ||
+      claim.status !== "dept_review" ||
+      claim.departmentCode !== ret.deptCode ||
+      a?.stage !== "dept" ||
+      a.accountId !== ret.fromAccountId ||
+      a.via !== "redirect" ||
+      a.redirectedFrom?.deptCode !== ret.deptCode ||
+      a.redirectedFrom?.redirectVersion !== ret.redirectVersion
+    ) {
+      return "skipped" as const;
+    }
+    const original = oCheck.user;
+    if (!oCheck.processable || !original) return "original_unavailable" as const;
+    // 6.1 재지정 열람: the target keeps read access to this round (it was assigned in it); viewerIds only grows.
+    tx.update(claimRef(claimId), {
+      assignee: newAssignee("dept", ret.toAccountId),
+      currentAssigneeIds: [ret.toAccountId],
+      viewerIds: union(claim.viewerIds ?? [], ret.toAccountId),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    incOpen(tx, ret.fromAccountId, -1);
+    incOpen(tx, ret.toAccountId, 1);
+    tx.set(redirectHistoryRef(ret.deptCode, ret.redirectVersion), { returnedCount: FieldValue.increment(1) }, { merge: true });
+    writeEvent(tx, claimId, {
+      type: "redirected",
+      round: claim.round,
+      stage: "dept",
+      actor: "system",
+      fromStatus: "dept_review",
+      toStatus: "dept_review",
+      details: { kind: "returned", from: ret.fromAccountId, to: ret.toAccountId, redirectVersion: ret.redirectVersion, returnId },
+    });
+    // The pending approval mail to the target is cancelled at send (assignee changed); a new one goes to the original.
+    enqueueMail(tx, {
+      type: "approval_request",
+      claimId,
+      to: [accountRecipient(original)],
+      data: {
+        claimNo: claim.claimNo,
+        stage: "dept",
+        round: claim.round,
+        departmentName: claim.departmentName,
+        committeeName: claim.committeeName,
+        totalCents: claim.totalCents,
+        claimantName: claim.claimant?.nameKo ?? "",
+        isResubmit: claim.round > 1,
+      },
+    });
+    return "returned" as const;
+  });
+}
+
+export const returnRedirectedClaims = onDocumentCreated(
+  { document: "redirectReturns/{returnId}", region: REGION, retry: true, timeoutSeconds: 540 },
+  async (event) => {
+    await processRedirectReturn(event.params.returnId);
+  },
+);
+
+// ---------------------------------------------------------------------------------------------------------
+// Automatic releases: 끝나는 날 (daily 08:00 PT job) and target no longer processable (sweep).
+
+/** Release one department's redirect in its own transaction if `decide` (run on fresh reads) says so. */
+async function releaseIf(
+  deptCode: string,
+  decide: (dept: Department, x: ReleaseReads, targetProcessable: boolean, targetDeptOk: boolean) => RedirectEndKind | null,
+): Promise<{ released: boolean; endKind: RedirectEndKind | null; returnId: string | null }> {
+  return db.runTransaction(async (tx) => {
+    const dept = (await tx.get(deptRef(deptCode))).data() as Department | undefined;
+    if (!dept?.redirect) return { released: false, endKind: null, returnId: null };
+    const r = dept.redirect;
+    const [x, tCheck, td] = await Promise.all([
+      readReleaseTx(tx, dept),
+      readProcessableTx(tx, r.toId),
+      tx.get(deptRef(r.toDeptCode)).then((s) => s.data() as Department | undefined),
+    ]);
+    const targetDeptOk = !!td && orgIsActive(td) && td.leaderId === r.toId;
+    const endKind = decide(dept, x!, tCheck.processable, targetDeptOk);
+    if (!endKind) return { released: false, endKind: null, returnId: null };
+    const out = applyRelease(tx, x!, { endKind, by: "system", returnMoved: true });
+    return { released: true, endKind, returnId: out.returnId };
+  });
+}
+
+/** 9.14.1 끝나는 날: release every redirect whose end has passed; return is always on. */
+export async function expireRedirects(nowMs = Date.now()): Promise<{ expired: string[]; failed: number }> {
+  const snap = await db.collection("departments").where("redirect.endsAt", "<=", Timestamp.fromMillis(nowMs)).get();
+  const expired: string[] = [];
+  let failed = 0;
+  for (const d of snap.docs) {
+    try {
+      const r = await releaseIf(d.id, (dept) => (redirectInEffect(dept.redirect, nowMs) ? null : "expired"));
+      if (r.released) {
+        expired.push(d.id);
+        if (r.returnId) await processRedirectReturn(r.returnId).catch((e) => logger.warn("redirect return failed", { id: r.returnId, e: String(e) }));
+      }
+    } catch (e) {
+      failed++;
+      logger.error("expire redirect failed", { deptCode: d.id, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return { expired, failed };
+}
+
+/**
+ * 9.14.10 F: a redirect whose target can no longer process (quarantine, mustChange, expired admin-set password,
+ * reset, department closed) is released with return. Run by the 30-minute sweep and the daily job. New submissions
+ * already skip such a redirect (routing checks the target), so the sweep only has to tidy up.
+ */
+export async function releaseUnavailableRedirects(): Promise<{ released: string[]; failed: number }> {
+  const snap = await db.collection("departments").where("redirect", "!=", null).get();
+  const released: string[] = [];
+  let failed = 0;
+  for (const d of snap.docs) {
+    const r = d.get("redirect") as LeaderRedirect | null;
+    if (!r?.toId) continue;
+    // Cheap pre-check outside the transaction; the transaction decides on fresh reads.
+    const [pre, td] = await Promise.all([readProcessable(r.toId), deptRef(r.toDeptCode).get()]);
+    const tdDoc = td.data() as Department | undefined;
+    if (pre.processable && tdDoc && orgIsActive(tdDoc) && tdDoc.leaderId === r.toId) continue;
+    try {
+      const out = await releaseIf(d.id, (_dept, _x, ok, tdOk) => (ok && tdOk ? null : "target_unavailable"));
+      if (out.released) {
+        released.push(d.id);
+        if (out.returnId) await processRedirectReturn(out.returnId).catch((e) => logger.warn("redirect return failed", { id: out.returnId, e: String(e) }));
+      }
+    } catch (e) {
+      failed++;
+      logger.error("release unavailable redirect failed", { deptCode: d.id, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return { released, failed };
+}
+
+/** Moves/returns still pending/running this long after creation are considered stalled and are resumed by the sweep. */
 export const STALLED_MOVE_MS = 15 * 60_000;
 
-/** Safety net: resume every redirect move left pending/running (worker crashed, retries exhausted, deploy). */
-export async function resumeStalledRedirectMoves(now = Date.now()): Promise<{ resumed: string[] }> {
-  const snap = await db.collection("redirectMoves").where("status", "in", ["pending", "running"]).limit(100).get();
+/** Safety net: resume every redirect move/return left pending/running (worker crashed, retries exhausted, deploy). */
+export async function resumeStalledRedirectMoves(now = Date.now()): Promise<{ resumed: string[]; resumedReturns: string[] }> {
   const resumed: string[] = [];
-  for (const d of snap.docs) {
-    const created = millis(d.get("createdAt"));
-    if (created !== null && now - created < STALLED_MOVE_MS) continue; // the trigger may still be working on it
-    await processRedirectMove(d.id);
-    resumed.push(d.id);
+  const resumedReturns: string[] = [];
+  for (const [col, list, run] of [
+    ["redirectMoves", resumed, processRedirectMove],
+    ["redirectReturns", resumedReturns, processRedirectReturn],
+  ] as const) {
+    const snap = await db.collection(col).where("status", "in", ["pending", "running"]).limit(100).get();
+    for (const d of snap.docs) {
+      const created = millis(d.get("createdAt"));
+      if (created !== null && now - created < STALLED_MOVE_MS) continue; // the trigger may still be working on it
+      await run(d.id);
+      list.push(d.id);
+    }
   }
-  return { resumed };
+  return { resumed, resumedReturns };
 }
 
 export const resumeRedirectMoves = onSchedule(
   { region: REGION, timeZone: TIME_ZONE, schedule: "every 30 minutes", timeoutSeconds: 540, retryCount: 0 },
   async () => {
     await resumeStalledRedirectMoves();
+    await releaseUnavailableRedirects();
   },
 );
 
@@ -423,11 +874,37 @@ export interface CommitteeDepartmentView {
   code: string;
   name: string;
   active: boolean;
-  leader: { accountId: string; status: string; holderName: string | null; openAssignments: number } | null;
-  redirect: { toDeptCode: string; toDeptName: string; toId: string; reason: string; setAt: number | null } | null;
+  leader: {
+    accountId: string;
+    status: string;
+    holderName: string | null;
+    openAssignments: number;
+    /** 9.14.10 C: can process right now (valid redirect target). */
+    processable: boolean;
+  } | null;
+  redirect: {
+    toDeptCode: string;
+    toDeptName: string;
+    toId: string;
+    reason: string;
+    setAt: number | null;
+    kind: "vacancy" | "delegation";
+    endsOn: string | null;
+    moveExisting: boolean;
+    /** False once 끝나는 날 has passed (the daily job releases it). */
+    inEffect: boolean;
+    /** Claims still waiting on the original account (처리 대기 (위임 중), 9.14.10 F). */
+    pendingOnOriginal: number;
+  } | null;
   redirectVersion: number;
   /** Departments whose redirect points at this department's leader. */
   receivesFrom: { code: string; name: string }[];
+}
+
+/** dept_review claims assigned to the account (not via an admin reassignment). */
+async function waitingOn(accountId: string): Promise<number> {
+  const snap = await db.collection("claims").where("status", "==", "dept_review").where("assignee.accountId", "==", accountId).get();
+  return snap.docs.filter((d) => d.get("assignee.via") !== "reassign").length;
 }
 
 export const getCommitteeDepartmentsDef = defineCallable(
@@ -456,36 +933,47 @@ export const getCommitteeDepartmentsDef = defineCallable(
     const depts = (await db.collection("departments").where("committeeCode", "==", code).get()).docs
       .map((d) => d.data() as Department)
       .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.code.localeCompare(b.code));
-    const leaderIds = depts.map((d) => d.leaderId).filter((x): x is string => !!x);
-    const users = new Map<string, UserAccount>();
-    if (leaderIds.length) {
-      for (const snap of await db.getAll(...leaderIds.map(userRef))) {
-        if (snap.exists) users.set(snap.id, snap.data() as UserAccount);
-      }
-    }
+    const leaderIds = [...new Set(depts.map((d) => d.leaderId).filter((x): x is string => !!x))];
+    const checks = new Map((await Promise.all(leaderIds.map((id) => readProcessable(id)))).map((c, i) => [leaderIds[i], c]));
     const nameOf = new Map(depts.map((d) => [d.code, d.name]));
-    const departments: CommitteeDepartmentView[] = depts.map((d) => {
-      const u = d.leaderId ? users.get(d.leaderId) : undefined;
-      return {
-        code: d.code,
-        name: d.name,
-        active: orgIsActive(d),
-        leader: u
-          ? { accountId: u.accountId, status: u.status, holderName: u.holderName ?? null, openAssignments: u.openAssignments ?? 0 }
-          : null,
-        redirect: d.redirect
-          ? {
-              toDeptCode: d.redirect.toDeptCode,
-              toDeptName: nameOf.get(d.redirect.toDeptCode) ?? d.redirect.toDeptCode,
-              toId: d.redirect.toId,
-              reason: d.redirect.reason,
-              setAt: millis(d.redirect.setAt),
-            }
-          : null,
-        redirectVersion: d.redirectVersion ?? 0,
-        receivesFrom: depts.filter((o) => o.redirect && o.redirect.toId === d.leaderId).map((o) => ({ code: o.code, name: o.name })),
-      };
-    });
+    const nowMs = Date.now();
+    const departments: CommitteeDepartmentView[] = await Promise.all(
+      depts.map(async (d) => {
+        const c = d.leaderId ? checks.get(d.leaderId) : undefined;
+        const u = c?.user ?? undefined;
+        const r = d.redirect as RedirectDoc | null;
+        return {
+          code: d.code,
+          name: d.name,
+          active: orgIsActive(d),
+          leader: u
+            ? {
+                accountId: u.accountId,
+                status: u.status,
+                holderName: u.holderName ?? null,
+                openAssignments: u.openAssignments ?? 0,
+                processable: !!c?.processable,
+              }
+            : null,
+          redirect: r
+            ? {
+                toDeptCode: r.toDeptCode,
+                toDeptName: nameOf.get(r.toDeptCode) ?? r.toDeptCode,
+                toId: r.toId,
+                reason: r.reason,
+                setAt: millis(r.setAt),
+                kind: redirectKindOf(r),
+                endsOn: r.endsOn ?? null,
+                moveExisting: r.moveExisting !== false,
+                inEffect: redirectInEffect(r, nowMs),
+                pendingOnOriginal: d.leaderId ? await waitingOn(d.leaderId) : 0,
+              }
+            : null,
+          redirectVersion: d.redirectVersion ?? 0,
+          receivesFrom: depts.filter((o) => o.redirect && o.redirect.toId === d.leaderId).map((o) => ({ code: o.code, name: o.name })),
+        };
+      }),
+    );
     return {
       committee: { code: committee.code, name: committee.name, chairId: committee.chairId },
       committees,
@@ -493,6 +981,26 @@ export const getCommitteeDepartmentsDef = defineCallable(
     };
   },
 );
+
+// ---------- getMyRedirectStatus (9.14.1: 원래 부장 화면의 "리다이렉트 중" 안내) ----------
+
+export const getMyRedirectStatusDef = defineCallable({ schema: z.object({}).passthrough() }, async (_data, req) => {
+  const s = await requireStaff(req, { types: ["dept"] });
+  if (!s.scopeCode) return { redirect: null };
+  const dept = (await deptRef(s.scopeCode).get()).data() as Department | undefined;
+  if (!dept || dept.leaderId !== s.accountId || !redirectInEffect(dept.redirect)) return { redirect: null };
+  const r = dept.redirect as RedirectDoc;
+  const td = (await deptRef(r.toDeptCode).get()).data() as Department | undefined;
+  return {
+    redirect: {
+      departmentName: dept.name,
+      toDeptName: td?.name ?? r.toDeptCode,
+      kind: redirectKindOf(r),
+      endsOn: r.endsOn ?? null,
+      pendingOnMe: await waitingOn(s.accountId),
+    },
+  };
+});
 
 // ---------- listRedirectHistory (6.3, 8.2 리다이렉트 이력) ----------
 
@@ -505,6 +1013,8 @@ export interface RedirectHistoryView {
   toDeptName: string | null;
   toId: string;
   reason: string;
+  kind: "vacancy" | "delegation";
+  endsOn: string | null;
   setBy: { accountId: string; holderName: string | null } | null;
   setAt: number | null;
   endedAt: number | null;
@@ -515,6 +1025,7 @@ export interface RedirectHistoryView {
   current: boolean;
   movedCount: number;
   routedCount: number;
+  returnedCount: number;
 }
 
 export const listRedirectHistoryDef = defineCallable(
@@ -562,6 +1073,8 @@ export const listRedirectHistoryDef = defineCallable(
           toDeptName: h.toDeptName ?? null,
           toId: h.toId,
           reason: h.reason ?? "",
+          kind: h.kind ?? "vacancy",
+          endsOn: h.endsOn ?? null,
           setBy: h.setBy ? { accountId: h.setBy.accountId, holderName: h.setBy.holderName ?? null } : null,
           setAt: tsMillis(h.setAt),
           endedAt: tsMillis(h.endedAt),
@@ -571,6 +1084,7 @@ export const listRedirectHistoryDef = defineCallable(
           current,
           movedCount: h.movedCount ?? 0,
           routedCount: h.routedCount ?? 0,
+          returnedCount: h.returnedCount ?? 0,
         };
       })
       .sort((a, b) => (b.setAt ?? 0) - (a.setAt ?? 0))

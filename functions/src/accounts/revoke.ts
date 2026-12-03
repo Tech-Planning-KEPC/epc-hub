@@ -7,7 +7,8 @@ import { FieldValue } from "../lib/firebase";
 import { precondition } from "../lib/errors";
 import { writeAudit, type AuditEntry } from "../lib/audit";
 import { adminsRef, authAccountRef, epochOf, financeRef, getUserTx, userRef, type FinanceRoleDoc, type UserDoc } from "./model";
-import type { AdminsSettings } from "../shared/types";
+import type { AdminsSettings, AuthAccount } from "../shared/types";
+import { isProcessable } from "./processable";
 import { authOps } from "./authOps";
 import { db } from "../lib/firebase";
 
@@ -30,16 +31,39 @@ export async function readRoleCounters(tx: Transaction): Promise<RoleCounters> {
 export type RevokeKind = "reset" | "quarantine" | "suspend" | "close" | "operator";
 
 export interface RevokeCheck {
-  /** Quarantine of the last finance account while finance work is open (6.7: allowed, alarm daily). */
+  /**
+   * Revoking the last processable finance account while finance work is open (quarantine) or at all (reset):
+   * allowed, admins get an alarm (6.7, 9.14.10 C 마지막 재정부).
+   */
   lastFinanceAlarm: boolean;
+  /** The target is the only processable finance account (after this revoke nobody can process finance work). */
+  lastFinance: boolean;
+}
+
+/**
+ * Processable finance accounts right now (9.14.10 C: the finance head count uses "처리할 수 있는 사람"). Transaction
+ * reads only; call before any write. Two equality filters (served by single-field indexes).
+ */
+export async function readProcessableFinanceIdsTx(tx: Transaction): Promise<string[]> {
+  const snap = await tx.get(db.collection("users").where("accountType", "==", "finance").where("status", "==", "active"));
+  const out: string[] = [];
+  for (const d of snap.docs) {
+    const u = d.data() as UserDoc;
+    const a = u.authUid ? (((await tx.get(authAccountRef(u.authUid))).data() as AuthAccount | undefined) ?? null) : null;
+    if (isProcessable(u, a)) out.push(d.id);
+  }
+  return out;
 }
 
 /**
  * Guards shared by every revoke (9.9, 6.7). Throws a precondition error if not allowed.
  * - Admins cannot revoke themselves; the last active admin is protected (except operator recovery).
- * - Reset/suspend of the last active finance account needs openWork == 0; quarantine is allowed (alarm).
+ * - Last finance account: with `processableFinance` (readProcessableFinanceIdsTx) "last" means the target is the only
+ *   processable finance account (9.14.10 C); without it the roles/finance counter is used (legacy callers).
+ *   reset: allowed, admin alarm (9.14.10 C replaces the 9.4 refusal). quarantine: allowed, alarm when work is open.
+ *   suspend/close: refused while finance work is open.
  */
-export function checkRevoke(u: UserDoc, c: RoleCounters, kind: RevokeKind, actorAccountId: string | null): RevokeCheck {
+export function checkRevoke(u: UserDoc, c: RoleCounters, kind: RevokeKind, actorAccountId: string | null, processableFinance?: string[]): RevokeCheck {
   if (actorAccountId && actorAccountId === u.accountId && kind !== "operator") {
     precondition("self_action", "자기 계정에는 할 수 없습니다.");
   }
@@ -50,16 +74,20 @@ export function checkRevoke(u: UserDoc, c: RoleCounters, kind: RevokeKind, actor
     }
   }
   let lastFinanceAlarm = false;
-  if (u.accountType === "finance" && u.status === "active") {
-    const after = c.finance.activeAccounts - 1;
-    if (after <= 0 && c.finance.openWork > 0) {
+  let lastFinance = false;
+  if (u.accountType === "finance") {
+    lastFinance = processableFinance
+      ? processableFinance.length === 1 && processableFinance[0] === u.accountId
+      : u.status === "active" && c.finance.activeAccounts - 1 <= 0;
+    if (lastFinance && kind === "reset") lastFinanceAlarm = true;
+    else if (lastFinance && c.finance.openWork > 0) {
       if (kind === "quarantine") lastFinanceAlarm = true;
       else precondition("last_finance_has_work", "재정부 단계에 처리할 청구가 남아 있어 마지막 재정부 계정은 바꿀 수 없습니다.", {
         openWork: c.finance.openWork,
       });
     }
   }
-  return { lastFinanceAlarm };
+  return { lastFinanceAlarm, lastFinance };
 }
 
 export interface RevokeCommit {

@@ -120,7 +120,7 @@ export async function seedReservations(claimId: string, o: { sha?: string; metaK
   return { sha, metaKey };
 }
 
-export async function seedUser(accountId: string, o: { status?: string; holderRound?: number; accountType?: string; initialLoginUntil?: Timestamp | null; failures?: number } = {}) {
+export async function seedUser(accountId: string, o: { status?: string; holderRound?: number; accountType?: string } = {}) {
   await db.doc(`users/${accountId}`).set({
     accountId,
     authUid: o.status === "active" || o.status === undefined ? `uid-${accountId}` : null,
@@ -134,7 +134,5 @@ export async function seedUser(accountId: string, o: { status?: string; holderRo
     holderName: "담당자",
     holderPhone: null,
     openAssignments: 0,
-    initialLoginUntil: o.initialLoginUntil ?? null,
-    initialLoginFailures: o.failures ?? 0,
   });
 }

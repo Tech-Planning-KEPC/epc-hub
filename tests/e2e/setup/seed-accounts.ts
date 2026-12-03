@@ -34,15 +34,11 @@ for (const a of Object.values(ACCOUNTS)) {
     holderName: a.holderName,
     holderPhone: "213-555-0100",
     openAssignments: 0,
-    initialLoginUntil: null,
-    initialLoginFailures: 0,
     createdBy: "e2e",
     // Login id (full address) + its loginIds/{sha256} reservation (design 2.2, 9.13).
     loginId: a.loginId,
     loginIdVersion: 1,
     loginIdKind: "temporary",
-    registrationGrantNo: 1,
-    currentInitialChallengeId: null,
     mailboxHandover: null,
     currentLoginEmailCheckId: null,
   });
@@ -53,6 +49,9 @@ for (const a of Object.values(ACCOUNTS)) {
     scopeCode: a.scopeCode,
     status: "active",
     createdFor: "e2e",
+    origin: "registration",
+    mustChange: false,
+    mustChangeUntil: null,
   });
   // Like a completed registration (credentialOps): the login mail is a verified notify entry (loginMail: true),
   // otherwise every login stops at 내 정보 with "새 로그인 메일을 확인해 주세요" (9.13), plus one personal address.

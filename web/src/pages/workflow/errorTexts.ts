@@ -41,4 +41,7 @@ registerErrorTexts({
   target_out_of_scope: "그 계정에는 재지정할 수 없습니다.",
   target_redirected: "대상 부서가 다른 곳으로 리다이렉트되어 있습니다.",
   wrong_account_type: "이 계정으로는 할 수 없는 작업입니다.",
+  // 9.14.1 temporary delegation
+  delegated_away: "리다이렉트 중이라 이 부서 청구는 대신 맡은 부장이 처리합니다. 위임이 풀린 뒤 처리해 주세요.",
+  invalid_ends_on: "끝나는 날은 오늘부터 90일 안이어야 합니다.",
 });

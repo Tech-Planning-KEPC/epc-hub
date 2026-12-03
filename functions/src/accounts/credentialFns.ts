@@ -9,6 +9,7 @@ import { clientIp } from "../lib/session";
 import { opRef, type CredentialOpDoc } from "./model";
 import { completeAdminOp, credentialOpResult, operatorEvidenceHash, requireRequestId, runCredentialFlow, switchLogin, type EvidenceInput } from "./credentialOps";
 import { sha256Hex, verifyToken } from "../lib/links";
+import { proofSchema } from "./mustChangeFlow";
 
 const requestIdSchema = z.string().min(8).max(64);
 const pwSchema = z.string().min(1).max(200);
@@ -34,10 +35,14 @@ export const completePasswordResetDef = defineCallable(
   },
 );
 
-/** 9.6: password change by the signed-in holder (recent re-auth), as a new login account (9.11). */
+/**
+ * 9.6: password change by the signed-in holder (recent re-auth), as a new login account (9.11).
+ * 9.14.10 A: also the ONLY call a mustChange login (admin-set password) may make to finish; in production it then
+ * needs `proof` (login personal email code or transfer code).
+ */
 export const changePasswordDef = defineCallable(
-  { schema: z.object({ requestId: requestIdSchema, newPassword: pwSchema }) },
-  async (data, req) => runCredentialFlow({ kind: "change" }, req, requireRequestId(data.requestId), data.newPassword),
+  { schema: z.object({ requestId: requestIdSchema, newPassword: pwSchema, proof: proofSchema.optional() }) },
+  async (data, req) => runCredentialFlow({ kind: "change" }, req, requireRequestId(data.requestId), data.newPassword, { proof: data.proof }),
 );
 
 const evidenceSchema = z.discriminatedUnion("kind", [
@@ -48,10 +53,10 @@ const evidenceSchema = z.discriminatedUnion("kind", [
 
 /** Same requestId + same evidence: continue the op with a NEW attempt (new uid), or report it done (9.11 끊긴 경우). */
 export const resumeCredentialOpDef = defineCallable(
-  { schema: z.object({ requestId: requestIdSchema, evidence: evidenceSchema, newPassword: pwSchema }) },
+  { schema: z.object({ requestId: requestIdSchema, evidence: evidenceSchema, newPassword: pwSchema, proof: proofSchema.optional() }) },
   async (data, req) => {
     if (data.evidence.kind !== "change") await hitLimits(linkLimits(req));
-    return runCredentialFlow(data.evidence as EvidenceInput, req, requireRequestId(data.requestId), data.newPassword);
+    return runCredentialFlow(data.evidence as EvidenceInput, req, requireRequestId(data.requestId), data.newPassword, { proof: data.proof });
   },
 );
 

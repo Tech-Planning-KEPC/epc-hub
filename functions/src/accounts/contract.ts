@@ -2,8 +2,7 @@
 // by the accounts bulk create path, and by scripts/create-accounts.ts.
 import type { Transaction } from "firebase-admin/firestore";
 import type { AccountType } from "../shared/constants";
-import { LIMITS } from "../shared/constants";
-import { FieldValue, Timestamp, db } from "../lib/firebase";
+import { FieldValue } from "../lib/firebase";
 import { writeAudit } from "../lib/audit";
 import { precondition } from "../lib/errors";
 import { userRef, type UserDoc } from "./model";
@@ -22,16 +21,15 @@ export interface EnsurePrep {
   /** The default login id is validly reserved by ANOTHER account (commit then refuses with login_id_taken). */
   loginIdConflict: boolean;
   /**
-   * Creates users/{accountId} as `unregistered` with initial-login window (9.1, 9.2) and its default login id
+   * Creates users/{accountId} as `unregistered` (9.1, 9.14.4) and its default login id
    * reservation (loginIds, 9.13) in the same transaction, if missing. No-op if exists.
    */
   commit(tx: Transaction, actor: { accountId: string; authUid: string } | "system"): void;
 }
 
-/** New position account document (unregistered, no login, initial-login window open). */
+/** New position account document (unregistered, no login; the holder registers via 9.14.4). */
 export function newAccountDoc(
   spec: { accountId: string; accountType: AccountType; scopeCode: string | null; label: string },
-  initialLoginDays: number,
   createdBy: string,
 ) {
   return {
@@ -47,8 +45,6 @@ export function newAccountDoc(
     holderName: null,
     holderPhone: null,
     openAssignments: 0,
-    initialLoginUntil: Timestamp.fromMillis(Date.now() + initialLoginDays * 86400_000),
-    initialLoginFailures: 0,
     resettingFor: null,
     operatorRecoveryId: null,
     ...newLoginFields(spec.accountId),
@@ -59,12 +55,11 @@ export function newAccountDoc(
 }
 
 /**
- * Reads users/{accountId}, settings/app (initial-login window) and the default login id reservation. Call before
+ * Reads users/{accountId} and the default login id reservation. Call before
  * any writes in the transaction.
  */
 export async function prepareEnsurePositionAccount(tx: Transaction, spec: PositionAccountSpec): Promise<EnsurePrep> {
-  const [snap, settings] = await Promise.all([tx.get(userRef(spec.accountId)), tx.get(db.doc("settings/app"))]);
-  const days = Number(settings.get("initialLoginDays") ?? LIMITS.initialLoginDays) || LIMITS.initialLoginDays;
+  const snap = await tx.get(userRef(spec.accountId));
   const exists = snap.exists;
   const loginId = defaultLoginId(spec.accountId);
   const res = exists ? null : await readReservationTx(tx, loginId);
@@ -76,7 +71,7 @@ export async function prepareEnsurePositionAccount(tx: Transaction, spec: Positi
       if (exists) return;
       if (loginIdConflict) precondition("login_id_taken", "기본 로그인 아이디를 다른 계정이 쓰고 있습니다.");
       const by = actor === "system" ? "system" : actor.accountId;
-      tx2.create(userRef(spec.accountId), newAccountDoc(spec, days, by));
+      tx2.create(userRef(spec.accountId), newAccountDoc(spec, by));
       tx2.set(loginIdRef(loginId), reservationDoc(spec.accountId, loginId));
       writeAudit(tx2, {
         action: "account.create",

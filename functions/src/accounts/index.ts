@@ -1,15 +1,15 @@
 // accounts module: export every Cloud Function of this module from here (names per design.md ch.11).
-import { getMyAccountDef, getLoginEmailDef, initialLoginDef, verifyInitialLoginDef } from "./login";
+import { getMyAccountDef, getLoginEmailDef, getLoginStageDef } from "./login";
 import { startLoginEmailCheckDef, verifyLoginEmailCheckDef } from "./loginMail";
 import { adminBulkChangeLoginIdsDef, adminChangeLoginIdDef, adminConfirmMailboxHandoverDef } from "./loginIdAdmin";
 import {
   decideRegistrationDef,
   listRegistrationRequestsDef,
-  resendRegistrationLinkDef,
   sendRegistrationEmailCodeDef,
   submitRegistrationDef,
-  verifyRegistrationEmailDef,
+  verifyRegistrationEmailCodeDef,
 } from "./registration";
+import { decideReleaseRequestDef, listReleaseRequestsDef, requestAccountReleaseDef } from "./releaseRequests";
 import {
   changePasswordDef,
   completeCredentialOpDef,
@@ -34,31 +34,30 @@ import {
   adminCreateAccountDef,
   adminGetAccountDef,
   adminListAccountsDef,
-  adminReissueRegistrationDef,
   listAuditLogsDef,
 } from "./admin";
 import {
-  adminBulkResetAccountsDef,
   adminQuarantineAccountDef,
   adminReactivateAccountDef,
-  adminResetAccountDef,
   adminSetAccountStatusDef,
 } from "./lifecycle";
+import { resetAccountsDef } from "./reset";
 
 // login
 export const getMyAccount = getMyAccountDef.fn;
 export const getLoginEmail = getLoginEmailDef.fn;
-export const initialLogin = initialLoginDef.fn;
-export const verifyInitialLogin = verifyInitialLoginDef.fn;
+export const getLoginStage = getLoginStageDef.fn; // 9.14.4 (initialLogin / verifyInitialLogin removed)
 export { beforeSignIn } from "./login";
 
-// registration (9.5)
+// registration (9.14.4, 9.14.9; resendRegistrationLink -> decideRegistration {decision: "resend"})
 export const sendRegistrationEmailCode = sendRegistrationEmailCodeDef.fn;
-export const verifyRegistrationEmail = verifyRegistrationEmailDef.fn;
+export const verifyRegistrationEmailCode = verifyRegistrationEmailCodeDef.fn;
 export const submitRegistration = submitRegistrationDef.fn;
 export const decideRegistration = decideRegistrationDef.fn;
 export const listRegistrationRequests = listRegistrationRequestsDef.fn;
-export const resendRegistrationLink = resendRegistrationLinkDef.fn;
+export const requestAccountRelease = requestAccountReleaseDef.fn;
+export const decideReleaseRequest = decideReleaseRequestDef.fn;
+export const listReleaseRequests = listReleaseRequestsDef.fn;
 
 // credential ops (9.11)
 export const completeRegistration = completeRegistrationDef.fn;
@@ -96,13 +95,33 @@ export const adminBulkCreateAccounts = adminBulkCreateAccountsDef.fn;
 export const adminCreateAccount = adminCreateAccountDef.fn;
 export const adminListAccounts = adminListAccountsDef.fn;
 export const adminGetAccount = adminGetAccountDef.fn;
-export const adminReissueRegistration = adminReissueRegistrationDef.fn;
 export const listAuditLogs = listAuditLogsDef.fn;
-export const adminResetAccount = adminResetAccountDef.fn;
-export const adminBulkResetAccounts = adminBulkResetAccountsDef.fn;
+export const resetAccounts = resetAccountsDef.fn; // 9.14.3 초기화 (admin / chair)
 export const adminQuarantineAccount = adminQuarantineAccountDef.fn;
 export const adminSetAccountStatus = adminSetAccountStatusDef.fn;
 export const adminReactivateAccount = adminReactivateAccountDef.fn;
 
 // scheduled (9.11 정리)
 export { cleanupAuthAccounts, cleanupAnonymousUsers } from "./cleanup";
+
+// self password reset by personal email (9.14.8) and the holder's login alias (9.14.7)
+export {
+  requestSelfPasswordReset,
+  verifySelfPasswordReset,
+  completeSelfPasswordReset,
+  getMyLoginAlias,
+  startLoginAliasChange,
+  verifyLoginAliasChange,
+  removeLoginAlias,
+  adminRemoveLoginAlias,
+} from "./selfResetFns";
+
+// default password, admin-set passwords and the forced change (9.14.2, 9.14.10 A/H)
+import { adminGetDefaultPasswordDef, adminSetDefaultPasswordDef, adminSetPasswordsDef } from "./adminPasswords";
+import { getMustChangeInfoDef, sendMustChangeCodeDef } from "./mustChangeFlow";
+export const adminGetDefaultPassword = adminGetDefaultPasswordDef.fn;
+export const adminSetDefaultPassword = adminSetDefaultPasswordDef.fn;
+export const adminSetPasswords = adminSetPasswordsDef.fn;
+export const getMustChangeInfo = getMustChangeInfoDef.fn;
+export const sendMustChangeCode = sendMustChangeCodeDef.fn;
+export { expireAdminSetPasswords } from "./adminPasswords";

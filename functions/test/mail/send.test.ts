@@ -122,13 +122,24 @@ describe("mail sending (7.2 step 3-4)", () => {
   });
 
   it("one-time links come from data.link and are signed at send time", async () => {
+    // The send-time recheck (9.14.10 B) needs the approved request with the same approval generation.
+    await db.doc("users/a1").set({ accountId: "a1", status: "pending_approval", registrationRequestNo: 3, holderRound: 1 });
+    await db.doc("registrationRequests/a1_3").set({ kind: "registration", source: "reactivation", accountId: "a1", status: "approved", requestNo: 3, holderRound: 1, approvalGen: 1 });
     const { jobIds } = await eventToJobs({
       type: "registration_approved",
       to: [{ kind: "address", email: "new@example.com" }],
-      data: { accountId: "a1", link: { purpose: "register_complete", path: PATHS.registerComplete, ttlDays: 7, payload: { a: "a1", n: 3 } } },
+      data: { accountId: "a1", link: { purpose: "register_complete", path: PATHS.registerComplete, ttlDays: 3, payload: { a: "a1", q: "a1_3", n: 3, g: 1 } } },
     });
     await processJob(jobIds[0]);
-    expect(verifyToken(tokenFrom(outbox[0].text, PATHS.registerComplete)!, "register_complete")).toMatchObject({ a: "a1", n: 3 });
+    expect(verifyToken(tokenFrom(outbox[0].text, PATHS.registerComplete)!, "register_complete")).toMatchObject({ a: "a1", n: 3, g: 1 });
+    // A superseded generation is cancelled before sending.
+    await db.doc("registrationRequests/a1_3").update({ approvalGen: 2 });
+    const again = await eventToJobs({
+      type: "registration_approved",
+      to: [{ kind: "address", email: "new@example.com" }],
+      data: { accountId: "a1", link: { purpose: "register_complete", path: PATHS.registerComplete, ttlDays: 3, payload: { a: "a1", q: "a1_3", n: 3, g: 1 } } },
+    });
+    expect(await processJob(again.jobIds[0])).toBe("cancelled");
   });
 
   it("recheck before send: cancels an approval request no longer assigned, and a reminder for a deposited payment", async () => {

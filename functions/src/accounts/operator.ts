@@ -79,9 +79,8 @@ export async function bootstrapAdmin(opts: { operator: string; baseUrl: string; 
     const epoch = u ? epochOf(u) : 0;
     if (!u) {
       tx.create(userRef(accountId), {
-        ...newAccountDoc({ accountId, accountType: "admin", scopeCode: null, label: "관리자" }, 0, "operator"),
+        ...newAccountDoc({ accountId, accountType: "admin", scopeCode: null, label: "관리자" }, "operator"),
         status: "pending_approval",
-        initialLoginUntil: null,
         holderName: opts.holderName ?? null,
         operatorRecoveryId: recordId,
       });
@@ -101,7 +100,7 @@ export async function bootstrapAdmin(opts: { operator: string; baseUrl: string; 
 /** Login id fields for an old account that has none (only the default; never overwrites an existing id). */
 function loginFieldsFor(accountId: string, loginId: string) {
   const f = newLoginFields(accountId);
-  return { loginId, loginIdVersion: f.loginIdVersion, loginIdKind: f.loginIdKind, registrationGrantNo: f.registrationGrantNo, mailboxHandover: null, currentInitialChallengeId: null, currentLoginEmailCheckId: null };
+  return { loginId, loginIdVersion: f.loginIdVersion, loginIdKind: f.loginIdKind, mailboxHandover: null, currentLoginEmailCheckId: null };
 }
 
 /**

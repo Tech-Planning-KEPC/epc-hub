@@ -28,9 +28,12 @@ service cloud.firestore {
     // Admins must hold a TOTP second-factor token (Q7). This file is the production rule set: it has NO dev
     // exception. scripts/deploy.sh fills the marker below only for a listed dev project with ADMIN_TOTP=off
     // (design 9.10.1 B); keep the marker exactly as is.
+    // A login with an admin-set password (mustChange, design 9.14.2 / 9.14.10 A) has no read rights at all until the
+    // password is changed; checked on the same authAccounts get(), so no extra document read.
     function staff() {
       return staffToken()
         && acct().status == 'active'
+        && acct().get('mustChange', false) != true
         && (acct().accountType != 'admin'
             || request.auth.token.firebase.get('sign_in_second_factor', '') == 'totp'
             /*DEV_ADMIN_MFA_OFF*/);

@@ -194,7 +194,14 @@ const T: Record<MailType, Template> = {
     const blocks: Block[] = [
       { p: `${stageName(c.data.stage)} 결재를 기다리는 청구가 있습니다.` },
       ...(c.data.redirectedFromDeptName
-        ? [{ p: `${str(c.data.redirectedFromDeptName)} 부장이 아직 없어 위원장 설정에 따라 대신 보내 드립니다.` }]
+        ? [
+            {
+              p:
+                c.data.redirectKind === "delegation"
+                  ? `위원장이 ${str(c.data.redirectedFromDeptName)}의 결재를 맡겨 대신 보내 드립니다.`
+                  : `${str(c.data.redirectedFromDeptName)} 부장이 아직 없어 위원장 설정에 따라 대신 보내 드립니다.`,
+            },
+          ]
         : []),
       // 8.2: marker only; the comparison happens on the claim screen (login needed).
       ...(c.data.ownDupSuspect ? [{ p: "중복 의심: 같은 청구자의 이전 청구와 날짜·금액이 같은 영수증이 있습니다. 청구 화면에서 확인해 주세요." }] : []),
@@ -240,17 +247,53 @@ const T: Record<MailType, Template> = {
     ],
   }),
   redirect_changed: (c) => {
+    const dept = str(c.data.departmentName);
+    const target = str(c.data.targetDepartmentName);
+    const period = c.data.endsOn ? ` (${str(c.data.endsOn)}까지)` : "";
+    const returned = c.data.returnMoved ? " 넘어간 대기 건 중 아직 부장 단계인 건은 원래 부장에게 되돌아갑니다." : "";
     const what =
       c.data.action === "set"
-        ? `${str(c.data.departmentName)}의 승인 요청이 이제 ${str(c.data.targetDepartmentName)} 부장에게 전달됩니다.`
+        ? c.data.kind === "delegation"
+          ? `위원장이 ${dept}의 결재를 ${target} 부장에게 맡겼습니다${period}.`
+          : `${dept}의 승인 요청이 이제 ${target} 부장에게 전달됩니다${period}.`
         : c.data.action === "auto_cleared"
-          ? `${str(c.data.departmentName)} 부장 등록이 끝나 승인 요청 리다이렉트가 자동으로 해제되었습니다.`
-          : `${str(c.data.departmentName)}의 승인 요청 리다이렉트가 해제되었습니다.`;
+          ? `${dept} 부장 등록이 끝나 승인 요청 리다이렉트가 자동으로 해제되었습니다.`
+          : c.data.action === "expired"
+            ? `${dept}의 리다이렉트가 끝나는 날이 지나 해제되었습니다.${returned}`
+            : c.data.action === "target_unavailable"
+              ? `${target} 부장 계정이 지금 처리할 수 없는 상태라 ${dept}의 리다이렉트가 자동으로 해제되었습니다.${returned}`
+              : `${dept}의 승인 요청 리다이렉트가 해제되었습니다.${returned}`;
     return {
-      subject: `승인 요청 리다이렉트 ${c.data.action === "set" ? "설정" : "해제"} (${str(c.data.departmentName)})`,
+      subject: `승인 요청 리다이렉트 ${c.data.action === "set" ? "설정" : "해제"} (${dept})`,
       blocks: [{ p: what }, ...(c.data.reason ? [{ kv: [["사유", str(c.data.reason)]] as [string, string][] }] : []), ...app(c, PATHS.approverQueue)],
     };
   },
+  redirect_delegated: (c) => {
+    const period = c.data.endsOn ? `(${str(c.data.endsOn)}까지)` : "(위원장이 풀 때까지)";
+    return {
+      subject: `결재 위임 안내 (${str(c.data.departmentName)})`,
+      blocks: [
+        { p: `위원장이 ${str(c.data.departmentName)}의 결재를 ${str(c.data.targetDepartmentName)} 부장에게 맡겼습니다${period}.` },
+        {
+          p: c.data.moveExisting
+            ? "그동안 이 부서 청구는 볼 수는 있지만 승인·반려는 할 수 없습니다. 대기 중이던 청구도 넘어갑니다."
+            : "그동안 이 부서 청구는 볼 수는 있지만 승인·반려는 할 수 없습니다. 대기 중이던 청구는 위임이 풀릴 때까지 기다립니다.",
+        },
+        ...(c.data.reason ? [{ kv: [["사유", str(c.data.reason)]] as [string, string][] }] : []),
+        ...app(c, PATHS.approverQueue),
+      ],
+    };
+  },
+  redirect_target_unavailable: (c) => ({
+    subject: `리다이렉트 자동 해제: ${str(c.data.departmentName)} 처리자 없음`,
+    blocks: [
+      {
+        p: `${str(c.data.targetDepartmentName)} 부장 계정이 처리할 수 없는 상태가 되어 ${str(c.data.departmentName)}의 리다이렉트가 풀렸습니다. 원래 부장 계정도 지금 처리할 수 없습니다.`,
+      },
+      { p: "다른 부장에게 리다이렉트를 설정하거나 관리자에게 결재자 재지정을 요청해 주세요." },
+      ...app(c, PATHS.committeeDepartments),
+    ],
+  }),
   reassigned: (c) => ({
     subject: `결재자 재지정: 청구 ${str(c.data.claimNo)}`,
     blocks: [
@@ -288,15 +331,16 @@ const T: Record<MailType, Template> = {
     ],
   }),
   registration_approved: (c) => ({
-    subject: "담당자 등록이 승인되었습니다",
+    subject: "등록이 승인되었습니다",
     blocks: [
-      { p: `${str(c.data.accountId)} 계정의 담당자 등록이 승인되었습니다. 아래 버튼을 눌러 새 비밀번호를 정하고 등록을 마쳐 주세요. 이 링크는 한 번만 쓸 수 있습니다.` },
+      { p: `${str(c.data.label || c.data.accountId)} 계정의 담당자 등록이 승인되었습니다. 아래 버튼을 눌러 새 비밀번호를 정하면 등록이 끝납니다.` },
       ...link("등록 마치기", c.oneTimeLink),
+      { p: "이 링크는 72시간 동안 한 번만 쓸 수 있습니다. 같은 링크가 계정 이메일과 개인 이메일로 따로 갔으면 어느 쪽이든 한 번만 쓰면 됩니다." },
     ],
   }),
   registration_rejected: (c) => ({
     subject: "담당자 등록 신청 결과",
-    blocks: [{ p: `${str(c.data.accountId)} 계정의 담당자 등록 신청이 반려되었습니다.` }, { kv: [["사유", str(c.data.reason)]] }],
+    blocks: [{ p: `${str(c.data.label || c.data.accountId)} 계정의 담당자 등록 신청이 반려되었습니다.` }, { kv: [["사유", str(c.data.reason)]] }],
   }),
   registration_completed: (c) => ({
     subject: `담당자 등록 완료: ${str(c.data.label || c.data.accountId)}`,
@@ -406,8 +450,8 @@ const T: Record<MailType, Template> = {
       {
         p:
           c.data.audience === "approver"
-            ? `${str(c.data.label || c.data.accountId)} 계정의 로그인 아이디가 바뀌어, 진행 중이던 담당자 등록 신청(과 보낸 등록 완료 링크)이 취소되었습니다. 새 담당자는 새 로그인 아이디로 처음 로그인부터 다시 등록해야 합니다.`
-            : `${str(c.data.label || c.data.accountId)} 계정의 로그인 아이디가 바뀌어 다시 등록해야 합니다. 새 로그인 아이디로 처음 로그인부터 다시 해 주세요. 새 로그인 아이디는 관리자에게 확인해 주세요.`,
+            ? `${str(c.data.label || c.data.accountId)} 계정의 로그인 아이디가 바뀌어, 진행 중이던 담당자 등록 신청(과 보낸 등록 완료 링크)이 취소되었습니다. 새 담당자는 새 로그인 아이디로 다시 신청해야 합니다.`
+            : `${str(c.data.label || c.data.accountId)} 계정의 로그인 아이디가 바뀌어 다시 신청해야 합니다. 로그인 화면에 새 로그인 아이디를 넣고 다시 신청해 주세요. 새 로그인 아이디는 관리자에게 확인해 주세요.`,
       },
     ],
   }),
@@ -428,6 +472,51 @@ const T: Record<MailType, Template> = {
     blocks: [
       { p: `사용 중인 재정부 계정이 없습니다. 재정부 단계에 ${str(c.data.openWork)}건이 기다리고 있습니다. 재정부 계정을 빨리 복구하거나 추가해 주세요.` },
       ...app(c, PATHS.adminAccounts),
+    ],
+  }),
+  // 9.14.3 account reset (accounts/reset.ts)
+  account_reset_pending_claims: (c) => {
+    const name = str(c.data.label || c.data.departmentCode || c.data.accountId);
+    const n = Number(c.data.openCount) || 0;
+    return {
+      subject: `부장 계정 초기화: ${name}`,
+      blocks: [
+        { p: `${name} 계정이 초기화되었습니다.` },
+        {
+          p:
+            n > 0
+              ? `처리 안 된 청구 ${n}건이 있습니다. 새 담당자 등록을 안내하거나 리다이렉트를 설정해 주세요.`
+              : "새 담당자 등록을 안내하거나, 필요하면 리다이렉트를 설정해 주세요.",
+        },
+        ...app(c, PATHS.committeeDepartments),
+      ],
+    };
+  },
+  chair_reset_notice: (c) => ({
+    subject: `위원장이 계정을 초기화했습니다: ${str(c.data.label || c.data.accountId)}`,
+    blocks: [
+      { p: `${str(c.data.chairLabel || c.data.chairAccountId)}이(가) ${str(c.data.label || c.data.accountId)} 계정을 초기화했습니다.` },
+      ...app(c, PATHS.adminAudit),
+    ],
+  }),
+  last_finance_reset: (c) => ({
+    subject: "재정부 처리자 없음",
+    blocks: [
+      { p: `마지막 재정부 계정(${str(c.data.accountId)})이 초기화되었습니다. 재정부 단계 청구 ${str(c.data.openWork)}건이 새 재정부 등록 때까지 기다립니다.` },
+      ...app(c, PATHS.adminAccounts),
+    ],
+  }),
+  reset_notify_ended: (c) => ({
+    subject: "알림 수신이 종료되었습니다",
+    blocks: [{ p: `${str(c.data.label || c.data.accountId)} 계정이 초기화되어 이 주소로의 알림 수신이 종료되었습니다. 앞으로 이 계정의 알림은 이 주소로 오지 않습니다.` }],
+  }),
+  chair_reset_redirect_watch: (c) => ({
+    subject: "확인 필요: 초기화한 부서를 한 부장에게 리다이렉트",
+    blocks: [
+      {
+        p: `${str(c.data.date)}에 ${str(c.data.chairAccountId)} 위원장이 초기화한 부서(${nos(c.data.departmentCodes)})가 같은 날 한 부장(${str(c.data.toAccountId)})에게 리다이렉트되었습니다. 정상적인 위임인지 확인해 주세요.`,
+      },
+      ...app(c, PATHS.adminAudit),
     ],
   }),
 
@@ -452,7 +541,105 @@ const T: Record<MailType, Template> = {
       ...app(c, PATHS.adminMailJobs),
     ],
   }),
+  // 9.14.8 / 9.14.7 (accounts/selfReset.ts, accounts/aliasChange.ts)
+  self_reset_code: (c) => ({
+    subject: "비밀번호 재설정 확인 코드",
+    blocks: [
+      { p: `${str(c.data.accountId)} 계정의 비밀번호를 바꾸기 위한 확인 코드입니다. 이 주소는 이 계정의 로그인용 개인 이메일입니다.` },
+      { p: `확인 코드: ${str(c.data.code)}` },
+      { p: `${str(c.data.minutes || 15)}분 안에 입력해 주세요. 본인이 요청하지 않았다면 이 코드를 아무에게도 알려 주지 마세요.` },
+    ],
+  }),
+  self_reset_done: (c) => ({
+    subject: "비밀번호가 바뀌었습니다",
+    blocks: [
+      { p: `${str(c.data.label || c.data.accountId)} 계정의 비밀번호가 개인 이메일 확인으로 바뀌었습니다. 다른 기기의 로그인은 모두 끝났습니다.` },
+      { p: "본인이 바꾸지 않았으면 위원장이나 관리자에게 바로 알려 주세요." },
+    ],
+  }),
+  login_alias_code: (c) => ({
+    subject: "로그인용 개인 이메일 확인 코드",
+    blocks: [
+      { p: `${str(c.data.accountId)} 계정의 로그인용 개인 이메일로 이 주소를 쓰려고 확인하는 코드입니다.` },
+      { p: `확인 코드: ${str(c.data.code)}` },
+      { p: `${str(c.data.minutes || 15)}분 안에 입력해 주세요. 본인이 요청하지 않았다면 이 메일을 무시하셔도 됩니다.` },
+    ],
+  }),
+  login_alias_changed: (c) => {
+    const acc = str(c.data.accountId);
+    const p =
+      c.data.change === "added"
+        ? `이 주소가 ${acc} 계정의 로그인용 개인 이메일이 되었습니다. 이제 이 주소로도 로그인할 수 있습니다.`
+        : c.data.change === "replaced"
+          ? `${acc} 계정의 로그인용 개인 이메일이 다른 주소로 바뀌었습니다. 이 주소로는 더 이상 로그인할 수 없습니다.`
+          : c.data.by === "admin"
+            ? `관리자가 이 주소를 ${acc} 계정의 로그인용 개인 이메일에서 지웠습니다. 이 주소로는 더 이상 로그인할 수 없습니다.`
+            : `이 주소가 ${acc} 계정의 로그인용 개인 이메일에서 지워졌습니다. 이 주소로는 더 이상 로그인할 수 없습니다.`;
+    return {
+      subject: c.data.change === "added" ? "로그인용 개인 이메일이 등록되었습니다" : "로그인용 개인 이메일이 바뀌었습니다",
+      blocks: [{ p }, { p: "본인이 하지 않았다면 위원장이나 관리자에게 바로 알려 주세요." }],
+    };
+  },
   job_failed: (c) => jobFailed(c),
+  admin_password_set: (c) => ({
+    subject: "관리자가 비밀번호를 바꿨습니다",
+    blocks: [
+      { p: `관리자가 ${str(c.data.label || c.data.accountId)} 계정의 비밀번호를 바꿨습니다. 새 비밀번호는 관리자가 직접 알려 드립니다. 처음 로그인할 때 비밀번호를 새로 정해야 합니다.` },
+      { p: "본인이 요청하지 않았으면 관리자에게 알려 주세요." },
+    ],
+  }),
+  registration_received: (c) => ({
+    subject: `등록 신청 접수: ${str(c.data.label || c.data.accountId)}`,
+    blocks: [
+      { p: `이 계정(${str(c.data.label || c.data.accountId)})에 등록 신청이 접수되었습니다(신청자: ${str(c.data.applicantName)}).` },
+      { p: "본인이 낸 것이 아니면 관리자에게 알려 주세요." },
+    ],
+  }),
+  registration_done: (c) => ({
+    subject: "등록이 끝났습니다",
+    blocks: [
+      { p: `${str(c.data.label || c.data.accountId)} 계정의 담당자 등록이 끝났습니다. 새 비밀번호로 로그인해 주세요. 계정 이메일과 개인 이메일 어느 쪽으로도 로그인할 수 있습니다.` },
+      { p: "본인이 하지 않았다면 위원장이나 관리자에게 바로 알려 주세요." },
+    ],
+  }),
+  registration_reapply: (c) => ({
+    subject: "담당자 등록을 다시 신청해 주세요",
+    blocks: [
+      { p: `등록 절차가 바뀌어 ${str(c.data.label || c.data.accountId)} 계정에 내신 등록 신청(또는 아직 쓰지 않은 등록 완료 링크)이 취소되었습니다.` },
+      { p: "로그인 화면에 계정 이메일(로그인 아이디)을 넣고 새 방식으로 다시 신청해 주세요. 교인번호와 개인 이메일 확인이 필요합니다." },
+    ],
+  }),
+  release_request: (c) => ({
+    subject: `${str(c.data.targetLabel || c.data.targetAccountId)} 계정의 초기화 요청이 왔습니다(${str(c.data.forLabel)} 등록을 위해)`,
+    blocks: [
+      {
+        p: `${str(c.data.forLabel)} 계정에 등록하려는 사람이, 자기 개인 이메일이 ${str(c.data.targetLabel || c.data.targetAccountId)} 계정에 등록되어 있다며 초기화를 요청했습니다. 요청만으로는 아무것도 바뀌지 않습니다.`,
+      },
+      { p: "교회가 이미 알고 있는 연락처로 지금 담당자에게 확인한 뒤 처리해 주세요." },
+      ...app(c, PATHS.registrations),
+    ],
+  }),
+  release_request_result: (c) => ({
+    subject: "초기화 요청 결과",
+    blocks: [
+      {
+        p:
+          c.data.result === "released"
+            ? "요청하신 이메일 주소를 쓸 수 있게 되었습니다. 로그인 화면에서 다시 등록을 신청해 주세요."
+            : c.data.result === "primary"
+              ? "요청하신 주소는 다른 계정의 로그인 아이디라 풀 수 없습니다. 다른 개인 이메일로 신청하거나 관리자에게 문의해 주세요."
+              : "요청하신 초기화는 처리되지 않았습니다. 다른 개인 이메일로 신청하거나 관리자에게 문의해 주세요.",
+      },
+    ],
+  }),
+  must_change_code: (c) => ({
+    subject: "비밀번호 변경 확인 코드",
+    blocks: [
+      { p: `${str(c.data.accountId)} 계정의 비밀번호를 새로 정하려고 본인을 확인하는 코드입니다.` },
+      { p: `확인 코드: ${str(c.data.code)}` },
+      { p: `${str(c.data.minutes || 15)}분 안에 입력해 주세요. 본인이 요청하지 않았다면 이 코드를 아무에게도 알려 주지 말고 관리자에게 알려 주세요.` },
+    ],
+  }),
 };
 
 /** job_failed, including the auth alerts of cleanupAuthAccounts (job = '<kind>:<accountId>' or a job name). */

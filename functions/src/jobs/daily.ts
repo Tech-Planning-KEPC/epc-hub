@@ -5,7 +5,7 @@ import { db, Timestamp } from "../lib/firebase";
 import { enqueueMail } from "../lib/mailEvents";
 import { sendDueDepositReminders } from "../payments/jobs";
 import { escalateStaleRegistrations, expireStaleRegistrations } from "../accounts/registration";
-import { findExpiredInitialLogins, findStuckCredentialOps } from "../accounts/alerts";
+import { findStuckCredentialOps } from "../accounts/alerts";
 import { processScanJob } from "../duplicates/scan";
 import type { Claim, Committee, Department, UserAccount } from "../shared/types";
 import { coarseCutoffMs, daysSince } from "./days";
@@ -14,6 +14,8 @@ import { processRejectedClaims } from "./rejected";
 import { missingScanJobs } from "./scanJobs";
 import { reprocessOcrStatEvents } from "../ocr/stats";
 import { eachIsolated, PartialFailure, type JobCtx, type Task } from "./runner";
+import { expireRedirects, releaseUnavailableRedirects } from "../claims/redirect";
+import { isProcessableAccount } from "../accounts/processable";
 
 export const STALE_APPROVAL_DAYS = 7;
 export const CHECK_PENDING_OVERDUE_DAYS = 14;
@@ -21,7 +23,6 @@ export const SCAN_STUCK_MS = 3600_000;
 
 const ADMINS_OPS = [{ kind: "admins" as const }, { kind: "ops" as const }];
 const userRef = (id: string) => db.doc(`users/${id}`);
-const markerRef = (id: string) => db.doc(`jobMarkers/${id.replace(/[\/]/g, "_")}`);
 
 // ---------- deposit reminders (6.4) ----------
 
@@ -117,11 +118,19 @@ export async function adminQueueAlarms(ctx: JobCtx) {
   return out;
 }
 
+/** 9.14.10 C: finance accounts that can process right now (active, linked login, no forced password change). */
+export async function processableFinanceCount(): Promise<number> {
+  const q = await db.collection("users").where("accountType", "==", "finance").where("status", "==", "active").get();
+  const ok = await Promise.all(q.docs.map((d) => isProcessableAccount(d.id)));
+  return ok.filter(Boolean).length;
+}
+
 export async function lastFinanceAlarm(ctx: JobCtx) {
-  const f = (await db.doc("roles/finance").get()).data() as { activeAccounts?: number; openWork?: number } | undefined;
-  const active = f?.activeAccounts ?? 0;
+  const f = (await db.doc("roles/finance").get()).data() as { openWork?: number } | undefined;
   const openWork = f?.openWork ?? 0;
-  if (!f || active > 0 || openWork <= 0) return { activeAccounts: active, openWork, sent: false };
+  // Head count by the "can process" criterion, not the roles/finance counter (9.14.10 C).
+  const active = openWork > 0 ? await processableFinanceCount() : 0;
+  if (active > 0 || openWork <= 0) return { activeAccounts: active, openWork, sent: false };
   const sent = await enqueueOnce({
     type: "last_finance_quarantined",
     to: ADMINS_OPS,
@@ -172,6 +181,17 @@ export async function unregisteredLeaderNotices(ctx: JobCtx) {
   return out;
 }
 
+// ---------- redirects: 끝나는 날 and unavailable targets (9.14.1, 9.14.10 F) ----------
+
+/** expireRedirects: 끝나는 날이 된 리다이렉트 해제 (되돌리기 항상 켬); also releases redirects whose target cannot process. */
+export async function redirectExpiry(ctx: JobCtx) {
+  const exp = await expireRedirects(ctx.nowMs);
+  const un = await releaseUnavailableRedirects();
+  const out = { expired: exp.expired.length, targetUnavailable: un.released.length, failed: exp.failed + un.failed };
+  if (out.failed) throw new PartialFailure(`${out.failed} redirect release(s) failed`, out);
+  return out;
+}
+
 // ---------- registration requests (9.5) ----------
 
 export async function registrations(ctx: JobCtx) {
@@ -193,33 +213,6 @@ export async function credentialOpsStuck(ctx: JobCtx) {
     dedupeKey: `credential_op_stuck:${ctx.today}`,
   });
   return { count, sent };
-}
-
-// ---------- initial login expired or locked (9.2, 9.3; 매일) ----------
-
-/**
- * One digest a day listing accounts that newly expired or locked. Each account is reported once per initial-login
- * window (marker jobMarkers/initial_login:{accountId}:{until}); a reissue sets a new window and can be reported again.
- */
-export async function initialLoginExpired(ctx: JobCtx) {
-  const found = (await findExpiredInitialLogins(new Date(ctx.nowMs))).items.map((i) => ({
-    accountId: i.accountId,
-    windowKey: String(i.initialLoginUntil ?? "none"),
-  }));
-  if (!found.length) return { found: 0, reported: 0 };
-  const key = `initial_login_expired:${ctx.today}`;
-  const reported = await db.runTransaction(async (tx) => {
-    if (await mailEventExists(tx, key)) return 0;
-    const refs = found.map((f) => markerRef(`initial_login:${f.accountId}:${f.windowKey}`));
-    const snaps = await tx.getAll(...refs);
-    const fresh = found.filter((_, i) => !snaps[i].exists);
-    if (!fresh.length) return 0;
-    const now = Timestamp.now();
-    fresh.forEach((f) => tx.set(markerRef(`initial_login:${f.accountId}:${f.windowKey}`), { kind: "initial_login", accountId: f.accountId, at: now }));
-    enqueueMail(tx, { type: "initial_login_expired", to: [{ kind: "admins" }], data: { accountIds: fresh.map((f) => f.accountId) }, dedupeKey: key });
-    return fresh.length;
-  });
-  return { found: found.length, reported };
 }
 
 // ---------- mail failures summary (7.1 발송 실패가 쌓임; 매일) ----------
@@ -266,12 +259,13 @@ export const DAILY_TASKS: Task[] = [
   { name: "rejectedClaims", run: processRejectedClaims },
   { name: "staleApprovals", run: staleApprovalReminders },
   { name: "checkPendingOverdue", run: checkPendingOverdue },
+  // Before the leader notices: an expired redirect's claims return first.
+  { name: "expireRedirects", run: redirectExpiry },
   { name: "unregisteredLeaders", run: unregisteredLeaderNotices },
   { name: "adminQueue", run: adminQueueAlarms },
   { name: "lastFinance", run: lastFinanceAlarm },
   { name: "registrations", run: registrations },
   { name: "credentialOpsStuck", run: credentialOpsStuck },
-  { name: "initialLoginExpired", run: initialLoginExpired },
   { name: "mailFailuresSummary", run: mailFailuresSummary },
   { name: "missingScanJobs", run: missingScanJobs },
   { name: "stuckScanJobs", run: stuckScanJobs },

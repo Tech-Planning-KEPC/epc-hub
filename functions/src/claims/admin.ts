@@ -1,7 +1,7 @@
 // Admin workflow functions: reassign (6.1), admin queue (Q25, 6.7), queue rejection, cancel restore (6.6, 6.7).
 import { z } from "zod";
 import type { Transaction } from "firebase-admin/firestore";
-import type { Committee, Department, UserAccount, ClaimFile } from "../shared/types";
+import type { AuthAccount, Committee, Department, UserAccount, ClaimFile } from "../shared/types";
 import { isValidReason } from "../shared/claimRules";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
@@ -12,12 +12,13 @@ import { writeAudit } from "../lib/audit";
 import { prepareReservations, type ReceiptForReservation } from "../duplicates/reserve";
 import { prepareRejection } from "./approve";
 import { purposesFor } from "../claimant/links";
+import { processableReason, readProcessableTx } from "../accounts/processable";
+import { authAccountRef } from "../accounts/model";
 import {
   accountRecipient,
   claimRef,
   getClaimTx,
   incOpen,
-  isActiveUser,
   millis,
   newAssignee,
   orgIsActive,
@@ -55,9 +56,9 @@ interface OrgIndex {
 
 /**
  * Who may take over the current stage:
- *  - dept stage: active dept accounts of the same committee (not the current assignee); if there is none,
+ *  - dept stage: processable (9.14.10 C) dept accounts of the same committee (not the current assignee); if there is none,
  *    the committee's chair account (then the chair stage must go to another chair, 6.7).
- *  - chair stage (incl. admin queue): active chair accounts of other committees that did not approve the dept stage.
+ *  - chair stage (incl. admin queue): processable chair accounts of other committees that did not approve the dept stage.
  */
 export function reassignTargets(claim: ClaimDoc, activeUsers: UserAccount[], org: OrgIndex): TargetView[] {
   const a = claim.assignee;
@@ -96,14 +97,24 @@ export function reassignTargets(claim: ClaimDoc, activeUsers: UserAccount[], org
     .map(view);
 }
 
+/** Accounts that can process right now (9.14.10 C): active users whose linked login passes processableReason. */
+async function processableUsers(): Promise<UserAccount[]> {
+  const users = (await db.collection("users").where("status", "==", "active").get()).docs.map((d) => d.data() as UserAccount);
+  const withLogin = users.filter((u) => !!u.authUid && (u.accountType === "dept" || u.accountType === "chair"));
+  if (!withLogin.length) return [];
+  const logins = await db.getAll(...withLogin.map((u) => authAccountRef(u.authUid!)));
+  const nowMs = Date.now();
+  return withLogin.filter((u, i) => processableReason(u, (logins[i].data() as AuthAccount | undefined) ?? null, nowMs) === null);
+}
+
 async function loadOrg(): Promise<{ activeUsers: UserAccount[]; org: OrgIndex }> {
   const [users, depts, comms] = await Promise.all([
-    db.collection("users").where("status", "==", "active").get(),
+    processableUsers(),
     db.collection("departments").get(),
     db.collection("committees").get(),
   ]);
   return {
-    activeUsers: users.docs.map((d) => d.data() as UserAccount),
+    activeUsers: users,
     org: {
       deptByCode: new Map(depts.docs.map((d) => [d.id, d.data() as Department])),
       committees: new Map(comms.docs.map((d) => [d.id, d.data() as Committee])),
@@ -137,8 +148,10 @@ export const adminReassignDef = defineCallable(
       if (data.stage && data.stage !== a.stage) precondition("claim_changed", "청구 상태가 바뀌었습니다.");
       if (data.toAccountId === a.accountId) precondition("same_assignee", "이미 그 계정이 담당입니다.");
 
-      const target = (await tx.get(userRef(data.toAccountId))).data() as UserAccount | undefined;
-      if (!isActiveUser(target)) precondition("target_not_active", "사용 중인 계정만 고를 수 있습니다.");
+      // 9.14.10 C: only an account that can process right now.
+      const tCheck = await readProcessableTx(tx, data.toAccountId);
+      const target = tCheck.user ?? undefined;
+      if (!tCheck.processable || !target) precondition("target_not_active", "지금 처리할 수 있는 계정만 고를 수 있습니다.");
       const committee = (await tx.get(db.doc(`committees/${claim.committeeCode}`))).data() as Committee | undefined;
       await checkTarget(tx, claim, target, committee);
 
@@ -201,8 +214,8 @@ async function checkTarget(tx: Transaction, claim: ClaimDoc, target: UserAccount
         .filter((d) => orgIsActive(d) && d.leaderId && d.leaderId !== a.accountId)
         .map((d) => d.leaderId!);
       if (leaderIds.length) {
-        const leaders = await tx.getAll(...leaderIds.map(userRef));
-        if (leaders.some((l) => isActiveUser(l.data() as UserAccount | undefined))) {
+        const leaders = await Promise.all(leaderIds.map((id) => readProcessableTx(tx, id)));
+        if (leaders.some((l) => l.processable)) {
           precondition("other_leader_available", "같은 위원회에 사용 중인 다른 부장 계정이 있습니다.");
         }
       }

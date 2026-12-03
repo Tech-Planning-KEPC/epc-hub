@@ -1,12 +1,11 @@
 // settings/app (design.md 5.9) and deploy-time environment.
-import { DEPOSIT, LIMITS, OPS_EMAIL_DEFAULT, TIME_ZONE } from "../shared/constants";
+import { DEPOSIT, OPS_EMAIL_DEFAULT, TIME_ZONE } from "../shared/constants";
 import { db } from "./firebase";
 
 export interface AppSettings {
   churchName: string;
   timeZone: string;
   deposit: { firstReminderDays: number; everyDays: number; blockAfterDays: number };
-  initialLoginDays: number;
   opsEmail: string;
   /** Public base URL of the web app, used to build links in mail (e.g. https://epc-claims-dev.web.app). */
   appBaseUrl: string;
@@ -16,7 +15,6 @@ export const APP_SETTINGS_DEFAULTS: AppSettings = {
   churchName: "임마누엘장로교회",
   timeZone: TIME_ZONE,
   deposit: { ...DEPOSIT },
-  initialLoginDays: LIMITS.initialLoginDays,
   opsEmail: OPS_EMAIL_DEFAULT,
   appBaseUrl: "",
 };

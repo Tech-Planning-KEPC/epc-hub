@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../src/mail/contract", () => ({ reexpandNoRecipientEvents: vi.fn(async () => undefined) }));
 
 import { db, Timestamp } from "../../src/lib/firebase";
-import { getLoginEmailDef, getMyAccountDef, initialLoginDef, INITIAL_LOGIN_MIN_MS, VERIFY_INITIAL_MIN_MS, verifyInitialLoginDef } from "../../src/accounts/login";
+import { getLoginEmailDef, getLoginStageDef, getMyAccountDef } from "../../src/accounts/login";
 import {
   defaultLoginId,
   isTemporaryFormat,
@@ -16,21 +16,23 @@ import {
 } from "../../src/accounts/loginIds";
 import { adminBulkChangeLoginIdsDef, adminChangeLoginIdDef, adminConfirmMailboxHandoverDef } from "../../src/accounts/loginIdAdmin";
 import { startLoginEmailCheckDef, verifyLoginEmailCheckDef } from "../../src/accounts/loginMail";
-import { decideRegistrationDef, sendRegistrationEmailCodeDef, submitRegistrationDef, verifyRegistrationEmailDef } from "../../src/accounts/registration";
+import { decideRegistrationDef, sendRegistrationEmailCodeDef, submitRegistrationDef } from "../../src/accounts/registration";
+import { loginIdKey as keyOf } from "../../src/accounts/loginIds";
 import { completeRegistrationDef } from "../../src/accounts/credentialFns";
-import { adminCreateAccountDef, adminReissueRegistrationDef } from "../../src/accounts/admin";
+import { adminCreateAccountDef } from "../../src/accounts/admin";
 import { ensureAccounts } from "../../src/accounts/create";
-import { adminResetAccountDef } from "../../src/accounts/lifecycle";
+import { resetAccountsDef } from "../../src/accounts/reset";
 import { removeNotifyEmailDef, listMyNotifyEmailsDef } from "../../src/accounts/profile";
 import { adminSendPasswordResetLinkDef } from "../../src/accounts/passwordReset";
 import { bootstrapAdmin, recoverAdmin } from "../../src/accounts/operator";
 import { securityCodeCancelReason } from "../../src/accounts/securityMail";
 import { CODE_TYPES } from "../../src/mail/recheck";
-import { resetEmulators, seedActiveAccount, addVerifiedNotifyEmail } from "../helpers";
+import { resetEmulators, seedActiveAccount, addVerifiedNotifyEmail, anonToken, fakeRequest } from "../helpers";
 import {
   anonReq,
   expectReason,
-  initialLoginWithCode,
+  applyForRegistration,
+  verifyRegistrationEmail,
   L,
   lastMail,
   mailsOfType,
@@ -52,20 +54,8 @@ let adminUid: string;
 let chairUid: string;
 
 const adminReq = <T>(data: T, opts: { authTimeSec?: number } = {}) => staffReq(data, adminUid, { totp: true, ...opts });
+const fakeReqAnon = <T>(data: T, ip: string) => fakeRequest(data, anonToken("anon-1"), ip);
 const clearLimits = async () => Promise.all((await db.collection("rateLimits").get()).docs.map((d) => d.ref.delete()));
-const codeMails = async (challengeId: string) => (await mailsOfType("initial_login_code")).filter((m) => m.data.challengeId === challengeId);
-
-async function applyWithLoginMail(accountId: string, loginId = L(accountId), personal: string[] = []) {
-  const v = await initialLoginWithCode(loginId, accountId);
-  for (const email of personal) {
-    await sendRegistrationEmailCodeDef.handler(anonReq({ token: v.token, email }));
-    const code = (await lastMail("notify_email_code")).data.code;
-    await verifyRegistrationEmailDef.handler(anonReq({ token: v.token, email, code }));
-  }
-  const sub = await submitRegistrationDef.handler(anonReq({ token: v.token, name: "홍길동", phone: "4085551234", emails: personal }));
-  return { ...v, requestId: sub.requestId };
-}
-
 beforeEach(async () => {
   await resetEmulators();
   await seedOrg({ code: "10", chairId: CHAIR }, [{ code: "10.1", leaderId: LEADER }, { code: "10.2", leaderId: "training" }]);
@@ -102,7 +92,7 @@ describe("login id format, reservation, creation", () => {
     );
     expect(r.created).toEqual(["ok-dept"]);
     expect(r.conflicts).toEqual([{ accountId: "fresh-dept", reason: "login_id_taken" }]);
-    expect(await user("ok-dept")).toMatchObject({ loginId: L("ok-dept"), loginIdVersion: 1, loginIdKind: "temporary", registrationGrantNo: 1, mailboxHandover: null });
+    expect(await user("ok-dept")).toMatchObject({ loginId: L("ok-dept"), loginIdVersion: 1, loginIdKind: "temporary", mailboxHandover: null });
     expect((await loginIdRef(L("ok-dept")).get()).data()).toMatchObject({ accountId: "ok-dept", loginId: L("ok-dept") });
     // No notify email is registered at creation (2.2: nothing becomes verified without a code).
     expect((await db.collection("users/ok-dept/notifyEmails").get()).size).toBe(0);
@@ -113,9 +103,9 @@ describe("login id format, reservation, creation", () => {
 
   it("two-way check: a reservation whose account does not hold the id is 'no such id'", async () => {
     await db.doc(`users/${LEADER}`).update({ loginId: "someone.else@kepc.org" });
-    const r = await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
-    expect(r.challengeId).toHaveLength(20);
-    expect(await mailsOfType("initial_login_code")).toHaveLength(0);
+    const r = await getLoginStageDef.handler(noAuthReq({ loginId: L(LEADER) }));
+    expect(r.stage).toBe("password");
+    await expectReason(sendRegistrationEmailCodeDef.handler(anonReq({ loginId: L(LEADER), email: "a@example.com" })), "registration_not_open");
   });
 
   it("concurrent changes to the same new id: exactly one wins", async () => {
@@ -130,144 +120,27 @@ describe("login id format, reservation, creation", () => {
   });
 });
 
-describe("initial login with login mail code (9.2)", () => {
-  it("sends a 6-digit code only to the login id address; same answer shape and >=300ms whatever happens", async () => {
-    const t0 = Date.now();
-    const r = await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER).toUpperCase(), password: LEADER.toUpperCase() }));
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(INITIAL_LOGIN_MIN_MS - 5);
-    const [mail] = await codeMails(r.challengeId);
-    expect(mail.to).toEqual([{ kind: "address", email: L(LEADER) }]);
-    expect(mail.data.code).toMatch(/^\d{6}$/);
-    expect((await user(LEADER)).currentInitialChallengeId).toBe(r.challengeId);
-    const ch = (await db.doc(`initialLoginChallenges/${r.challengeId}`).get()).data()!;
-    expect(ch).toMatchObject({ accountId: LEADER, holderRound: 1, loginIdVersion: 1, registrationGrantNo: 1, status: "pending", attempts: 0 });
-    expect(JSON.stringify(ch)).not.toContain(mail.data.code);
+describe("registration policy and mailbox handover (9.14.4 운영의 등록 정책)", () => {
+  const send = (loginId: string, ip = "10.1.1.1") => sendRegistrationEmailCodeDef.handler(fakeReqAnon({ loginId, email: "hong@example.com" }, ip));
 
-    const shape = (x: any) => [Object.keys(x).sort().join(","), x.challengeId.length, x.message];
-    for (const [loginId, password] of [
-      ["nobody@kepc.org", "nobody"],
-      [L(LEADER), "wrong-password"],
-      [L(CHAIR), CHAIR], // active account
-      [LEADER, LEADER], // bare account code
-    ]) {
-      const t = Date.now();
-      const x = await initialLoginDef.handler(noAuthReq({ loginId, password }, "198.51.100.77"));
-      expect(Date.now() - t).toBeGreaterThanOrEqual(INITIAL_LOGIN_MIN_MS - 5);
-      expect(shape(x)).toEqual(shape(r));
-    }
-    expect(await mailsOfType("initial_login_code")).toHaveLength(1);
-    // A fake challenge id is never stored and fails like any wrong code, with the same timing floor as a real one.
-    const tv = Date.now();
-    await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: "A".repeat(20), code: "123456" })), "initial_code_invalid");
-    expect(Date.now() - tv).toBeGreaterThanOrEqual(VERIFY_INITIAL_MIN_MS - 5);
-    const tr = Date.now();
-    await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: r.challengeId, code: "12345" })), "initial_code_invalid");
-    expect(Date.now() - tr).toBeGreaterThanOrEqual(VERIFY_INITIAL_MIN_MS - 5);
-  });
-
-  it("wrong code counts attempts and initial-login failures; 5 attempts lock; expiry; resend voids the old challenge", async () => {
-    const r = await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
-    const code = (await codeMails(r.challengeId))[0].data.code as string;
-    const wrong = code === "000000" ? "111111" : "000000";
-    await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: r.challengeId, code: wrong })), "initial_code_invalid");
-    expect((await db.doc(`initialLoginChallenges/${r.challengeId}`).get()).get("attempts")).toBe(1);
-    expect((await user(LEADER)).initialLoginFailures).toBe(1);
-
-    // Resend: a new challenge, the previous one is void (its code no longer works).
-    const r2 = await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
-    expect((await db.doc(`initialLoginChallenges/${r.challengeId}`).get()).get("status")).toBe("void");
-    await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: r.challengeId, code })), "initial_code_invalid");
-    const code2 = (await codeMails(r2.challengeId))[0].data.code as string;
-    const wrong2 = code2 === "000000" ? "111111" : "000000";
-    for (let i = 0; i < 3; i++) await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: r2.challengeId, code: wrong2 })), "initial_code_invalid");
-    // 1 + 3 failures so far; one more reaches the account lock (5) before the challenge's own 5 attempts.
-    await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: r2.challengeId, code: wrong2 })), "initial_code_invalid");
-    expect((await user(LEADER)).initialLoginFailures).toBe(5);
-    await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: r2.challengeId, code: code2 })), "initial_code_invalid");
-
-    // Expiry (fresh account).
-    await seedUnregistered("training", "dept", "10.2");
-    const r3 = await initialLoginDef.handler(noAuthReq({ loginId: L("training"), password: "training" }));
-    const code3 = (await codeMails(r3.challengeId))[0].data.code;
-    await db.doc(`initialLoginChallenges/${r3.challengeId}`).update({ expiresAt: Timestamp.fromMillis(Date.now() - 1000) });
-    await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: r3.challengeId, code: code3 })), "initial_code_invalid");
-  });
-
-  it("per-account code limit: 5 sends an hour (IP and global limits first)", async () => {
-    for (let i = 0; i < 5; i++) await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }, `10.9.0.${i}`));
-    await expectReason(initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }, "10.9.1.1")), "rate_limited");
-    await clearLimits();
-    for (let i = 0; i < 10; i++) await initialLoginDef.handler(noAuthReq({ loginId: `ghost${i}@kepc.org`, password: "x" }, "10.9.2.2"));
-    await expectReason(initialLoginDef.handler(noAuthReq({ loginId: "ghost-x@kepc.org", password: "x" }, "10.9.2.2")), "rate_limited");
-  });
-
-  it("correct code: token + verified login mail; the same code again returns the SAME token (lost response)", async () => {
-    const v = await initialLoginWithCode(L(LEADER), LEADER);
-    expect(v.loginEmail).toBe(L(LEADER));
-    const ch = (await db.doc(`initialLoginChallenges/${v.challengeId}`).get()).data()!;
-    expect(ch.status).toBe("used");
-    const again = await verifyInitialLoginDef.handler(noAuthReq({ challengeId: v.challengeId, code: v.code }));
-    expect(again.token).toBe(v.token);
-    expect((await db.doc(`initialLoginChallenges/${v.challengeId}`).get()).get("attempts")).toBe(0);
-    const wrong = v.code === "000000" ? "111111" : "000000";
-    await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: v.challengeId, code: wrong })), "initial_code_invalid");
-
-    // The registration form carries the login mail from the SERVER record; personal addresses add up to 5 in total.
-    await expectReason(
-      submitRegistrationDef.handler(anonReq({ token: v.token, name: "홍", phone: "4085551234", emails: ["a@x.co", "b@x.co", "c@x.co", "d@x.co", "e@x.co"] })),
-      "email_limit",
-    );
-    const sub = await submitRegistrationDef.handler(anonReq({ token: v.token, name: "홍길동", phone: "4085551234", emails: [] }));
-    const req = (await db.doc(`registrationRequests/${sub.requestId}`).get()).data()!;
-    expect(req.applicant).toMatchObject({ emails: [L(LEADER)], loginEmail: L(LEADER) });
-    expect(req).toMatchObject({ initialChallengeId: v.challengeId, loginIdVersion: 1 });
-    expect((await user(LEADER)).currentRegistrationRequestId).toBe(sub.requestId);
-  });
-
-  it("rejection voids the challenge; reissue (9.3) bumps the grant, voids the challenge and the handover", async () => {
-    const a = await applyWithLoginMail(LEADER);
-    await decideRegistrationDef.handler(staffReq({ requestId: a.requestId, decision: "reject", reason: "선출된 분이 아닙니다" }, chairUid));
-    expect((await db.doc(`initialLoginChallenges/${a.challengeId}`).get()).get("status")).toBe("void");
-    expect((await user(LEADER)).currentInitialChallengeId).toBeNull();
-
-    const r = await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
-    await db.doc(`users/${LEADER}`).update({ mailboxHandover: { holderRound: 1, loginIdVersion: 1, registrationGrantNo: 1, loginId: L(LEADER), kind: "org_mailbox" } });
-    await adminReissueRegistrationDef.handler(adminReq({ accountId: LEADER }));
-    const u = await user(LEADER);
-    expect(u).toMatchObject({ registrationGrantNo: 2, mailboxHandover: null, currentInitialChallengeId: null });
-    expect((await db.doc(`initialLoginChallenges/${r.challengeId}`).get()).get("status")).toBe("void");
-  });
-});
-
-describe("registration policy and mailbox handover (9.2 운영 차단)", () => {
-  it("missing or unknown policy stops registration at issue, verify and submit (same answers)", async () => {
-    const v = await initialLoginWithCode(L(LEADER), LEADER);
+  it("missing or unknown policy stops registration at the code and at submit", async () => {
+    const v = await verifyRegistrationEmail(L(LEADER), "hong@example.com");
     for (const mode of [null, "open"]) {
       await setPolicy(mode);
-      await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }, "10.1.1.1"));
-      await expectReason(submitRegistrationDef.handler(anonReq({ token: v.token, name: "홍", phone: "4085551234" })), "register_token_invalid");
+      await expectReason(send(L(LEADER)), "registration_blocked");
+      await expectReason(submitRegistrationDef.handler(anonReq({ checkId: v.checkId, name: "홍", memberNo: "1", phone: "4085551234" })), "registration_blocked");
     }
-    expect(await mailsOfType("initial_login_code")).toHaveLength(1);
-    // verify: a challenge issued while open cannot be verified once the policy is gone.
-    await setPolicy("dev_open");
-    await clearLimits();
-    const r = await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
-    const code = (await codeMails(r.challengeId))[0].data.code;
-    await setPolicy(null);
-    await expectReason(verifyInitialLoginDef.handler(noAuthReq({ challengeId: r.challengeId, code })), "initial_code_invalid");
   });
 
-  it("enforce: temporary ids and missing handovers get no code; handover is bound to round, version, grant and id", async () => {
+  it("enforce: temporary ids and missing handovers get no code; handover is bound to round, version and id", async () => {
     await setPolicy("enforce");
-    await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
-    expect(await mailsOfType("initial_login_code")).toHaveLength(0);
+    await expectReason(send(L(LEADER)), "registration_blocked");
     // Handover on a temporary id is refused.
     await expectReason(adminConfirmMailboxHandoverDef.handler(adminReq({ accountId: LEADER, loginId: L(LEADER), loginIdVersion: 1, kind: "org_mailbox" })), "login_id_temporary");
 
     await adminChangeLoginIdDef.handler(adminReq({ accountId: LEADER, newLoginId: REAL, reason: "실제 직책 메일" }));
     expect(await user(LEADER)).toMatchObject({ loginId: REAL, loginIdVersion: 2, loginIdKind: "assigned" });
-    await initialLoginDef.handler(noAuthReq({ loginId: REAL, password: LEADER }));
-    expect(await mailsOfType("initial_login_code")).toHaveLength(0); // no handover yet
+    await expectReason(send(REAL), "registration_blocked"); // no handover yet
 
     // The admin confirms what was shown; a stale version is refused.
     await expectReason(adminConfirmMailboxHandoverDef.handler(adminReq({ accountId: LEADER, loginId: REAL, loginIdVersion: 1, kind: "org_mailbox" })), "login_id_changed");
@@ -276,45 +149,32 @@ describe("registration policy and mailbox handover (9.2 운영 차단)", () => {
       "reauth_required",
     );
     await adminConfirmMailboxHandoverDef.handler(adminReq({ accountId: LEADER, loginId: REAL, loginIdVersion: 2, kind: "org_mailbox" }));
-    expect((await user(LEADER)).mailboxHandover).toMatchObject({ holderRound: 1, loginIdVersion: 2, registrationGrantNo: 1, loginId: REAL, kind: "org_mailbox" });
-    await clearLimits();
-    const v = await initialLoginWithCode(REAL, LEADER);
-    expect(v.loginEmail).toBe(REAL);
+    const h = (await user(LEADER)).mailboxHandover;
+    expect(h).toMatchObject({ holderRound: 1, loginIdVersion: 2, loginId: REAL, kind: "org_mailbox" });
+    expect(h.registrationGrantNo).toBeUndefined();
+    const v = await verifyRegistrationEmail(REAL, "hong@example.com");
 
-    // A token already issued is refused once the handover is gone (same-round id change clears it).
+    // A proof already issued is refused once the id changes (version moved, handover gone).
     await adminChangeLoginIdDef.handler(adminReq({ accountId: LEADER, newLoginId: "other.box@kepc.org", reason: "주소 정정" }));
     expect((await user(LEADER)).mailboxHandover).toBeNull();
-    await expectReason(submitRegistrationDef.handler(anonReq({ token: v.token, name: "홍", phone: "4085551234" })), "register_token_invalid");
+    await expectReason(submitRegistrationDef.handler(anonReq({ checkId: v.checkId, name: "홍", memberNo: "1", phone: "4085551234" })), "check_invalid");
   });
 
-  it("enforce: a reissue in the same round needs a new handover; send-time check applies the same policy", async () => {
+  it("an older handover counts only when holder round and login id version still match", async () => {
     await adminChangeLoginIdDef.handler(adminReq({ accountId: LEADER, newLoginId: REAL, reason: "실제 직책 메일" }));
-    await adminConfirmMailboxHandoverDef.handler(adminReq({ accountId: LEADER, loginId: REAL, loginIdVersion: 2, kind: "personal" }));
     await setPolicy("enforce");
-    const r = await initialLoginDef.handler(noAuthReq({ loginId: REAL, password: LEADER }));
-    const [mail] = await codeMails(r.challengeId);
-    expect(await securityCodeCancelReason("initial_login_code", mail.data, REAL)).toBeNull();
-    expect(await securityCodeCancelReason("initial_login_code", mail.data, "someone@else.org")).toBe("address_changed");
-    await db.doc(`users/${LEADER}`).update({ mailboxHandover: null });
-    expect(await securityCodeCancelReason("initial_login_code", mail.data, REAL)).toBe("registration_blocked");
-    await adminConfirmMailboxHandoverDef.handler(adminReq({ accountId: LEADER, loginId: REAL, loginIdVersion: 2, kind: "personal" }));
-    await adminReissueRegistrationDef.handler(adminReq({ accountId: LEADER }));
-    expect((await user(LEADER)).mailboxHandover).toBeNull();
-    expect(await securityCodeCancelReason("initial_login_code", mail.data, REAL)).toBe("request_void");
+    // Written before 1.19 with a grant number: still valid for the same round and version.
+    await db.doc(`users/${LEADER}`).update({ mailboxHandover: { holderRound: 1, loginIdVersion: 2, registrationGrantNo: 7, loginId: REAL, kind: "personal" } });
+    await expect(send(REAL)).resolves.toMatchObject({ minutes: 15 });
+    await db.doc(`users/${LEADER}`).update({ mailboxHandover: { holderRound: 1, loginIdVersion: 1, loginId: REAL, kind: "personal" } });
+    await expectReason(send(REAL, "10.1.1.2"), "registration_blocked");
   });
 });
 
 describe("security code mails (7.1)", () => {
-  it("both new code types are scrubbed code types; send-time recheck voids old, expired and scrubbed requests", async () => {
-    expect(CODE_TYPES.has("initial_login_code")).toBe(true);
+  it("the login mail recheck code is a scrubbed code type", () => {
     expect(CODE_TYPES.has("login_email_recheck_code")).toBe(true);
-    const r = await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
-    const [mail] = await codeMails(r.challengeId);
-    expect(await securityCodeCancelReason("initial_login_code", { ...mail.data, code: undefined }, L(LEADER))).toBe("code_scrubbed");
-    await db.doc(`initialLoginChallenges/${r.challengeId}`).update({ expiresAt: Timestamp.fromMillis(Date.now() - 1) });
-    expect(await securityCodeCancelReason("initial_login_code", mail.data, L(LEADER))).toBe("request_expired");
-    await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
-    expect(await securityCodeCancelReason("initial_login_code", mail.data, L(LEADER))).toBe("request_void");
+    void securityCodeCancelReason;
   });
 });
 
@@ -323,27 +183,22 @@ describe("reset (9.4) and login id change (9.13)", () => {
     const leadUid = await seedActiveAccount("lead-x", "dept", "10.2", { createAuthUser: true });
     await reserveLoginId("lead-x", REAL, { mailboxHandover: { holderRound: 1, loginIdVersion: 1, registrationGrantNo: 1, loginId: REAL, kind: "org_mailbox" } });
     await db.collection("users/lead-x/notifyEmails").add({ email: REAL, status: "verified", loginMail: true });
-    await adminResetAccountDef.handler(adminReq({ accountId: "lead-x", reason: "담당자 교체" }));
+    await resetAccountsDef.handler(adminReq({ accountIds: ["lead-x"], reason: "담당자 교체", requestId: rid() }));
     const u = await user("lead-x");
-    expect(u).toMatchObject({ status: "unregistered", holderRound: 2, registrationGrantNo: 2, mailboxHandover: null, loginId: REAL });
+    expect(u).toMatchObject({ status: "unregistered", holderRound: 2, mailboxHandover: null, loginId: REAL });
     expect((await db.collection("users/lead-x/notifyEmails").get()).size).toBe(0);
     void leadUid;
-    const v = await initialLoginWithCode(REAL, "lead-x");
-    expect(v.loginEmail).toBe(REAL);
+    expect(await getLoginStageDef.handler(noAuthReq({ loginId: REAL }))).toEqual({ stage: "register", loginId: REAL });
   });
 
   it("unregistered account: old id becomes unknown at once, new id gets the code; audit keeps the account code", async () => {
-    const r0 = await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
     await expectReason(adminChangeLoginIdDef.handler(adminReq({ accountId: LEADER, newLoginId: "not an address", reason: "실제 주소로" })), "invalid_login_id");
     await expectReason(adminChangeLoginIdDef.handler(adminReq({ accountId: LEADER, newLoginId: L(CHAIR), reason: "실제 주소로" })), "login_id_taken");
     const res = await adminChangeLoginIdDef.handler(adminReq({ accountId: LEADER, newLoginId: REAL.toUpperCase(), reason: "실제 주소로" }));
     expect(res).toMatchObject({ result: "changed", loginId: REAL, loginIdVersion: 2 });
     expect((await loginIdRef(L(LEADER)).get()).exists).toBe(false);
-    expect((await db.doc(`initialLoginChallenges/${r0.challengeId}`).get()).get("status")).toBe("void");
-    await initialLoginDef.handler(noAuthReq({ loginId: L(LEADER), password: LEADER }));
-    expect(await mailsOfType("initial_login_code")).toHaveLength(1);
-    const v = await initialLoginWithCode(REAL, LEADER);
-    expect((await codeMails(v.challengeId))[0].to).toEqual([{ kind: "address", email: REAL }]);
+    expect((await getLoginStageDef.handler(noAuthReq({ loginId: L(LEADER) }))).stage).toBe("password");
+    expect(await getLoginStageDef.handler(noAuthReq({ loginId: REAL }))).toEqual({ stage: "register", loginId: REAL });
     const audit = await db.collection("auditLogs").where("action", "==", "account.login_id_change").get();
     expect(audit.docs[0].data()).toMatchObject({ target: `users/${LEADER}`, actor: { accountId: "admin" }, details: { from: L(LEADER), to: REAL } });
     // Same request again: unchanged.
@@ -351,13 +206,15 @@ describe("reset (9.4) and login id change (9.13)", () => {
   });
 
   it("pending or approved-but-unused normal registration is cancelled; its link dies; applicant and approver are told", async () => {
-    const a = await applyWithLoginMail(LEADER, L(LEADER), ["hong@example.com"]);
-    await decideRegistrationDef.handler(staffReq({ requestId: a.requestId, decision: "approve", method: "대면", deliveryEmail: L(LEADER) }, chairUid));
+    const a = await applyForRegistration(LEADER, { email: "hong@example.com" });
+    await decideRegistrationDef.handler(staffReq({ requestId: a.requestId, decision: "approve", method: "in_person", personalEmailChecked: true }, chairUid));
     const token = signLink((await lastMail("registration_approved")).data.link);
     await adminChangeLoginIdDef.handler(adminReq({ accountId: LEADER, newLoginId: REAL, reason: "실제 주소로" }));
     const u = await user(LEADER);
-    expect(u).toMatchObject({ status: "unregistered", registrationRequestNo: 2, holderName: null });
+    expect(u).toMatchObject({ status: "unregistered", registrationRequestNo: 2, holderName: null, pendingLoginAlias: null });
     expect((await db.doc(`registrationRequests/${a.requestId}`).get()).get("status")).toBe("superseded");
+    // The personal email reservation is released with the request (9.14.10 E).
+    expect((await db.doc(`loginIds/${keyOf("hong@example.com")}`).get()).exists).toBe(false);
     await expectReason(completeRegistrationDef.handler(noAuthReq({ requestId: rid(), token, newPassword: "correct horse battery" })), "link_invalid");
     const cancelled = await mailsOfType("registration_cancelled");
     expect(cancelled.map((m) => m.to[0]).sort((x: any, y: any) => x.kind.localeCompare(y.kind))).toEqual([
@@ -543,7 +400,7 @@ describe("operator scripts and dev migration (9.13)", () => {
     expect(r.filled).toEqual(["old-a"]);
     expect(r.restored).toEqual(["old-b"]);
     expect(r.conflicts).toEqual([{ accountId: "old-c", loginId: L("old-c"), heldBy: "x" }]);
-    expect(await user("old-a")).toMatchObject({ loginId: L("old-a"), loginIdVersion: 1, loginIdKind: "temporary", registrationGrantNo: 1 });
+    expect(await user("old-a")).toMatchObject({ loginId: L("old-a"), loginIdVersion: 1, loginIdKind: "temporary" });
     expect(await user("old-b")).toMatchObject({ loginId: "b.real@kepc.org", loginIdVersion: 4 });
     expect((await loginIdRef("b.real@kepc.org").get()).get("accountId")).toBe("old-b");
     const again = await migrateLoginIds();

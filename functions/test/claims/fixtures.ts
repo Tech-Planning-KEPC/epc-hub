@@ -18,8 +18,6 @@ export async function seedUnregistered(accountId: string, accountType: AccountTy
     holderName: null,
     holderPhone: null,
     openAssignments: 0,
-    initialLoginUntil: null,
-    initialLoginFailures: 0,
   });
 }
 

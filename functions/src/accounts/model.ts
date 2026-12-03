@@ -39,8 +39,9 @@ export interface UserDoc extends UserAccount {
   loginIdVersion?: number;
   /** Written by the server: temporary at creation (default address), assigned once an admin sets a real one. */
   loginIdKind?: "temporary" | "assigned";
-  /** +1 on create, reset and reissue (9.3). */
+  /** @deprecated 9.14.4 removes registrationGrantNo (handover binds to holderRound + loginIdVersion). */
   registrationGrantNo?: number;
+  /** @deprecated 9.14.4 removes the initial login challenge. */
   currentInitialChallengeId?: string | null;
   mailboxHandover?: MailboxHandover | null;
   currentLoginEmailCheckId?: string | null;
@@ -48,12 +49,44 @@ export interface UserDoc extends UserAccount {
   currentRegistrationRequestId?: string | null;
   /** loginIdVersion at which the holder removed the "login mail" notify entry (no automatic re-add, no nagging). */
   loginMailRemovedVersion?: number | null;
+  // ---- personal email login (9.14.7, 9.14.10 E). Written only through accounts/addressReservations.ts ----
+  /** Active login alias (로그인용 개인 이메일). Valid only together with loginIds/{keyHash} (two-way reservationId). */
+  loginAlias?: LoginAlias | null;
+  /**
+   * The registration request's personal email reservation while it is `pending` (submit -> complete). The back-reference
+   * that makes a pending loginIds alias doc valid (same reservationId); moved to loginAlias on activation.
+   */
+  pendingLoginAlias?: PendingLoginAlias | null;
+}
+
+/** users.loginAlias (9.14.10 E). */
+export interface LoginAlias {
+  /** Normalized address (normalizeLoginId). */
+  email: string;
+  /** loginIds doc id = sha256(email). */
+  keyHash: string;
+  reservationId: string;
+  holderRound: number;
+  setAt: Timestamp;
+  /** Last change by the holder (9.14.10 G 72-hour rule). null when set at registration and never changed. */
+  changedAt: Timestamp | null;
+}
+
+/** users.pendingLoginAlias: back-reference of a pending alias reservation (registration request). */
+export interface PendingLoginAlias {
+  email: string;
+  keyHash: string;
+  reservationId: string;
+  requestId: string;
+  holderRound: number;
+  reservedAt: Timestamp;
 }
 
 export interface MailboxHandover {
   holderRound: number;
   loginIdVersion: number;
-  registrationGrantNo: number;
+  /** @deprecated 9.14.4: handovers bind to holderRound + loginIdVersion only; older docs may still carry it. */
+  registrationGrantNo?: number;
   loginId: string;
   kind: "org_mailbox" | "personal";
   confirmedBy: Actor;
@@ -119,7 +152,7 @@ export interface CredentialAttempt {
   missingSince?: Timestamp | null;
 }
 
-export type OpKind = "registration" | "operator" | "change" | "reset";
+export type OpKind = "registration" | "operator" | "change" | "reset" | "self_reset";
 
 export interface CredentialOpDoc {
   opId: string;

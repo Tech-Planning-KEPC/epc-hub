@@ -2,16 +2,16 @@
 import { z } from "zod";
 import type { Timestamp } from "firebase-admin/firestore";
 import { defineCallable } from "../lib/callable";
-import { db, FieldValue, Timestamp as Ts } from "../lib/firebase";
+import { db, Timestamp as Ts } from "../lib/firebase";
 import { invalid, notFound, precondition } from "../lib/errors";
-import { recheckStaffInTx, requireStaff } from "../lib/session";
+import { loginGate, recheckStaffInTx, requireStaff } from "../lib/session";
+import type { AuthAccount } from "../shared/types";
 import { writeAudit } from "../lib/audit";
-import { LIMITS } from "../shared/constants";
 import { newAccountDoc } from "./contract";
 import { ensureAccounts, specsFromFirestore } from "./create";
-import { getUserTx, labelFor, notifyEmailsCol, requireAccountId, requestRef, userRef, type RegistrationRequestDoc, type UserDoc } from "./model";
+import { labelFor, notifyEmailsCol, requireAccountId, userRef, type RegistrationRequestDoc, type UserDoc } from "./model";
 import { REAUTH_SECONDS } from "./registration";
-import { defaultLoginId, handoverValid, isTemporaryLoginId, loginIdRef, readReservationTx, reservationDoc, reservationFreeFor, voidLoginProofs } from "./loginIds";
+import { defaultLoginId, handoverValid, isTemporaryLoginId, loginIdRef, readReservationTx, reservationDoc, reservationFreeFor } from "./loginIds";
 import { listEmails } from "./profile";
 
 const ms = (t: Timestamp | null | undefined) => (t ? t.toMillis() : null);
@@ -27,17 +27,13 @@ export function accountSummary(u: UserDoc) {
     holderName: u.holderName,
     holderPhone: u.holderPhone,
     openAssignments: u.openAssignments ?? 0,
-    initialLoginUntil: ms(u.initialLoginUntil as Timestamp | null),
-    initialLoginFailures: u.initialLoginFailures ?? 0,
-    initialLoginUsable:
-      u.status === "unregistered" && (u.initialLoginFailures ?? 0) < LIMITS.initialLoginMaxFailures && (ms(u.initialLoginUntil as Timestamp | null) ?? 0) > Date.now(),
     resettingFor: u.resettingFor ?? null,
     hasLogin: !!u.authUid,
     lastLoginAt: ms(u.lastLoginAt as Timestamp | null | undefined),
     loginId: u.loginId ?? null,
     loginIdVersion: u.loginIdVersion ?? 0,
     loginIdTemporary: isTemporaryLoginId(u),
-    registrationGrantNo: u.registrationGrantNo ?? 0,
+    loginAlias: u.loginAlias ? { email: u.loginAlias.email, setAt: ms(u.loginAlias.setAt as Timestamp | null | undefined) } : null,
     handover: u.mailboxHandover
       ? {
           valid: handoverValid(u),
@@ -69,13 +65,12 @@ export const adminCreateAccountDef = defineCallable(
     if (!m || m[1] !== data.accountType) invalid("invalid_account_id", "아이디는 finance-2, admin-2 같은 형식이어야 합니다.");
     await db.runTransaction(async (tx) => {
       await recheckStaffInTx(tx, s);
-      const [snap, settings] = await Promise.all([tx.get(userRef(id)), tx.get(db.doc("settings/app"))]);
+      const snap = await tx.get(userRef(id));
       const loginId = defaultLoginId(id);
       const res = await readReservationTx(tx, loginId);
       if (snap.exists) precondition("account_exists", "이미 있는 아이디입니다.");
       if (!reservationFreeFor(res, id)) precondition("login_id_taken", "기본 로그인 아이디를 다른 계정이 쓰고 있습니다.");
-      const days = Number(settings.get("initialLoginDays") ?? LIMITS.initialLoginDays) || LIMITS.initialLoginDays;
-      tx.create(userRef(id), newAccountDoc({ accountId: id, accountType: data.accountType, scopeCode: null, label: labelFor(data.accountType, id) }, days, s.accountId));
+      tx.create(userRef(id), newAccountDoc({ accountId: id, accountType: data.accountType, scopeCode: null, label: labelFor(data.accountType, id) }, s.accountId));
       tx.set(loginIdRef(loginId), reservationDoc(id, loginId));
       writeAudit(tx, { action: "account.create", actor: { accountId: s.accountId, authUid: s.uid }, target: `users/${id}`, details: { accountType: data.accountType } });
     });
@@ -90,8 +85,22 @@ export const adminListAccountsDef = defineCallable({ schema: z.object({}).passth
   const counts = await Promise.all(
     users.map((u) => notifyEmailsCol(u.accountId).where("status", "==", "verified").count().get().then((c) => c.data().count)),
   );
+  // 9.14.2: whether the linked login still has to change an admin-set password (and until when).
+  const linked = users.filter((u) => !!u.authUid);
+  const logins = linked.length ? await db.getAll(...linked.map((u) => db.doc(`authAccounts/${u.authUid}`))) : [];
+  const loginOf = new Map(logins.map((l) => [l.id, l.data() as AuthAccount | undefined]));
   const order = { admin: 0, finance: 1, chair: 2, dept: 3 } as const;
-  const accounts = users.map((u, i) => ({ ...accountSummary(u), verifiedEmails: counts[i] }));
+  const accounts = users.map((u, i) => {
+    const l = u.authUid ? loginOf.get(u.authUid) : undefined;
+    const gate = l && l.status === "active" ? loginGate(l) : "ok";
+    return {
+      ...accountSummary(u),
+      verifiedEmails: counts[i],
+      passwordGate: gate,
+      adminSetPassword: l?.origin === "admin_set" && l.status === "active",
+      mustChangeUntil: ms(l?.mustChangeUntil as Timestamp | null | undefined),
+    };
+  });
   accounts.sort((a, b) => order[a.accountType] - order[b.accountType] || (a.scopeCode ?? "").localeCompare(b.scopeCode ?? "", "en", { numeric: true }) || a.accountId.localeCompare(b.accountId));
   return { accounts };
 });
@@ -134,43 +143,7 @@ export const adminGetAccountDef = defineCallable({ schema: z.object({ accountId:
   };
 });
 
-/**
- * 9.3 등록 권한 재발급: new 14-day window, failures back to 0, any registration in progress becomes void.
- * Allowed even with assigned claims (the account is not active). Not for reactivation/operator pending states.
- */
-export const adminReissueRegistrationDef = defineCallable({ schema: z.object({ accountId: z.string().max(100) }) }, async (data, req) => {
-  const s = await requireStaff(req, { types: ["admin"], recentAuthSeconds: REAUTH_SECONDS });
-  const id = requireAccountId(data.accountId);
-  await db.runTransaction(async (tx) => {
-    await recheckStaffInTx(tx, s);
-    const u = await getUserTx(tx, id);
-    if (!u) notFound("account_not_found");
-    const [reqs, settings] = await Promise.all([tx.get(db.collection("registrationRequests").where("accountId", "==", id)), tx.get(db.doc("settings/app"))]);
-    const open = reqs.docs.filter((d) => d.get("kind") === "registration" && ["pending", "approved"].includes(d.get("status")));
-    if (u.status === "pending_approval") {
-      if (u.operatorRecoveryId || open.some((d) => d.get("source") !== "initial")) precondition("reissue_not_allowed", "이 계정은 등록 권한을 재발급할 수 없습니다.");
-    } else if (u.status !== "unregistered") {
-      precondition("reissue_not_allowed", "미등록 계정에만 재발급할 수 있습니다.");
-    }
-    const days = Number(settings.get("initialLoginDays") ?? LIMITS.initialLoginDays) || LIMITS.initialLoginDays;
-    tx.update(userRef(id), {
-      status: "unregistered",
-      initialLoginUntil: Ts.fromMillis(Date.now() + days * 86400_000),
-      initialLoginFailures: 0,
-      registrationRequestNo: (u.registrationRequestNo ?? 0) + 1,
-      holderName: null,
-      holderPhone: null,
-      // 9.3: new grant number; the current initial challenge and the mailbox handover die with the old grant.
-      registrationGrantNo: (u.registrationGrantNo ?? 0) + 1,
-      mailboxHandover: null,
-      currentRegistrationRequestId: null,
-      ...voidLoginProofs(tx, u, { checks: false }),
-    });
-    for (const d of open) tx.update(requestRef(d.id), { status: "superseded", updatedAt: FieldValue.serverTimestamp() });
-    writeAudit(tx, { action: "account.reissue_registration", actor: { accountId: s.accountId, authUid: s.uid }, target: `users/${id}`, details: { voidedRequests: open.length } });
-  });
-  return { reissued: true };
-});
+// 9.3 등록 권한 재발급 (adminReissueRegistration) was removed by 9.14.4: a reset account starts the new registration.
 
 /** /admin/audit: auditLogs list for admins and finance (10.2). */
 export const listAuditLogsDef = defineCallable(

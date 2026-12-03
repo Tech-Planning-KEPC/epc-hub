@@ -106,6 +106,7 @@ test("guide screens", async ({ page, browser }, info) => {
   const leader = await newActor(browser, info);
   await leader.goto("/login");
   await leader.locator("#login-id").fill(ACCOUNTS.leader.loginId);
+  await leader.getByRole("button", { name: "다음" }).click();
   await leader.locator("#login-pw").fill("password");
   await shot(leader, "s01-login");
   await login(leader, ACCOUNTS.leader);

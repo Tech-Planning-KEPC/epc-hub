@@ -13,6 +13,7 @@ import { enqueueMail } from "../lib/mailEvents";
 import { writeAudit } from "../lib/audit";
 import { ADMINS_RECIPIENT, accountRecipient, getUserTx, notifyEmailsCol, opRef, operatorRecoveryRef, requestRef, requireAccountId, userRef, type CredentialOpDoc, type MailboxHandover, type RegistrationRequestDoc, type UserDoc } from "./model";
 import { REAUTH_SECONDS } from "./registration";
+import { prepareReleaseAliasTx, type ReleaseResult } from "./addressReservations";
 import {
   handoverValid,
   isTemporaryLoginId,
@@ -50,6 +51,8 @@ interface ChangeReads {
   requests: { id: string; r: RegistrationRequestDoc }[];
   emails: FirebaseFirestore.QueryDocumentSnapshot[];
   approver: UserDoc | null;
+  /** Release of the pending personal-email reservation of the open registration (9.14.10 E, exact reservationId). */
+  pendingAlias: ReleaseResult | null;
 }
 
 /** All reads of a login id change (call before any write). */
@@ -65,7 +68,9 @@ async function readChangeTx(tx: Transaction, accountId: string, newId: string): 
   const emails = (await tx.get(notifyEmailsCol(accountId))).docs;
   const openInitial = requests.find((x) => x.r.kind === "registration" && x.r.source === "initial" && (x.r.status === "pending" || x.r.status === "approved"));
   const approver = openInitial?.r.approverAccountId ? await getUserTx(tx, openInitial.r.approverAccountId) : null;
-  return { u, target, oldReservationMine: !!oldRes && oldRes.accountId === accountId && oldRes.loginId === u.loginId, op, operatorRecord, requests, emails, approver };
+  const pa = u.pendingLoginAlias;
+  const pendingAlias = openInitial && pa ? await prepareReleaseAliasTx(tx, { accountId, keyHash: pa.keyHash, reservationId: pa.reservationId }) : null;
+  return { u, target, oldReservationMine: !!oldRes && oldRes.accountId === accountId && oldRes.loginId === u.loginId, op, operatorRecord, requests, emails, approver, pendingAlias };
 }
 
 /** Refusals of 9.13 (resetting, credential op, operator link / bootstrap, reactivation in progress, taken id). */
@@ -88,8 +93,8 @@ function checkChange(x: ChangeReads, newId: string) {
 }
 
 /** Handover record for the account's CURRENT (or about to be written) values. */
-function handoverDoc(u: Pick<UserDoc, "holderRound" | "registrationGrantNo">, loginId: string, loginIdVersion: number, kind: HandoverKind, by: MailboxHandover["confirmedBy"]) {
-  return { holderRound: u.holderRound, loginIdVersion, registrationGrantNo: u.registrationGrantNo ?? 0, loginId, kind, confirmedBy: by, confirmedAt: Timestamp.now() };
+function handoverDoc(u: Pick<UserDoc, "holderRound">, loginId: string, loginIdVersion: number, kind: HandoverKind, by: MailboxHandover["confirmedBy"]): MailboxHandover {
+  return { holderRound: u.holderRound, loginIdVersion, loginId, kind, confirmedBy: by, confirmedAt: Timestamp.now() };
 }
 
 /** Writes of a login id change. Returns what happened for the result/audit. */
@@ -124,8 +129,11 @@ function commitChange(tx: Transaction, s: StaffSession, me: UserDoc, x: ChangeRe
         registrationRequestNo: (u.registrationRequestNo ?? 0) + 1,
         holderName: null,
         holderPhone: null,
+        holderMemberNo: null,
         currentRegistrationRequestId: null,
       });
+      // The personal email reserved by the request is free again (exact reservationId only).
+      x.pendingAlias?.apply();
     }
     // Tell the applicant at the personal addresses they verified (never the old login mail); the approver always.
     const personal = (open.r.applicant?.emails ?? []).filter((e) => e !== (open.r.applicant?.loginEmail ?? oldId));
@@ -170,7 +178,7 @@ function commitChange(tx: Transaction, s: StaffSession, me: UserDoc, x: ChangeRe
       action: "account.mailbox_handover",
       actor: { accountId: s.accountId, authUid: s.uid },
       target: `users/${u.accountId}`,
-      details: { loginId: newId, loginIdVersion: version, holderRound: u.holderRound, registrationGrantNo: u.registrationGrantNo ?? 0, kind: handover },
+      details: { loginId: newId, loginIdVersion: version, holderRound: u.holderRound, kind: handover },
     });
   }
   return { loginIdVersion: version, cancelledRequest };
@@ -304,7 +312,7 @@ function writeHandover(tx: Transaction, s: StaffSession, me: UserDoc, u: UserDoc
     action: "account.mailbox_handover",
     actor: { accountId: s.accountId, authUid: s.uid },
     target: `users/${u.accountId}`,
-    details: { loginId: h.loginId, loginIdVersion: h.loginIdVersion, holderRound: h.holderRound, registrationGrantNo: h.registrationGrantNo, kind },
+    details: { loginId: h.loginId, loginIdVersion: h.loginIdVersion, holderRound: h.holderRound, kind },
   });
 }
 

@@ -31,6 +31,18 @@ export interface LeaderRedirect {
   reason: string;
   setBy: { accountId: string; authUid: string };
   setAt: Ts;
+  /**
+   * 9.14.1: "delegation" = set while the department leader account is active (임시 위임); "vacancy" = set while it is
+   * not (빈자리, the 6.3 case). Missing on redirects set before 1.19 = "vacancy".
+   */
+  kind?: "vacancy" | "delegation";
+  /** 9.14.1 끝나는 날: Pacific date "YYYY-MM-DD" (inclusive), or null = until released. Missing = null. */
+  endsOn?: string | null;
+  /**
+   * 9.14.10 F: the instant the redirect stops routing = start of the Pacific day AFTER endsOn (00:00 PT). New
+   * submissions compare against this directly. null/missing = no end. Use redirectEndsAtMs(endsOn) (shared/time.ts).
+   */
+  endsAt?: Ts | null;
 }
 
 export interface Department {
@@ -79,8 +91,12 @@ export interface UserAccount {
   holderName: string | null;
   holderPhone: string | null;
   openAssignments: number;
-  initialLoginUntil: Ts | null;
-  initialLoginFailures: number;
+  /** 9.14.5: holder's church member number (digits, 1-10). Cleared on reset. Missing = null. */
+  holderMemberNo?: string | null;
+  /** @deprecated 9.14.4 removes the initial login (account code as password). Do not use in new code. */
+  initialLoginUntil?: Ts | null;
+  /** @deprecated 9.14.4 removes the initial login. Do not use in new code. */
+  initialLoginFailures?: number;
   createdAt?: Ts;
   createdBy?: string;
   lastLoginAt?: Ts | null;
@@ -99,7 +115,25 @@ export interface AuthAccount {
   retiredAt?: Ts | null;
   /** Admin login in a dev project with ADMIN_TOTP=off (9.10.1 B). Only the dev rules accept it. */
   mfa?: "off";
+  /**
+   * 9.14.5: how this login's password came to be. registration = completeRegistration; self_change = the holder
+   * changed it (9.6); admin_set = an admin set it (9.14.2, comes with mustChange); reset_link = reset link or self
+   * reset by personal email (9.7, 9.14.8). Missing on logins made before 1.19 (treat like "registration").
+   */
+  origin?: AuthOrigin;
+  /**
+   * 9.14.2 / 9.14.10 A: true = this login may only finish the password change (and read its own name). Every other
+   * callable and every rules read is refused (lib/session.ts loginGate, firestore.rules staff()). Missing = false.
+   */
+  mustChange?: boolean;
+  /** 9.14.2: admin-set password deadline (7 days). After it the login can no longer be used at all. */
+  mustChangeUntil?: Ts | null;
+  /** 9.14.10 A 전달 코드: hash of the 8-digit transfer code the admin hands over with the password. Never the code. */
+  transferCodeHash?: string | null;
 }
+
+export const AUTH_ORIGINS = ["registration", "self_change", "admin_set", "reset_link"] as const;
+export type AuthOrigin = (typeof AUTH_ORIGINS)[number];
 
 export interface NotifyEmail {
   email: string;

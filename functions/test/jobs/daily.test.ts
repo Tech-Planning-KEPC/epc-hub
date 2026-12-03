@@ -8,7 +8,6 @@ import {
   checkPendingOverdue,
   credentialOpsStuck,
   DAILY_TASKS,
-  initialLoginExpired,
   lastFinanceAlarm,
   mailFailuresSummary,
   staleApprovalReminders,
@@ -16,7 +15,7 @@ import {
   unregisteredLeaderNotices,
 } from "../../src/jobs/daily";
 import { unpaidChecksWeekly, weekStart, WEEKLY_TASKS } from "../../src/jobs/weekly";
-import { resetEmulators } from "../helpers";
+import { resetEmulators, seedActiveAccount } from "../helpers";
 import { ago, ctxAt, DAY, mailEvents, NOW, seedClaim, seedUser } from "./fixtures";
 
 const assignee = (stage: string, accountId: string | null, sinceDaysAgo: number, extra: Record<string, unknown> = {}) => ({
@@ -169,10 +168,14 @@ describe("daily alarms", () => {
     const aq = await mailEvents("admin_queue_entered");
     expect(aq[0].to).toEqual([{ kind: "admins" }, { kind: "ops" }]);
 
-    await db.doc("roles/finance").set({ activeAccounts: 1, openWork: 4 });
-    expect(await lastFinanceAlarm(ctxAt())).toMatchObject({ sent: false });
+    // 9.14.10 C: head count = finance accounts that can process now (not the roles/finance counter).
+    const finUid = await seedActiveAccount("finance-1", "finance", null);
     await db.doc("roles/finance").set({ activeAccounts: 0, openWork: 4 });
-    expect(await lastFinanceAlarm(ctxAt())).toMatchObject({ sent: true, openWork: 4 });
+    expect(await lastFinanceAlarm(ctxAt())).toMatchObject({ sent: false, activeAccounts: 1 });
+    // A forced password change makes the only finance account unable to process.
+    await db.doc(`authAccounts/${finUid}`).update({ mustChange: true, mustChangeUntil: Timestamp.fromMillis(Date.now() + 7 * DAY) });
+    await db.doc("roles/finance").set({ activeAccounts: 1, openWork: 4 });
+    expect(await lastFinanceAlarm(ctxAt())).toMatchObject({ sent: true, openWork: 4, activeAccounts: 0 });
     expect(await lastFinanceAlarm(ctxAt())).toMatchObject({ sent: false });
     expect(await lastFinanceAlarm(ctxAt(NOW + DAY))).toMatchObject({ sent: true });
     expect((await mailEvents("last_finance_quarantined"))[0].data).toEqual({ openWork: 4 });
@@ -199,7 +202,7 @@ describe("daily alarms", () => {
     expect(ev[0].data).toMatchObject({ deptCode: "10.1", count: 2 });
   });
 
-  it("stuck credential ops, initial-login expiry digest, mail failures summary", async () => {
+  it("stuck credential ops, mail failures summary", async () => {
     const op = (id: string, o: Record<string, unknown>) => db.doc(`credentialOps/${id}`).set({ opId: id, attempts: [], ...o });
     await op("open-old", { status: "open", needsCleanup: true, expiresAt: Timestamp.fromMillis(NOW - 3 * 3600_000) });
     await op("open-new", { status: "open", needsCleanup: true, expiresAt: Timestamp.fromMillis(NOW + 600_000) });
@@ -209,20 +212,6 @@ describe("daily alarms", () => {
     expect(await credentialOpsStuck(ctxAt())).toEqual({ count: 2, sent: true });
     expect(await credentialOpsStuck(ctxAt())).toEqual({ count: 2, sent: false });
     expect((await mailEvents("credential_op_stuck"))[0]).toMatchObject({ to: [{ kind: "admins" }], data: { count: 2 } });
-
-    await seedUser("exp", { status: "unregistered", initialLoginUntil: ago(1) });
-    await seedUser("locked", { status: "unregistered", initialLoginUntil: Timestamp.fromMillis(NOW + 5 * DAY), failures: 5 });
-    await seedUser("fine", { status: "unregistered", initialLoginUntil: Timestamp.fromMillis(NOW + 5 * DAY), failures: 1 });
-    await seedUser("active-old", { status: "active", initialLoginUntil: ago(30) });
-    expect(await initialLoginExpired(ctxAt())).toEqual({ found: 2, reported: 2 });
-    expect(await initialLoginExpired(ctxAt())).toEqual({ found: 2, reported: 0 });
-    // Next day: already reported, nothing new.
-    expect(await initialLoginExpired(ctxAt(NOW + DAY))).toEqual({ found: 2, reported: 0 });
-    // A reissue (new window) that expires again is reported again.
-    await db.doc("users/exp").update({ initialLoginUntil: Timestamp.fromMillis(NOW + DAY + 3600_000) });
-    expect(await initialLoginExpired(ctxAt(NOW + 2 * DAY))).toEqual({ found: 2, reported: 1 });
-    const il = await mailEvents("initial_login_expired");
-    expect(il.map((e) => e.data.accountIds)).toEqual(expect.arrayContaining([["exp", "locked"], ["exp"]]));
 
     expect(await mailFailuresSummary(ctxAt())).toEqual({ count: 0, sent: false });
     await db.doc("mailJobs/a").set({ status: "failed", createdAt: Timestamp.now() });

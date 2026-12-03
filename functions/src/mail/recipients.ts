@@ -3,6 +3,7 @@ import type { MailRecipient, UserAccount } from "../shared/types";
 import { db } from "../lib/firebase";
 import { getAppSettings } from "../lib/settings";
 import { normalizeEmail } from "./config";
+import { isProcessableAccount } from "../accounts/processable";
 
 /** Where an address came from. Account-derived addresses are rechecked before send (7.2 step 3). */
 export interface AddressSource {
@@ -68,9 +69,12 @@ export async function resolveRecipients(specs: MailRecipient[], opts: { ignoreHo
         break;
       }
       case "role": {
-        // 재정부: every active finance account, addresses merged (7.3).
+        // 재정부: every finance account that can process now (9.14.10 C), addresses merged (7.3).
         const q = await db.collection("users").where("accountType", "==", "finance").where("status", "==", "active").get();
-        for (const d of q.docs) push(await fromAccount(d.id, null, "role"));
+        for (const d of q.docs) {
+          if (!(await isProcessableAccount(d.id))) continue;
+          push(await fromAccount(d.id, null, "role"));
+        }
         break;
       }
       case "admins": {

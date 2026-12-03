@@ -7,11 +7,12 @@
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { clearRateLimits } from "../helpers/admin";
-import { ACCOUNTS, COMMITTEE, type E2EAccount } from "../helpers/accounts";
+import { randomUUID } from "node:crypto";
+import { adminRequest, clearRateLimits, fnLib, seedStaffAccount } from "../helpers/admin";
+import { ACCOUNTS, COMMITTEE, loginIdOf, type E2EAccount } from "../helpers/accounts";
 import { attachFile, chooseDepartment, fillClaimant, pastDate, randomLetters, receiptCard, UI_TEXT, uniqueEmail, verifyEmail } from "../helpers/claimant";
 import { receiptJpeg } from "../helpers/images";
-import { login, newActor } from "../helpers/staff";
+import { login, newActor, submitLogin } from "../helpers/staff";
 import { ADMIN_EXCLUDED, AUDIT_LANG, AUDIT_PROJECTS, focusChecks, LONG, measure, OUT, readSeed, settle, shotsDir, type AuditMeta, type Seed, type Violation } from "./audit-lib";
 
 /** Claimant screen texts in the audited language. */
@@ -26,6 +27,8 @@ interface Ctx {
   seed: Seed;
   meta: AuditMeta;
   actor: (a: E2EAccount) => Promise<Page>;
+  /** A new logged-out browser page (own context, closed at the end). */
+  fresh: () => Promise<Page>;
 }
 interface Screen {
   id: string;
@@ -114,7 +117,43 @@ const SCREENS: Screen[] = [
     },
   },
   { id: "login", run: async ({ page }, check) => { await page.goto("/login"); await expect(page.locator("#login-id")).toBeVisible(); await check(page); } },
-  { id: "login-initial", run: async ({ page }, check) => { await go(page, "/login/initial", "처음 로그인 (담당자 등록)"); await check(page); } },
+  {
+    id: "login-password",
+    run: async ({ page }, check) => {
+      await page.goto("/login");
+      await page.locator("#login-id").fill(ACCOUNTS.leader.loginId);
+      await page.getByRole("button", { name: "다음" }).click();
+      await expect(page.locator("#login-pw")).toBeVisible();
+      await check(page);
+    },
+  },
+  {
+    id: "login-register",
+    key: true,
+    run: async ({ page }, check) => {
+      await clearRateLimits();
+      await page.goto("/login");
+      await page.locator("#login-id").fill(loginIdOf(await auditUnregistered()));
+      await page.getByRole("button", { name: "다음" }).click();
+      await expect(page.getByRole("heading", { name: "담당자 등록 신청" })).toBeVisible();
+      await page.locator("#rg-name").fill(LONG.nameKo);
+      await page.locator("#rg-member").fill("1234567890");
+      await page.locator("#rg-phone").fill("213-555-0199");
+      await page.locator("#rg-email").fill("a-rather-long-personal-address.for-layout@e2e.example.com");
+      await check(page);
+    },
+  },
+  { id: "password-self-reset", run: async ({ page }, check) => { await go(page, "/password/self-reset", "비밀번호를 잊으셨나요?"); await check(page); } },
+  {
+    id: "password-must-change",
+    run: async ({ fresh }, check) => {
+      const p = await fresh();
+      await submitLogin(p, loginIdOf(MUST_CHANGE.accountId), await auditMustChange());
+      await expect(p.getByRole("heading", { name: "비밀번호 바꾸기" })).toBeVisible();
+      await expect(p.locator("#mc-transfer-code")).toBeVisible();
+      await check(p);
+    },
+  },
   { id: "password-forgot", run: async ({ page }, check) => { await go(page, "/password/forgot", "비밀번호를 잊었어요"); await check(page); } },
 
   // ---- leader (부장)
@@ -146,6 +185,35 @@ const SCREENS: Screen[] = [
   { id: "chair-history", run: async ({ actor, seed }, check) => { const p = await actor(ACCOUNTS.chair); await go(p, "/app/history", "청구 이력", sees(seed.long.no)); await check(p, { focus: FOCUS_SEL }); } },
   { id: "chair-claim", run: async ({ actor, seed }, check) => { const p = await actor(ACCOUNTS.chair); await go(p, `/app/claims/${seed.chair.id}`, seed.chair.no); await check(p); } },
   { id: "chair-committee", run: async ({ actor }, check) => { const p = await actor(ACCOUNTS.chair); await go(p, "/app/committee", "우리 위원회 부서", sees("2.1")); await check(p); } },
+  {
+    id: "chair-committee-redirect-dialog",
+    run: async ({ actor }, check) => {
+      const p = await actor(ACCOUNTS.chair);
+      await go(p, "/app/committee", "우리 위원회 부서", sees("2.1"));
+      await p.locator("tr", { hasText: `${COMMITTEE.deptCode} ` }).first().getByRole("button", { name: "리다이렉트 설정" }).click();
+      const dlg = p.getByRole("dialog");
+      await expect(dlg.getByRole("button", { name: "설정" })).toBeVisible();
+      await check(p, { scope: '[role="dialog"]', full: false, focus: '[role="dialog"] input[type="date"], [role="dialog"] select' });
+      await p.keyboard.press("Escape");
+      await expect(dlg).toHaveCount(0);
+    },
+  },
+  {
+    id: "chair-committee-reset-dialog",
+    run: async ({ actor }, check) => {
+      const p = await actor(ACCOUNTS.chair);
+      await go(p, "/app/committee", "우리 위원회 부서", sees("2.1"));
+      const box = p.getByRole("checkbox").first();
+      await box.check();
+      await p.getByRole("button", { name: "초기화", exact: true }).click();
+      const dlg = p.getByRole("dialog", { name: "부장 계정 초기화" });
+      await expect(dlg).toBeVisible();
+      await check(p, { scope: '[role="dialog"]', full: false });
+      await dlg.getByRole("button", { name: "취소" }).click();
+      await expect(dlg).toHaveCount(0);
+      await box.uncheck();
+    },
+  },
   { id: "chair-registrations", run: async ({ actor }, check) => { const p = await actor(ACCOUNTS.chair); await go(p, "/app/registrations", "등록 승인"); await check(p); } },
   {
     id: "chair-tab-menu",
@@ -234,6 +302,27 @@ const SCREENS: Screen[] = [
   },
 ];
 
+/** An unregistered dept account for the registration form screen (made once, real create path). */
+async function auditUnregistered(): Promise<string> {
+  const accountId = "audit-register";
+  const { ensureAccounts } = fnLib("accounts/create.js");
+  await ensureAccounts([{ accountId, accountType: "dept", scopeCode: "2.3", label: "미디어부 부장" }], "system");
+  return accountId;
+}
+
+const AUDIT_ADMIN = { accountId: "admin-8", uid: "audit-uid-admin-8" };
+const MUST_CHANGE = { accountId: "audit-must-change", uid: "audit-uid-must-change" };
+
+/** A login with an admin-set default password (mustChange): set again for every run. Returns the password. */
+async function auditMustChange(): Promise<string> {
+  await seedStaffAccount({ ...AUDIT_ADMIN, accountType: "admin", scopeCode: null, label: "관리자", holderName: "점검 관리자", loginId: loginIdOf(AUDIT_ADMIN.accountId) });
+  await seedStaffAccount({ ...MUST_CHANGE, accountType: "dept", scopeCode: "2.3", label: "미디어부 부장", holderName: LONG.nameKo, loginId: loginIdOf(MUST_CHANGE.accountId), password: "Audit-before-2026!" });
+  const { adminSetPasswordsDef } = fnLib("accounts/adminPasswords.js");
+  const r = await adminSetPasswordsDef.handler(adminRequest({ accountIds: [MUST_CHANGE.accountId], mode: "default", requestId: randomUUID() }, AUDIT_ADMIN.uid));
+  if (r.results[0]?.outcome !== "success") throw new Error(`admin set failed: ${JSON.stringify(r.results[0])}`);
+  return process.env.ACCOUNT_DEFAULT_PASSWORD ?? "epc123";
+}
+
 const promisedFor = (m: AuditMeta) => SCREENS.filter((s) => (m.reflow ? s.key : true) && (!s.phoneOnly || m.width < 640));
 
 test("layout audit", async ({ page, browser, browserName }, info: TestInfo) => {
@@ -263,6 +352,14 @@ test("layout audit", async ({ page, browser, browserName }, info: TestInfo) => {
     return p;
   };
 
+  const freshPages: Page[] = [];
+  const fresh = async () => {
+    const p = await newActor(browser as Browser, info);
+    freshPages.push(p);
+    current = p;
+    return p;
+  };
+
   const promised = promisedFor(meta);
   const report: Record<string, { url: string; violations: Violation[] }> = {};
   const errors: Record<string, string> = {};
@@ -278,14 +375,14 @@ test("layout audit", async ({ page, browser, browserName }, info: TestInfo) => {
       measured = true;
     };
     try {
-      await test.step(s.id, () => s.run({ page, seed, meta, actor }, check));
+      await test.step(s.id, () => s.run({ page, seed, meta, actor, fresh }, check));
       if (!measured) errors[s.id] = "screen ran but was never measured";
     } catch (e) {
       errors[s.id] = String((e as Error).message ?? e).replace(/\u001b\[[0-9;]*m/g, "").split("\n").slice(0, 3).join(" ");
       await current.screenshot({ path: resolve(shots, `${project}__${s.id}__ERROR.png`) }).catch(() => undefined);
     }
   }
-  for (const p of sessions.values()) await p.context().close();
+  for (const p of [...sessions.values(), ...freshPages]) await p.context().close();
 
   const missing = promised.map((s) => s.id).filter((id) => !report[id]);
   const violations = Object.entries(report).flatMap(([id, r]) => r.violations.map((v) => `${id}: [${v.rule}] ${v.detail}`));

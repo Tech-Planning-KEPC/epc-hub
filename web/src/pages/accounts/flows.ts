@@ -117,14 +117,29 @@ export function takeHashToken(): string | null {
   return token;
 }
 
-export const REGISTER_TOKEN_KEY = "epc.registerToken";
+/** getLoginStage answer (9.14.4 1)). */
+export type LoginStage = { stage: "password"; email: string } | { stage: "register"; loginId: string } | { stage: "pending" };
+
+/** Public facts about the account that already holds a verified personal email (9.14.9: no holder data). */
+export interface PublicConflict {
+  label: string;
+  accountType: string;
+  committeeName: string | null;
+  state: "active" | "pending";
+}
+
+/** "○○위원회 △△부 부장 계정" style text of a conflict. */
+export function conflictText(c: PublicConflict): string {
+  const committee = c.committeeName && !c.label.startsWith(c.committeeName) ? `${c.committeeName} ` : "";
+  return `${committee}${c.label}`;
+}
 
 export const ACCOUNT_TYPE_TEXT: Record<string, string> = { admin: "관리자", finance: "재정부", chair: "위원장", dept: "부장" };
 export const STATUS_TEXT: Record<string, string> = {
-  unregistered: "미등록",
+  unregistered: "초기화됨",
   pending_approval: "승인 대기",
   active: "사용 중",
-  resetting: "리셋 중",
+  resetting: "초기화 중",
   disabled: "정지",
   closed: "종료",
 };

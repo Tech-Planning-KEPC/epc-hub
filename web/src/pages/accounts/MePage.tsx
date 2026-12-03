@@ -1,4 +1,4 @@
-// /me: 내 정보 (9.6), 알림 이메일 (9.8, 최대 5개, 코드 확인), 비밀번호 변경 (9.11, 새 로그인 계정).
+// /me: 내 정보 (9.6), 로그인용 개인 이메일 (9.14.7), 알림 이메일 (9.8, 최대 5개, 코드 확인), 비밀번호 변경 (9.11, 새 로그인 계정).
 import { useEffect, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { signOut } from "firebase/auth";
@@ -9,7 +9,7 @@ import { call } from "../../lib/api";
 import { useSession } from "../../lib/session";
 import { StaffLayout } from "../../components/StaffLayout";
 import { ErrorLine, NewPasswordFlow, isCancelled, useReauth, type FlowResult } from "./components";
-import { ACCOUNT_TYPE_TEXT, messageOf } from "./flows";
+import { ACCOUNT_TYPE_TEXT, fmtTime, messageOf } from "./flows";
 import { Field, InlineField, PageTitle } from "../../ui";
 
 interface MyEmail {
@@ -74,6 +74,230 @@ function Profile({ me }: { me: MeInfo | null }) {
       <ErrorLine msg={err} />
       <button className="btn primary" disabled={!name.trim()}>저장</button>
     </form>
+  );
+}
+
+interface MyAlias {
+  alias: { email: string; setAt: number | null; changedAt: number | null } | null;
+  recentlyChanged: boolean;
+  change: { requestId: string; email: string; expiresAt: number } | null;
+}
+
+interface AliasConflict {
+  label: string;
+  accountType: string;
+  state: "active" | "pending";
+  kind: "primary" | "alias";
+}
+
+/**
+ * 9.14.7 로그인용 개인 이메일: 보기, 코드로 바꾸기, 지우기. 같은 주소가 다른 계정에 있으면 코드 확인 뒤에만
+ * 그 계정의 이름·직책·상태를 보여 주고 초기화 요청(9.14.9)이나 다른 주소를 고르게 한다.
+ */
+function LoginAlias({ reloadKey }: { reloadKey: number }) {
+  const { run, dialog } = useReauth();
+  const [info, setInfo] = useState<MyAlias | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [email, setEmail] = useState("");
+  const [change, setChange] = useState<{ requestId: string; email: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [conflict, setConflict] = useState<{ info: AliasConflict; proof: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const load = async () => {
+    const r = await call<MyAlias>("getMyLoginAlias");
+    setInfo(r);
+    if (r.change) {
+      setChange({ requestId: r.change.requestId, email: r.change.email });
+      setEditing(true);
+    }
+  };
+  useEffect(() => {
+    void load().catch((e) => setErr(messageOf(e)));
+  }, [reloadKey]);
+
+  async function act(fn: () => Promise<void>) {
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      await fn();
+    } catch (e) {
+      if (!isCancelled(e)) setErr(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const reset = () => {
+    setEditing(false);
+    setChange(null);
+    setConflict(null);
+    setEmail("");
+    setCode("");
+  };
+
+  const start = (address: string) =>
+    act(async () => {
+      const r = await run(() => call<{ requestId: string; email: string; minutes: number }>("startLoginAliasChange", { email: address.trim() }));
+      setChange({ requestId: r.requestId, email: r.email });
+      setConflict(null);
+      setCode("");
+      setMsg(`${r.email}로 6자리 코드를 보냈습니다. ${r.minutes}분 안에 넣어 주세요.`);
+    });
+
+  const verify = (e: FormEvent) => {
+    e.preventDefault();
+    if (!change) return;
+    void act(async () => {
+      const r = await call<{ status: "changed" } | { status: "conflict"; conflict: AliasConflict; releaseProof: string }>("verifyLoginAliasChange", {
+        requestId: change.requestId,
+        code: code.trim(),
+      });
+      if (r.status === "conflict") {
+        setConflict({ info: r.conflict, proof: r.releaseProof });
+        return;
+      }
+      reset();
+      await load();
+      setMsg("로그인용 개인 이메일을 바꿨습니다. 이전 주소와 새 주소로 안내 메일을 보냈습니다.");
+    });
+  };
+
+  const remove = () => {
+    if (!info?.alias) return;
+    if (!window.confirm(`${info.alias.email} 주소로는 더 이상 로그인할 수 없게 됩니다. 지울까요?`)) return;
+    void act(async () => {
+      await run(() => call("removeLoginAlias"));
+      await load();
+      setMsg("지웠습니다. 그 주소로 안내 메일을 보냈습니다.");
+    });
+  };
+
+  const requestRelease = () => {
+    if (!conflict) return;
+    void act(async () => {
+      await call("requestAccountRelease", { aliasChangeProof: conflict.proof });
+      reset();
+      setMsg("요청을 보냈습니다. 처리되면 그 이메일로 알려 드립니다. 그 뒤 다시 바꿔 주세요.");
+    });
+  };
+
+  const a = info?.alias ?? null;
+  return (
+    <div className="card">
+      {dialog}
+      <h2 className="acct-card-title">로그인용 개인 이메일</h2>
+      <p className="muted">로그인 아이디 대신 이 주소로도 같은 비밀번호로 로그인할 수 있고, 비밀번호를 잊었을 때 이 주소로 받은 코드로 직접 바꿀 수 있습니다. 바꾸거나 지울 때는 비밀번호를 다시 입력합니다.</p>
+      {info && !a && <p>등록된 로그인용 개인 이메일이 없습니다.</p>}
+      {a && (
+        <div className="email-row">
+          <span className="addr">{a.email}</span>
+          {a.changedAt && <span className="muted">바꾼 때 {fmtTime(a.changedAt)}</span>}
+        </div>
+      )}
+      {info?.recentlyChanged && <p className="muted">주소를 바꾼 뒤 72시간 동안은 이 주소로 비밀번호를 직접 바꿀 수 없습니다.</p>}
+      <p className="muted">알림 이메일 목록에서 같은 주소를 지워도 로그인용 개인 이메일은 지워지지 않습니다.</p>
+
+      {!editing && (
+        <div className="row">
+          <button className="btn" disabled={busy || !info} onClick={() => setEditing(true)}>
+            {a ? "바꾸기" : "등록하기"}
+          </button>
+          {a && (
+            <button className="btn ghost" disabled={busy} onClick={remove}>
+              지우기
+            </button>
+          )}
+        </div>
+      )}
+
+      {editing && !change && (
+        <form
+          className="acct-inline-form"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            void start(email);
+          }}
+        >
+          <InlineField
+            action={
+              <>
+                <button className="btn primary" disabled={busy || !email.trim()}>
+                  코드 받기
+                </button>
+                <button type="button" className="btn ghost" disabled={busy} onClick={reset}>
+                  취소
+                </button>
+              </>
+            }
+          >
+            <input type="email" inputMode="email" autoCapitalize="none" placeholder="새 개인 이메일" aria-label="새 개인 이메일" value={email} onChange={(e) => setEmail(e.target.value)} className="ui-input" />
+          </InlineField>
+        </form>
+      )}
+
+      {change && !conflict && (
+        <form onSubmit={verify}>
+          <p>
+            <span className="addr">{change.email}</span>로 보낸 6자리 코드를 넣어 주세요.
+          </p>
+          <InlineField
+            narrow
+            action={
+              <>
+                <button className="btn primary" disabled={busy || code.trim().length !== 6}>
+                  확인
+                </button>
+                <button type="button" className="btn ghost" disabled={busy} onClick={() => void start(change.email)}>
+                  코드 다시 받기
+                </button>
+                <button type="button" className="btn ghost" disabled={busy} onClick={reset}>
+                  취소
+                </button>
+              </>
+            }
+          >
+            <input className="code-input ui-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6자리 코드" aria-label="확인 코드" value={code} onChange={(e) => setCode(e.target.value)} />
+          </InlineField>
+        </form>
+      )}
+
+      {conflict && (
+        <div className="stack">
+          <p className="warn">이미 등록된 이메일 주소입니다.</p>
+          <p>
+            이 주소는 <b>{conflict.info.label}</b> ({ACCOUNT_TYPE_TEXT[conflict.info.accountType] ?? conflict.info.accountType}) 계정에 등록되어 있습니다(상태:{" "}
+            {conflict.info.state === "active" ? "사용 중" : "등록 신청 중"}).
+          </p>
+          {conflict.info.kind === "primary" && <p className="muted">그 계정의 로그인 아이디라서 초기화해도 주소가 풀리지 않습니다. 다른 이메일을 쓰세요.</p>}
+          <div className="row">
+            {conflict.info.kind === "alias" && (
+              <button className="btn" disabled={busy} onClick={requestRelease}>
+                이 계정의 초기화를 요청하기
+              </button>
+            )}
+            <button
+              className="btn ghost"
+              disabled={busy}
+              onClick={() => {
+                setConflict(null);
+                setChange(null);
+                setEmail("");
+                setCode("");
+              }}
+            >
+              다른 이메일 입력하기
+            </button>
+          </div>
+        </div>
+      )}
+
+      {msg && <p className="ok">{msg}</p>}
+      <ErrorLine msg={err} />
+    </div>
   );
 }
 
@@ -337,6 +561,7 @@ export function MePage() {
           </div>
         )}
         <Profile key={account?.accountId} me={me} />
+        <LoginAlias reloadKey={reloadKey} />
         <NotifyEmails reloadKey={reloadKey} onChanged={() => void loadMe()} />
         <ChangePassword />
         </div>

@@ -18,7 +18,6 @@ import { isValidReason } from "../shared/claimRules";
 import {
   epochOf,
   getUserTx,
-  normalizeAccountId,
   normalizeEmail,
   notifyEmailsCol,
   recoveryRef,
@@ -29,6 +28,8 @@ import {
 } from "./model";
 import { assertCanDecideTx, resolveApproverTx } from "./approvers";
 import { normalizeLoginId, resolveLoginId } from "./loginIds";
+import { loginAccountOf, lookupAddress } from "./addressReservations";
+import { aliasRecentlyChanged } from "./selfReset";
 import { REAUTH_SECONDS } from "./registration";
 
 export const RESET_LINK_HOURS = 1;
@@ -51,14 +52,20 @@ export const requestPasswordResetDef = defineCallable({ schema: z.object({ login
     { key: `resetReq:ip:${clientIp(req)}`, max: 10, windowSeconds: 3600 },
     { key: `resetReq:id:${raw}`, max: 3, windowSeconds: 3600 },
   ]);
-  // The login id (full address) is the only way to name an account here (2.2); lookup is two-way.
+  // The login id (full address) or the login alias (9.14.7) names the account; lookup is two-way. An alias the holder
+  // changed less than 72 hours ago is not accepted here (9.14.8 4: same answer).
   const loginId = normalizeLoginId(raw);
-  const found = loginId ? await resolveLoginId(loginId) : null;
+  const l = loginId ? await lookupAddress(loginId) : null;
+  const o = l?.owner ?? null;
+  const viaAlias = o?.kind === "alias";
+  const found = !o ? null : !viaAlias ? o.user : loginAccountOf(l) && !aliasRecentlyChanged(o.user) ? o.user : null;
   if (found) {
     const id = found.accountId;
+    const aliasRid = viaAlias ? o!.reservationId : null;
     await db.runTransaction(async (tx) => {
       const u = await getUserTx(tx, id);
-      if (!u || u.status !== "active" || u.loginId !== loginId) return;
+      if (!u || u.status !== "active") return;
+      if (viaAlias ? u.loginAlias?.reservationId !== aliasRid || aliasRecentlyChanged(u) : u.loginId !== loginId) return;
       const open = await tx.get(db.collection("registrationRequests").where("accountId", "==", id));
       const hasPending = open.docs.some((d) => d.get("kind") === "password_reset" && d.get("status") === "pending");
       if (hasPending) return;
@@ -142,6 +149,10 @@ function approveWrites(
   if (x.prevRecoveryId) tx.update(recoveryRef(x.prevRecoveryId), { cancelled: true });
   if (input.emailId) {
     if (!x.email) invalid("delivery_email_invalid", "확인된 알림 이메일 중 하나를 골라 주세요.");
+    // 9.14.8 4: for 72 hours after the holder changed the login alias, that address is not evidence for a reset.
+    if (u.loginAlias && aliasRecentlyChanged(u) && u.loginAlias.email === normalizeEmail(x.email.email)) {
+      precondition("recent_login_alias", "최근에 바꾼 로그인용 개인 이메일로는 재설정 링크를 보낼 수 없습니다. 다른 주소를 골라 주세요.");
+    }
     const patch = {
       status: "approved",
       linkNo,
@@ -162,6 +173,9 @@ function approveWrites(
   if (x.verifiedCount > 0) precondition("has_verified_email", "확인된 알림 이메일이 있으면 그중 하나를 골라야 합니다.");
   const email = normalizeEmail(input.recoveryEmail);
   if (!email) invalid("invalid_email");
+  if (u.loginAlias && aliasRecentlyChanged(u) && u.loginAlias.email === email) {
+    precondition("recent_login_alias", "최근에 바꾼 로그인용 개인 이메일로는 재설정할 수 없습니다.");
+  }
   const deliveryRef = db.collection("recoveryDeliveries").doc();
   const code = randomDigits(6);
   tx.create(deliveryRef, {

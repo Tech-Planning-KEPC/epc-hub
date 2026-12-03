@@ -1,12 +1,12 @@
 // /admin/accounts: 계정 관리 (8.2). List + detail side by side on desktop, detail replaces list on phones.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { call } from "../../lib/api";
 import { errorText } from "../../lib/errors";
 import { StaffLayout } from "../../components/StaffLayout";
 import { ErrorLine, Modal, isCancelled, useReauth } from "./components";
-import { ACCOUNT_TYPE_TEXT, STATUS_BADGE, STATUS_TEXT, fmtTime, messageOf } from "./flows";
+import { ACCOUNT_TYPE_TEXT, STATUS_BADGE, STATUS_TEXT, fmtTime, messageOf, newRequestId } from "./flows";
 import { parseLoginIdCsv } from "./loginIdCsv";
-import { FilterGrid } from "../../ui";
+import { Button, Field, FilterGrid, Menu, Notice } from "../../ui";
 
 interface AccountRow {
   accountId: string;
@@ -18,9 +18,6 @@ interface AccountRow {
   holderName: string | null;
   holderPhone: string | null;
   openAssignments: number;
-  initialLoginUntil: number | null;
-  initialLoginFailures: number;
-  initialLoginUsable: boolean;
   resettingFor: string | null;
   hasLogin: boolean;
   lastLoginAt: number | null;
@@ -28,8 +25,13 @@ interface AccountRow {
   loginId: string | null;
   loginIdVersion: number;
   loginIdTemporary: boolean;
-  registrationGrantNo: number;
+  /** 9.14.7 로그인용 개인 이메일 (null when none). */
+  loginAlias?: { email: string; setAt: number | null } | null;
   handover: { valid: boolean; kind: "org_mailbox" | "personal"; loginId: string; holderRound: number; loginIdVersion: number; confirmedBy: string | null; confirmedAt: number | null } | null;
+  /** 9.14.2: the linked login has an admin-set password ("must_change" / "expired"), from adminListAccounts. */
+  passwordGate?: "ok" | "must_change" | "expired";
+  adminSetPassword?: boolean;
+  mustChangeUntil?: number | null;
 }
 
 const HANDOVER_KIND_TEXT: Record<string, string> = { org_mailbox: "교회 직책 메일함 인계", personal: "새 담당자 개인 주소" };
@@ -44,12 +46,34 @@ interface Detail {
   redirectTargetOf: { code: string; name: string }[];
 }
 
-type ResetResult =
-  | { accountId: string; result: "reset" }
-  | { accountId: string; result: "blocked"; reason: string; openCount: number; openClaims: { claimId: string; claimNo: string; status: string }[] }
-  | { accountId: string; result: "error"; reason: string };
+/** resetAccounts (9.14.3 초기화) per-account result. */
+interface ResetRow {
+  accountId: string;
+  outcome: "reset" | "skipped" | "failed";
+  reason?: string;
+  openAssignments?: number;
+}
 
-type Action = null | { kind: "reset" | "quarantine" | "suspend" | "removeEmail" | "resetLink" | "create" | "bulkReset" | "loginId" | "handover"; emailId?: string };
+/** adminSetPasswords (9.14.2) per-account result. transferCode is shown once. */
+interface SetPwRow {
+  accountId: string;
+  outcome: "success" | "skipped" | "failed";
+  reason?: string;
+  transferCode?: string;
+}
+interface SetPwResponse {
+  results: SetPwRow[];
+  mustChange: boolean;
+  mustChangeUntil: number | null;
+  repeated: boolean;
+}
+
+/** Bulk / single-account actions of the list (9.14.2, 9.14.3). */
+type BulkKind = "setPw" | "setDefault" | "reset";
+
+type Action = null | { kind: "quarantine" | "suspend" | "removeEmail" | "removeAlias" | "resetLink" | "create" | "loginId" | "handover"; emailId?: string };
+
+const canSetPassword = (r: Pick<AccountRow, "status" | "accountType">) => r.status === "active" && r.accountType !== "admin";
 
 /** `err` is rendered inside the form so a failed call is visible in the modal (the page-level ErrorLine sits under the overlay). */
 function ReasonForm({ label, busy, danger, err, onSubmit, onCancel, children }: { label: string; busy: boolean; danger?: boolean; err?: string | null; onSubmit: (reason: string) => void; onCancel: () => void; children?: ReactNode }) {
@@ -72,50 +96,223 @@ function ReasonForm({ label, busy, danger, err, onSubmit, onCancel, children }: 
   );
 }
 
-function BlockedList({ results }: { results: ResetResult[] }) {
-  const reasons: Record<string, string> = {
-    open_assignments: "처리할 청구가 남아 있습니다. 담당자에게 처리 요청 메일을 보냈습니다(관리자 참조).",
-    finance_open_work: "유일한 재정부 계정이고 재정부 단계 청구가 남아 있습니다.",
-  };
+const OUTCOME_TEXT: Record<string, { text: string; tone: string }> = {
+  success: { text: "성공", tone: "ok" },
+  reset: { text: "초기화함", tone: "ok" },
+  skipped: { text: "건너뜀", tone: "warn" },
+  failed: { text: "실패", tone: "danger" },
+};
+
+function OutcomeCell({ outcome, reason }: { outcome: string; reason?: string }) {
+  const o = OUTCOME_TEXT[outcome] ?? { text: outcome, tone: "" };
   return (
-    <div className="stack">
-      {results.map((r) => (
-        <div key={r.accountId} className="card">
-          <b>{r.accountId}</b>{" "}
-          {r.result === "reset" ? (
-            <span className="badge ok">리셋됨</span>
-          ) : r.result === "blocked" ? (
-            <>
-              <span className="badge warn">보류</span>
-              <p>{reasons[r.reason] ?? r.reason}</p>
-              {r.openClaims.length > 0 && (
-                <ul>
-                  {r.openClaims.map((c) => (
-                    <li key={c.claimId}>
-                      {c.claimNo} ({c.status})
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <p className="muted">끝내 처리할 수 없으면 남은 건을 결재자 재지정으로 넘긴 뒤 다시 리셋해 주세요.</p>
-            </>
-          ) : (
-            <span className="badge danger">{errorText(r.reason)}</span>
-          )}
-        </div>
-      ))}
+    <>
+      <span className={`badge ${o.tone}`}>{o.text}</span>
+      {reason && <div className="muted">{errorText(reason)}</div>}
+    </>
+  );
+}
+
+/** 9.14.2 결과 표: transfer codes are shown only in this response; closing the table loses them. */
+function PasswordResults({ res, mode, label, onClose }: { res: SetPwResponse; mode: "custom" | "default"; label: (id: string) => string; onClose: () => void }) {
+  const codes = res.results.some((r) => r.transferCode);
+  return (
+    <div className="card stack">
+      <h3 className="card-title">{mode === "default" ? "기본 비밀번호로 변경 결과" : "비밀번호 변경 결과"}</h3>
+      {codes && (
+        <Notice tone="warn">
+          <b>지금 전달하세요, 다시 볼 수 없습니다.</b> 비밀번호와 전달 코드를 담당자에게 직접(대면·전화) 알려 주세요. 담당자는 처음 로그인할 때 이 코드나 개인 이메일 코드로 본인을 확인하고 새 비밀번호를 정합니다
+          {res.mustChangeUntil ? ` (${fmtTime(res.mustChangeUntil)}까지)` : ""}.
+        </Notice>
+      )}
+      {res.repeated && <Notice tone="info">이미 처리한 요청입니다. 다시 바꾸지 않았고 전달 코드도 다시 보여 주지 않습니다.</Notice>}
+      {!res.mustChange && <p className="muted">개발 서버 설정으로 비밀번호 변경 강제와 전달 코드가 꺼져 있습니다.</p>}
+      <div className="ui-table-scroll table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>계정</th>
+              <th>결과</th>
+              <th>전달 코드</th>
+            </tr>
+          </thead>
+          <tbody>
+            {res.results.map((r) => (
+              <tr key={r.accountId}>
+                <td>
+                  {label(r.accountId)}
+                  <div className="muted">{r.accountId}</div>
+                </td>
+                <td>
+                  <OutcomeCell outcome={r.outcome} reason={r.reason} />
+                </td>
+                <td>{r.transferCode ? <code className="acct-transfer-code">{r.transferCode.replace(/^(\d{4})(\d{4})$/, "$1 $2")}</code> : "-"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {res.results.some((r) => r.outcome === "failed") && <p className="muted">실패한 계정은 그 계정만 골라 다시 해 주세요(새 요청).</p>}
+      <div className="row">
+        <Button onClick={onClose}>{codes ? "전달했습니다 (닫기)" : "닫기"}</Button>
+      </div>
     </div>
   );
 }
 
-function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; onBack: () => void; onChanged: () => void }) {
+function ResetResults({ results, label, onClose }: { results: ResetRow[]; label: (id: string) => string; onClose: () => void }) {
+  return (
+    <div className="card stack">
+      <h3 className="card-title">초기화 결과</h3>
+      <div className="ui-table-scroll table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>계정</th>
+              <th>결과</th>
+              <th className="num">남은 청구</th>
+            </tr>
+          </thead>
+          <tbody>
+            {results.map((r) => (
+              <tr key={r.accountId}>
+                <td>
+                  {label(r.accountId)}
+                  <div className="muted">{r.accountId}</div>
+                </td>
+                <td>
+                  <OutcomeCell outcome={r.outcome} reason={r.reason} />
+                </td>
+                <td className="num">{r.openAssignments ?? "-"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted">처리 안 된 청구는 계정에 그대로 남고, 새 담당자가 등록하면 이어서 처리합니다.</p>
+      <div className="row">
+        <Button onClick={onClose}>닫기</Button>
+      </div>
+    </div>
+  );
+}
+
+/** Two password inputs (9.14.2 [비밀번호 변경]: 새 비밀번호를 두 번 입력). */
+function TwicePassword({ label, hint, busy, submitLabel, minOnly, onSubmit, onCancel, err }: { label: string; hint: ReactNode; busy: boolean; submitLabel: string; minOnly?: boolean; onSubmit: (pw: string) => void; onCancel: () => void; err: string | null }) {
+  const [pw, setPw] = useState("");
+  const [pw2, setPw2] = useState("");
+  const [local, setLocal] = useState<string | null>(null);
+  return (
+    <form
+      className="stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (pw.length < 6) return setLocal("비밀번호는 6자 이상이어야 합니다.");
+        if (pw !== pw2) return setLocal("두 비밀번호가 서로 다릅니다.");
+        setLocal(null);
+        onSubmit(pw);
+      }}
+    >
+      <Field label={label} hint={hint}>
+        <input id="acct-pw1" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
+      </Field>
+      <Field label="한 번 더">
+        <input id="acct-pw2" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} />
+      </Field>
+      {minOnly && <p className="muted">기본 비밀번호는 6자 이상만 확인합니다.</p>}
+      <ErrorLine msg={local ?? err} />
+      <div className="row">
+        <button type="submit" className="btn primary" disabled={busy || !pw || !pw2}>
+          {submitLabel}
+        </button>
+        <button type="button" className="btn" onClick={onCancel}>
+          취소
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** [계정 관리 → 기본 비밀번호] (9.14.2): masked; [보기] shows it for 30 seconds; [변경] adds a new secret version. */
+function DefaultPasswordPanel() {
+  const { run, dialog } = useReauth();
+  const [value, setValue] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [changing, setChanging] = useState(false);
+  const timer = useRef<number | null>(null);
+
+  const hide = () => {
+    setValue(null);
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = null;
+  };
+  useEffect(() => hide, []);
+
+  async function show() {
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const r = await run(() => call<{ value: string; version: number }>("adminGetDefaultPassword"));
+      setValue(r.value);
+      if (timer.current) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(hide, 30_000);
+    } catch (e) {
+      if (!isCancelled(e)) setErr(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function change(v: string) {
+    setBusy(true);
+    setErr(null);
+    try {
+      await run(() => call<{ version: number }>("adminSetDefaultPassword", { value: v }));
+      hide();
+      setChanging(false);
+      setMsg("기본 비밀번호를 바꿨습니다. 이미 정해 준 비밀번호는 그대로입니다.");
+    } catch (e) {
+      if (!isCancelled(e)) setErr(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card stack">
+      {dialog}
+      <h3 className="card-title">기본 비밀번호</h3>
+      <div className="row">
+        <code className="acct-default-pw" aria-live="polite">{value ?? "••••••"}</code>
+        {value ? (
+          <button className="btn" onClick={hide}>가리기</button>
+        ) : (
+          <button className="btn" disabled={busy} onClick={() => void show()}>보기</button>
+        )}
+        <button className="btn" disabled={busy} onClick={() => { setChanging(true); setMsg(null); setErr(null); }}>변경</button>
+      </div>
+      <p className="muted">[기본 비밀번호로 변경]에 쓰는 값입니다. [보기]는 30초 뒤 다시 가려집니다.</p>
+      {msg && <p className="ok">{msg}</p>}
+      {!changing && <ErrorLine msg={err} />}
+      {changing && (
+        <Modal title="기본 비밀번호 변경" onClose={() => setChanging(false)}>
+          <TwicePassword label="새 기본 비밀번호" hint="6자 이상" minOnly busy={busy} submitLabel="변경" err={err} onSubmit={(v) => void change(v)} onCancel={() => setChanging(false)} />
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function AccountDetail({ accountId, row, onBack, onChanged, onBulk }: { accountId: string; row?: AccountRow; onBack: () => void; onChanged: () => void; onBulk: (kind: BulkKind, ids: string[]) => void }) {
   const { run, dialog } = useReauth();
   const [d, setD] = useState<Detail | null>(null);
   const [action, setAction] = useState<Action>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const [resetResults, setResetResults] = useState<ResetResult[] | null>(null);
   const [linkMethod, setLinkMethod] = useState("");
   const [linkEmail, setLinkEmail] = useState("");
   const [recovery, setRecovery] = useState("");
@@ -133,7 +330,6 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
     setD(null);
     setMsg(null);
     setErr(null);
-    setResetResults(null);
     void load();
   }, [accountId]);
 
@@ -177,8 +373,10 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
           <dt>로그인 아이디</dt>
           <dd>
             <code>{a.loginId ?? "-"}</code> {a.loginIdTemporary && <span className="badge warn">임시</span>}
-            <div className="muted">아이디 버전 {a.loginIdVersion} · 등록 권한 번호 {a.registrationGrantNo}</div>
+            <div className="muted">아이디 버전 {a.loginIdVersion}</div>
           </dd>
+          <dt>로그인용 개인 이메일</dt>
+          <dd>{a.loginAlias ? <code>{a.loginAlias.email}</code> : "-"}</dd>
           <dt>메일함 인계</dt>
           <dd>
             {a.handover?.valid ? (
@@ -186,7 +384,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
                 <span className="badge ok">확인됨</span> {HANDOVER_KIND_TEXT[a.handover.kind]} ({a.handover.confirmedBy ?? "-"}, {fmtTime(a.handover.confirmedAt)})
               </>
             ) : (
-              <span className="warn">{a.handover ? "이전 확인은 무효 (아이디·회차·등록 권한이 바뀜)" : "확인 안 됨"}</span>
+              <span className="warn">{a.handover ? "이전 확인은 무효 (아이디·회차가 바뀜)" : "확인 안 됨"}</span>
             )}
           </dd>
           <dt>종류</dt>
@@ -201,12 +399,18 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
           <dd>{a.openAssignments}건</dd>
           <dt>마지막 로그인</dt>
           <dd>{fmtTime(a.lastLoginAt)}</dd>
-          {a.status === "unregistered" && (
+          {row?.passwordGate && row.passwordGate !== "ok" && (
             <>
-              <dt>처음 로그인</dt>
-              <dd>
-                {a.initialLoginUsable ? `가능 (${fmtTime(a.initialLoginUntil)}까지, 실패 ${a.initialLoginFailures}회)` : <span className="warn">기한 지남 또는 잠김 → [등록 권한 재발급]</span>}
+              <dt>비밀번호</dt>
+              <dd className="warn">
+                {row.passwordGate === "expired" ? "관리자가 정한 비밀번호의 기한이 지났습니다. 다시 정해 주세요." : `관리자가 정한 비밀번호 · 담당자 변경 대기 (${fmtTime(row.mustChangeUntil)}까지)`}
               </dd>
+            </>
+          )}
+          {a.status === "active" && !a.hasLogin && (
+            <>
+              <dt>로그인</dt>
+              <dd className="warn">연결된 로그인이 없습니다. [비밀번호 변경]으로 다시 정해 주세요.</dd>
             </>
           )}
           {d.redirectTargetOf.length > 0 && (
@@ -220,19 +424,28 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
 
       {msg && <p className="ok">{msg}</p>}
       <ErrorLine msg={err} />
-      {resetResults && <BlockedList results={resetResults} />}
 
       <div className="card">
         <h3 className="card-title">관리 작업</h3>
         <div className="row">
+          {canSetPassword(a) && (
+            <>
+              <button className="btn" disabled={busy} onClick={() => onBulk("setPw", [accountId])}>
+                비밀번호 변경
+              </button>
+              <button className="btn" disabled={busy} onClick={() => onBulk("setDefault", [accountId])}>
+                기본 비밀번호로 변경
+              </button>
+            </>
+          )}
           {a.status !== "closed" && (
-            <button className="btn" disabled={busy} onClick={() => setAction({ kind: "reset" })}>
-              {a.status === "resetting" && a.resettingFor !== "quarantine" ? "리셋 이어서 하기" : "계정 리셋"}
+            <button className="btn" disabled={busy} onClick={() => onBulk("reset", [accountId])}>
+              {a.status === "resetting" && a.resettingFor !== "quarantine" ? "초기화 이어서 하기" : "초기화"}
             </button>
           )}
-          {(a.status === "unregistered" || a.status === "pending_approval") && (
-            <button className="btn" disabled={busy} onClick={() => void act(() => call("adminReissueRegistration", { accountId }), "등록 권한을 다시 발급했습니다 (14일).")}>
-              등록 권한 재발급
+          {a.loginAlias && (
+            <button className="btn" disabled={busy} onClick={() => setAction({ kind: "removeAlias" })}>
+              로그인용 개인 이메일 지우기
             </button>
           )}
           {a.status === "active" && (
@@ -329,13 +542,6 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
         </div>
       </div>
 
-      {action?.kind === "reset" && (
-        <Modal title="계정 리셋" onClose={() => setAction(null)}>
-          <ReasonForm label="리셋" danger busy={busy} err={err} onCancel={() => setAction(null)} onSubmit={(reason) => void act(() => call<ResetResult>("adminResetAccount", { accountId, reason }), (r) => (setResetResults([r]), r.result === "reset" ? "리셋했습니다. 새 담당자에게 로그인 아이디를 알려 주세요(처음 비밀번호 = 계정 코드, 14일). 운영에서는 메일함 인계를 다시 확인해야 합니다." : null))}>
-            <p>담당자가 바뀐 경우에 씁니다. 지금 로그인은 바로 끝나고, 알림 이메일이 모두 지워지며, 새 담당자가 등록할 수 있게 미등록으로 바뀝니다.</p>
-          </ReasonForm>
-        </Modal>
-      )}
       {action?.kind === "loginId" && (
         <Modal title="로그인 아이디 변경" onClose={() => setAction(null)}>
           <ReasonForm
@@ -369,7 +575,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
       {action?.kind === "handover" && (
         <Modal title="메일함 인계 확인" onClose={() => setAction(null)}>
           <p>
-            로그인 아이디 <code>{a.loginId}</code> (버전 {a.loginIdVersion}) · 담당 회차 {a.holderRound} · 등록 권한 번호 {a.registrationGrantNo}
+            로그인 아이디 <code>{a.loginId}</code> (버전 {a.loginIdVersion}) · 담당 회차 {a.holderRound}
           </p>
           <div className="field">
             <label htmlFor="acct-handover-kind">확인한 내용</label>
@@ -378,7 +584,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
               <option value="personal">개인 주소: 새 담당자의 주소로 로그인 아이디를 바꿨습니다</option>
             </select>
           </div>
-          <p className="muted">이 확인은 지금의 로그인 아이디·버전·담당 회차·등록 권한 번호에만 유효합니다. 아이디를 바꾸거나 리셋·등록 권한 재발급을 하면 다시 확인해야 합니다. 기록에 남습니다.</p>
+          <p className="muted">이 확인은 지금의 로그인 아이디·버전·담당 회차에만 유효합니다. 아이디를 바꾸거나 초기화하면 다시 확인해야 합니다. 기록에 남습니다.</p>
           <ErrorLine msg={err} />
           <div className="row">
             <button
@@ -409,6 +615,23 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
       {action?.kind === "suspend" && (
         <Modal title="계정 정지" onClose={() => setAction(null)}>
           <ReasonForm label="정지" danger busy={busy} err={err} onCancel={() => setAction(null)} onSubmit={(reason) => void act(() => call("adminSetAccountStatus", { accountId, status: "disabled", reason }), "정지했습니다.")} />
+        </Modal>
+      )}
+      {action?.kind === "removeAlias" && a.loginAlias && (
+        <Modal title="로그인용 개인 이메일 지우기" onClose={() => setAction(null)}>
+          <ReasonForm
+            label="지우기"
+            danger
+            busy={busy}
+            err={err}
+            onCancel={() => setAction(null)}
+            onSubmit={(reason) => void act(() => call("adminRemoveLoginAlias", { accountId, reason }), "지웠습니다. 그 주소로 안내 메일이 갑니다.")}
+          >
+            <p>
+              <code>{a.loginAlias.email}</code>
+            </p>
+            <p className="muted">이 주소로는 다음 로그인부터 로그인·비밀번호 찾기를 할 수 없습니다. 이미 로그인한 세션은 그대로입니다.</p>
+          </ReasonForm>
         </Modal>
       )}
       {action?.kind === "removeEmail" && (
@@ -619,8 +842,131 @@ function BulkLoginIdModal({ onClose, onDone }: { onClose: () => void; onDone: (r
   );
 }
 
-export function AdminAccountsPage() {
+/** The bulk action modal: one requestId per opened modal (a retry after a cut connection reuses it, 9.14.10 H). */
+function BulkActionModal({
+  kind,
+  ids,
+  rows,
+  onClose,
+  onPasswords,
+  onReset,
+}: {
+  kind: BulkKind;
+  ids: string[];
+  rows: AccountRow[];
+  onClose: () => void;
+  onPasswords: (r: SetPwResponse, mode: "custom" | "default") => void;
+  onReset: (r: ResetRow[]) => void;
+}) {
   const { run, dialog } = useReauth();
+  const requestId = useRef(newRequestId());
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [lastFinanceOk, setLastFinanceOk] = useState(false);
+  const n = ids.length;
+  const one = n === 1 ? rows.find((r) => r.accountId === ids[0]) : undefined;
+  const who = one ? `${one.label} 계정` : `선택한 ${n}개 계정`;
+  const notTargets = kind === "reset" ? [] : ids.filter((id) => {
+    const r = rows.find((x) => x.accountId === id);
+    return !r || !canSetPassword(r);
+  });
+
+  // 9.14.10 C: resetting the last processable finance account needs an explicit confirmation.
+  const sel = new Set(ids);
+  const processableFinance = rows.filter((r) => r.accountType === "finance" && r.status === "active" && r.hasLogin && (r.passwordGate ?? "ok") === "ok");
+  const lastFinance = kind === "reset" && processableFinance.some((r) => sel.has(r.accountId)) && processableFinance.every((r) => sel.has(r.accountId));
+
+  async function go<T>(fn: () => Promise<T>, done: (r: T) => void) {
+    setBusy(true);
+    setErr(null);
+    try {
+      done(await run(fn));
+    } catch (e) {
+      if (!isCancelled(e)) setErr(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const setPw = (mode: "custom" | "default", password?: string) =>
+    go(
+      () => call<SetPwResponse>("adminSetPasswords", { accountIds: ids, mode, password, requestId: requestId.current }),
+      (r) => onPasswords(r, mode),
+    );
+
+  const skipNote = notTargets.length > 0 && (
+    <p className="muted">
+      관리자 계정과 사용 중이 아닌 계정 {notTargets.length}개는 건너뜁니다.
+    </p>
+  );
+
+  return (
+    <>
+      {dialog}
+      {kind === "setPw" && (
+        <Modal title="비밀번호 변경" onClose={onClose}>
+          <p>{who}에 같은 비밀번호를 정합니다. 지금 로그인은 모든 기기에서 바로 끝납니다.</p>
+          {skipNote}
+          <TwicePassword
+            label="새 비밀번호"
+            hint="6자 이상. 흔한 비밀번호는 쓸 수 없습니다. 담당자는 처음 로그인할 때 새 비밀번호로 바꿔야 합니다(7일 안)."
+            busy={busy}
+            submitLabel="변경"
+            err={err}
+            onSubmit={(pw) => void setPw("custom", pw)}
+            onCancel={onClose}
+          />
+        </Modal>
+      )}
+      {kind === "setDefault" && (
+        <Modal title="기본 비밀번호로 변경" onClose={onClose}>
+          <p>{n === 1 ? `${who}의 비밀번호를 기본 비밀번호로 바꿉니다.` : `선택한 ${n}개 계정의 비밀번호를 기본 비밀번호로 바꿉니다.`}</p>
+          {skipNote}
+          <p className="muted">지금 로그인은 모든 기기에서 바로 끝납니다. 담당자는 처음 로그인할 때 새 비밀번호로 바꿔야 합니다(7일 안).</p>
+          <ErrorLine msg={err} />
+          <div className="row">
+            <button className="btn primary" disabled={busy} onClick={() => void setPw("default")}>
+              기본 비밀번호로 변경
+            </button>
+            <button className="btn" onClick={onClose}>
+              취소
+            </button>
+          </div>
+        </Modal>
+      )}
+      {kind === "reset" && (
+        <Modal title={n === 1 ? "계정 초기화" : `계정 ${n}개 초기화`} onClose={onClose}>
+          <ReasonForm
+            label="초기화"
+            danger
+            busy={busy || (lastFinance && !lastFinanceOk)}
+            err={err}
+            onCancel={onClose}
+            onSubmit={(reason) =>
+              void go(
+                () => call<{ results: ResetRow[] }>("resetAccounts", { accountIds: ids, reason: reason.trim(), requestId: requestId.current }),
+                (r) => onReset(r.results),
+              )
+            }
+          >
+            <p>{who}를 초기화합니다. 지금 로그인과 개인 이메일 로그인이 바로 끝나고, 담당자 정보와 알림 이메일이 지워집니다. 새 담당자는 등록 신청부터 다시 합니다.</p>
+            <p className="muted">처리 안 된 청구는 계정에 그대로 남습니다. 제출된 청구와 결재 기록은 바뀌지 않습니다.</p>
+            {lastFinance && (
+              <Notice tone="warn">
+                마지막 재정부 계정입니다. 초기화하면 새 재정부가 등록할 때까지 재정부 단계 청구를 처리할 사람이 없습니다. 관리자에게 경보 메일이 갑니다.
+                <label className="row" style={{ gap: "0.4rem", marginTop: "0.5rem" }}>
+                  <input type="checkbox" checked={lastFinanceOk} onChange={(e) => setLastFinanceOk(e.target.checked)} />
+                  알고 초기화합니다
+                </label>
+              </Notice>
+            )}
+          </ReasonForm>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+export function AdminAccountsPage() {
   const [rows, setRows] = useState<AccountRow[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [q, setQ] = useState("");
@@ -630,9 +976,12 @@ export function AdminAccountsPage() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const [bulkResults, setBulkResults] = useState<ResetResult[] | null>(null);
-  const [modal, setModal] = useState<null | "create" | "bulkReset" | "bulkLoginId">(null);
+  const [modal, setModal] = useState<null | "create" | "bulkLoginId">(null);
+  const [bulk, setBulk] = useState<{ kind: BulkKind; ids: string[] } | null>(null);
+  const [pwResults, setPwResults] = useState<{ res: SetPwResponse; mode: "custom" | "default" } | null>(null);
+  const [resetResults, setResetResults] = useState<ResetRow[] | null>(null);
   const [loginIdResults, setLoginIdResults] = useState<BulkRowResult[] | null>(null);
+  const [detailKey, setDetailKey] = useState(0);
 
   const load = () =>
     call<{ accounts: AccountRow[] }>("adminListAccounts")
@@ -652,6 +1001,31 @@ export function AdminAccountsPage() {
       ),
     [rows, q, type, status],
   );
+  const labelOf = (id: string) => rows?.find((r) => r.accountId === id)?.label ?? id;
+  const allShownChecked = shown.length > 0 && shown.every((r) => checked.has(r.accountId));
+
+  function toggleAll(on: boolean) {
+    const n = new Set(checked);
+    for (const r of shown) {
+      if (on) n.add(r.accountId);
+      else n.delete(r.accountId);
+    }
+    setChecked(n);
+  }
+
+  function openBulk(kind: BulkKind, ids: string[]) {
+    setMsg(null);
+    setErr(null);
+    if (kind !== "reset" && ids.length > 50) return setErr("한 번에 50개 계정까지 바꿀 수 있습니다.");
+    setBulk({ kind, ids });
+  }
+
+  function afterBulk() {
+    setBulk(null);
+    setChecked(new Set());
+    setDetailKey((k) => k + 1);
+    void load();
+  }
 
   async function bulkCreate() {
     setBusy(true);
@@ -669,7 +1043,6 @@ export function AdminAccountsPage() {
 
   return (
     <StaffLayout allow={["admin"]}>
-      {dialog}
       <main className="page">
         <div className="row page-head">
           <h1>계정 관리</h1>
@@ -683,11 +1056,13 @@ export function AdminAccountsPage() {
         )}
         {msg && <p className="ok">{msg}</p>}
         <ErrorLine msg={err} />
-        {bulkResults && <BlockedList results={bulkResults} />}
+        {pwResults && <PasswordResults res={pwResults.res} mode={pwResults.mode} label={labelOf} onClose={() => setPwResults(null)} />}
+        {resetResults && <ResetResults results={resetResults} label={labelOf} onClose={() => setResetResults(null)} />}
         {loginIdResults && <LoginIdResults results={loginIdResults} />}
         <div className="split" style={{ marginTop: "1rem" }}>
           <div className={selected ? "hide-phone" : ""}>
-            <div className="card stack">
+            <DefaultPasswordPanel />
+            <div className="card stack" style={{ marginTop: "0.75rem" }}>
               <input placeholder="아이디·이름·부서 코드 검색" value={q} onChange={(e) => setQ(e.target.value)} className="ui-input" />
               <FilterGrid>
                 <select className="ui-input" aria-label="계정 종류" value={type} onChange={(e) => setType(e.target.value)}>
@@ -708,15 +1083,27 @@ export function AdminAccountsPage() {
                 </select>
               </FilterGrid>
               {checked.size > 0 && (
-                <div className="row">
+                <div className="stack">
                   <span>{checked.size}개 선택</span>
-                  <button className="btn danger" onClick={() => setModal("bulkReset")}>일괄 리셋</button>
-                  <button className="btn ghost" onClick={() => setChecked(new Set())}>선택 해제</button>
+                  <div className="row">
+                    <button className="btn" onClick={() => openBulk("setPw", [...checked])}>비밀번호 변경</button>
+                    <button className="btn" onClick={() => openBulk("setDefault", [...checked])}>기본 비밀번호로 변경</button>
+                    <button className="btn danger" onClick={() => openBulk("reset", [...checked])}>초기화</button>
+                    <button className="btn ghost" onClick={() => setChecked(new Set())}>선택 해제</button>
+                  </div>
                 </div>
               )}
             </div>
             <div className="card acct-list" style={{ padding: 0, marginTop: "0.75rem" }}>
               {rows === null && <p style={{ padding: "1rem" }}>불러오는 중…</p>}
+              {shown.length > 0 && (
+                <div className="list-item acct-list-head">
+                  <label className="row" style={{ gap: "0.4rem" }}>
+                    <input type="checkbox" checked={allShownChecked} onChange={(e) => toggleAll(e.target.checked)} />
+                    전체 선택 ({shown.length})
+                  </label>
+                </div>
+              )}
               {shown.map((r) => (
                 <div key={r.accountId} className={`list-item ${selected === r.accountId ? "active" : ""}`} onClick={() => setSelected(r.accountId)}>
                   <div className="row">
@@ -733,7 +1120,19 @@ export function AdminAccountsPage() {
                       />
                       <b>{r.label}</b>
                     </label>
-                    <span className={`badge ${STATUS_BADGE[r.status] ?? ""}`}>{STATUS_TEXT[r.status] ?? r.status}</span>
+                    <span className="row" style={{ gap: "0.4rem" }} onClick={(e) => e.stopPropagation()}>
+                      {r.passwordGate === "must_change" && <span className="badge warn">비밀번호 변경 대기</span>}
+                      {r.passwordGate === "expired" && <span className="badge danger">비밀번호 기한 지남</span>}
+                      <span className={`badge ${STATUS_BADGE[r.status] ?? ""}`}>{STATUS_TEXT[r.status] ?? r.status}</span>
+                      <Menu
+                        label={`${r.label} 작업`}
+                        items={[
+                          { label: "비밀번호 변경", disabled: !canSetPassword(r), onSelect: () => openBulk("setPw", [r.accountId]) },
+                          { label: "기본 비밀번호로 변경", disabled: !canSetPassword(r), onSelect: () => openBulk("setDefault", [r.accountId]) },
+                          { label: "초기화", danger: true, disabled: r.status === "closed", onSelect: () => openBulk("reset", [r.accountId]) },
+                        ]}
+                      />
+                    </span>
                   </div>
                   <div className="muted">
                     {r.loginId ?? r.accountId}
@@ -745,7 +1144,14 @@ export function AdminAccountsPage() {
           </div>
           <div className={!selected ? "hide-phone" : ""}>
             {selected ? (
-              <AccountDetail accountId={selected} onBack={() => setSelected(null)} onChanged={() => void load()} />
+              <AccountDetail
+                key={`${selected}-${detailKey}`}
+                accountId={selected}
+                row={rows?.find((r) => r.accountId === selected)}
+                onBack={() => setSelected(null)}
+                onChanged={() => void load()}
+                onBulk={openBulk}
+              />
             ) : (
               <div className="card muted">왼쪽에서 계정을 고르세요.</div>
             )}
@@ -763,33 +1169,25 @@ export function AdminAccountsPage() {
           }}
         />
       )}
-      {modal === "bulkReset" && (
-        <Modal title={`계정 ${checked.size}개 일괄 리셋`} onClose={() => setModal(null)}>
-          <ReasonForm
-            label="일괄 리셋"
-            danger
-            busy={busy}
-            err={err}
-            onCancel={() => setModal(null)}
-            onSubmit={async (reason) => {
-              setBusy(true);
-              setErr(null);
-              try {
-                const r = await run(() => call<{ results: ResetResult[] }>("adminBulkResetAccounts", { accountIds: [...checked], reason }));
-                setBulkResults(r.results);
-                setChecked(new Set());
-                setModal(null);
-                await load();
-              } catch (e) {
-                if (!isCancelled(e)) setErr(messageOf(e));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <p>리셋할 수 있는 계정만 리셋하고, 나머지는 이유와 함께 보여 줍니다. 처리할 청구가 남은 계정의 담당자에게는 처리 요청 메일이 자동으로 갑니다.</p>
-          </ReasonForm>
-        </Modal>
+      {bulk && rows && (
+        <BulkActionModal
+          kind={bulk.kind}
+          ids={bulk.ids}
+          rows={rows}
+          onClose={() => setBulk(null)}
+          onPasswords={(r, mode) => {
+            setPwResults({ res: r, mode });
+            setResetResults(null);
+            afterBulk();
+            window.scrollTo({ top: 0 });
+          }}
+          onReset={(r) => {
+            setResetResults(r);
+            setPwResults(null);
+            afterBulk();
+            window.scrollTo({ top: 0 });
+          }}
+        />
       )}
     </StaffLayout>
   );

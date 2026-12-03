@@ -63,8 +63,6 @@ export const LIMITS = {
   maxClaimCents: 99_999_999, // $999,999.99
   passwordMinLength: 6, // user decision 2026-12-01 (design 9.5 3)
   sessionMaxDays: 30,
-  initialLoginDays: 14,
-  initialLoginMaxFailures: 5,
   draftHours: 48,
   slotHours: 2,
   emailCodeMinutes: 15,

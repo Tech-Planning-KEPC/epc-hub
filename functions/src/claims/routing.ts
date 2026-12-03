@@ -6,8 +6,9 @@ import type { Assignee, Committee, Department, UserAccount } from "../shared/typ
 import { pacificDate } from "../shared/time";
 import { db } from "../lib/firebase";
 import { enqueueMail } from "../lib/mailEvents";
+import { readProcessableTx } from "../accounts/processable";
 import { accountRecipient, incOpen, isActiveUser, newAssignee, orgIsActive, orgUsable, userRef } from "./common";
-import { countRedirected } from "./redirect";
+import { countRedirected, redirectInEffect, redirectKindOf } from "./redirect";
 
 export interface DeptAssignmentContext {
   claimId: string;
@@ -74,12 +75,18 @@ export async function prepareDeptAssignment(
 
   const leaderId = dept.leaderId;
   const chairId = committee.chairId ?? null;
-  const reads: Promise<unknown>[] = [];
-  let leader: UserAccount | undefined;
-  let chair: UserAccount | undefined;
-  reads.push(tx.get(userRef(leaderId)).then((s) => (leader = s.data() as UserAccount | undefined)));
-  if (chairId) reads.push(tx.get(userRef(chairId)).then((s) => (chair = s.data() as UserAccount | undefined)));
-  await Promise.all(reads);
+  const nowMs = Date.now();
+  const r = dept.redirect;
+  const useRedirect = redirectInEffect(r, nowMs) && r.toId !== leaderId;
+  const [leaderCheck, chairSnap, redirectReads] = await Promise.all([
+    readProcessableTx(tx, leaderId),
+    chairId ? tx.get(userRef(chairId)) : Promise.resolve(null),
+    useRedirect
+      ? Promise.all([tx.get(db.doc(`departments/${r!.toDeptCode}`)), readProcessableTx(tx, r!.toId)])
+      : Promise.resolve(null),
+  ]);
+  const leader = leaderCheck.user ?? undefined;
+  const chair = (chairSnap?.data() as UserAccount | undefined) ?? undefined;
   if (!leader) {
     return {
       departmentOk: false,
@@ -89,32 +96,29 @@ export async function prepareDeptAssignment(
     };
   }
 
-  // Redirect applies only while the leader account is not active (6.3), and only to an active leader of
-  // another department in the same committee that is not itself redirected.
+  // 9.14.10 C/F: a redirect in effect (vacancy or delegation, 끝나는 날 not passed) to a processable leader of another
+  // open department of the same committee routes the claim to that leader, whatever the original leader's state.
+  // Otherwise the claim goes to (or waits on) the original leader account.
   let target: UserAccount | undefined;
   let mode: "leader" | "redirect" | "waiting" = "leader";
   let pendingNoticeExists = false;
-  const day = pacificDate(new Date());
-  if (!isActiveUser(leader)) {
+  const day = pacificDate(new Date(nowMs));
+  if (redirectReads) {
+    const [tdSnap, tCheck] = redirectReads;
+    const td = tdSnap.data() as Department | undefined;
+    if (td && td.committeeCode === dept.committeeCode && td.leaderId === r!.toId && orgIsActive(td) && tCheck.processable && tCheck.user) {
+      target = tCheck.user;
+      mode = "redirect";
+    }
+  }
+  // Approval mail only to someone who can process (9.14.10 C). An active leader that cannot process yet (forced
+  // password change) still gets the claim, without mail; an inactive leader makes it wait (chair notice, 6.3).
+  const leaderMail = leaderCheck.processable;
+  if (mode !== "redirect" && !isActiveUser(leader)) {
     mode = "waiting";
-    const r = dept.redirect;
-    if (r && r.toId && r.toId !== leaderId) {
-      const [tdSnap, tuSnap] = await Promise.all([
-        tx.get(db.doc(`departments/${r.toDeptCode}`)),
-        tx.get(userRef(r.toId)),
-      ]);
-      const td = tdSnap.data() as Department | undefined;
-      const tu = tuSnap.data() as UserAccount | undefined;
-      if (td && td.committeeCode === dept.committeeCode && td.leaderId === r.toId && orgIsActive(td) && isActiveUser(tu)) {
-        target = tu;
-        mode = "redirect";
-      }
-    }
-    if (mode === "waiting") {
-      // Daily per department+Pacific date (7.1). enqueueMail with a dedupeKey overwrites, so check first.
-      const ev = await tx.get(db.doc(`mailEvents/${mailEventIdOf(unregisteredLeaderKey(dept.code, day))}`));
-      pendingNoticeExists = ev.exists;
-    }
+    // Daily per department+Pacific date (7.1). enqueueMail with a dedupeKey overwrites, so check first.
+    const ev = await tx.get(db.doc(`mailEvents/${mailEventIdOf(unregisteredLeaderKey(dept.code, day))}`));
+    pendingNoticeExists = ev.exists;
   }
 
   return {
@@ -147,7 +151,7 @@ export async function prepareDeptAssignment(
             dedupeKey: unregisteredLeaderKey(dept.code, day),
           });
         }
-      } else {
+      } else if (mode === "redirect" || leaderMail) {
         enqueueMail(tx2, {
           type: "approval_request",
           claimId: ctx.claimId,
@@ -161,7 +165,7 @@ export async function prepareDeptAssignment(
             totalCents: ctx.totalCents,
             claimantName: ctx.claimantName,
             isResubmit: ctx.isResubmit,
-            ...(mode === "redirect" ? { redirectedFromDeptName: dept.name } : {}),
+            ...(mode === "redirect" ? { redirectedFromDeptName: dept.name, redirectKind: redirectKindOf(r) } : {}),
           },
         });
       }

@@ -6,6 +6,8 @@ import type { MailSettings } from "./config";
 import type { AddressSource } from "./recipients";
 import { stillVerified } from "./recipients";
 import { securityCodeCancelReason } from "../accounts/securityMail";
+import { registrationLinkCancelReason } from "../accounts/registration";
+import { isProcessableAccount } from "../accounts/processable";
 
 export interface JobDoc {
   eventId: string;
@@ -37,6 +39,10 @@ export const CODE_TYPES: ReadonlySet<string> = new Set([
   // accounts security codes (7.1 보안용 확인 메일, 9.2, 9.13)
   "initial_login_code",
   "login_email_recheck_code",
+  // 9.14 codes (registration email codes use notify_email_code with purpose "registration")
+  "must_change_code",
+  "self_reset_code",
+  "login_alias_code",
 ]);
 
 /**
@@ -74,6 +80,10 @@ export async function cancelReason(job: JobDoc, ctx: SendContext): Promise<strin
         return "assignee_changed";
       }
       if (claim.assignee?.stage !== stage) return "stage_changed";
+      // 9.14.10 C: approval mails go only to accounts that can process the claim right now.
+      if (job.role === "to" && job.source.kind === "account" && job.source.accountId && !(await isProcessableAccount(job.source.accountId))) {
+        return "assignee_not_processable";
+      }
       // 8.2: own-claim duplicate suspicion is shown as a marker only (no previous claim number, amount or image).
       if ((claim.duplicateWarnings ?? []).some((w) => w.kind === "own_strong" || w.kind === "own_weak")) {
         ctx.live = { ...(ctx.live ?? {}), ownDupSuspect: true };
@@ -100,8 +110,22 @@ export async function cancelReason(job: JobDoc, ctx: SendContext): Promise<strin
       return payment.status === "sent" ? null : "payment_not_sent";
     case "claimant_email_code":
     case "notify_email_code":
+    case "must_change_code":
+    case "login_alias_code":
       // The code is removed from the event once it is done; a later retry must not send an empty code.
       return d.code ? null : "code_scrubbed";
+    case "self_reset_code": {
+      if (!d.code) return "code_scrubbed";
+      // 9.14.8: the request must still be the account's current self reset request, still waiting for its code.
+      const requestId = typeof d.requestId === "string" ? d.requestId : "";
+      const accountId = typeof d.accountId === "string" ? d.accountId : "";
+      if (!requestId || !accountId) return "request_missing";
+      const [ptr, req] = await db.getAll(db.doc(`selfResetAccounts/${accountId}`), db.doc(`selfResets/${requestId}`));
+      if (ptr.get("currentRequestId") !== requestId || !req.exists || req.get("accountId") !== accountId) return "request_void";
+      if (req.get("status") !== "sent") return "request_void";
+      if ((req.get("expiresAt")?.toMillis?.() ?? 0) <= Date.now()) return "request_expired";
+      return null;
+    }
     case "initial_login_code":
     case "login_email_recheck_code":
       // Fixed address, request still current / pending / unexpired, same login id version and holder round (7.1).
@@ -139,6 +163,9 @@ export async function cancelReason(job: JobDoc, ctx: SendContext): Promise<strin
       }
       return null;
     }
+    case "registration_approved":
+      // 9.14.10 B: request still approved with this approval generation, before its completion deadline.
+      return registrationLinkCancelReason(d);
     case "mail_sender_test": {
       const changeId = (d.link?.payload ?? {}).changeId;
       return ctx.mail.pending?.changeId === changeId ? null : "change_superseded";

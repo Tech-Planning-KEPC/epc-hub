@@ -1,108 +1,127 @@
-// /register, /register/complete, /password/forgot, /password/complete (9.5, 9.7, 9.11).
+// /register (-> login), the registration form shown on /login for an unregistered account (9.14.4 2), 9.14.9),
+// /register/complete, /password/forgot, /password/complete (9.5, 9.7, 9.11).
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { signInAnonymously, signOut } from "firebase/auth";
 import { PATHS } from "@shared/urls";
-import { LIMITS } from "@shared/constants";
+import { normalizeUsPhone } from "@shared/phone";
 import { auth } from "../../lib/firebase";
-import { call } from "../../lib/api";
+import { ApiError, call } from "../../lib/api";
 import { ErrorLine, NewPasswordFlow, type FlowResult } from "./components";
-import { ACCOUNT_TYPE_TEXT, messageOf, REGISTER_TOKEN_KEY, scopeOf, takeHashToken } from "./flows";
+import { conflictText, messageOf, scopeOf, takeHashToken, type PublicConflict } from "./flows";
 import { StaffKakaoNotice } from "./KakaoNotice";
-import { AppHeader, Button, Field, InlineField, LinkButton, Notice } from "../../ui";
+import { AppHeader, Button, Field, FormGrid, InlineField, Notice, Stack } from "../../ui";
 
-interface RegisterInfo {
-  token: string;
-  accountId: string;
-  label: string;
-  accountType: string;
-  /** The login mail verified with the initial-login code (server record). */
-  loginEmail: string;
-  expiresAt: number;
-}
-
-interface EmailRow {
-  email: string;
-  sent: boolean;
-  code: string;
-  verified: boolean;
-  busy: boolean;
-  err: string | null;
-}
-
-const emptyRow = (): EmailRow => ({ email: "", sent: false, code: "", verified: false, busy: false, err: null });
-
+/** /register: registration now starts from the login screen (login id -> [다음]). */
 export function RegisterPage() {
-  const [info] = useState<RegisterInfo | null>(() => {
-    try {
-      const r = JSON.parse(sessionStorage.getItem(REGISTER_TOKEN_KEY) ?? "null") as RegisterInfo | null;
-      return r && r.expiresAt > Date.now() && r.loginEmail ? r : null;
-    } catch {
-      return null;
-    }
-  });
+  return <Navigate to={PATHS.login} replace />;
+}
+
+type Step = "form" | "done" | "release_sent" | "release_already";
+
+/**
+ * Registration form for an unregistered account (9.14.4 2)). Values live only in this component's memory, never in
+ * storage (9.14.9, 31차 F11). The personal email must be verified with a 6-digit code before [등록 신청]; only then does
+ * the server say whether the address is already registered on another account.
+ */
+export function RegistrationForm({ loginId, onBack }: { loginId: string; onBack: () => void }) {
   const [ready, setReady] = useState(false);
   const [name, setName] = useState("");
+  const [memberNo, setMemberNo] = useState("");
   const [phone, setPhone] = useState("");
-  const [rows, setRows] = useState<EmailRow[]>([]);
+  const [email, setEmail] = useState("");
+  const [checkId, setCheckId] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [verified, setVerified] = useState(false);
+  const [conflict, setConflict] = useState<PublicConflict | null>(null);
+  const [step, setStep] = useState<Step>("form");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
+  const [codeErr, setCodeErr] = useState<string | null>(null);
+  const [codeMsg, setCodeMsg] = useState<string | null>(null);
 
-  // The registration screen uses its own anonymous session (App Check, rate limits), never a staff session (9.2).
+  // The registration uses its own anonymous session (App Check, rate limits), never a staff session.
   useEffect(() => {
-    if (!info) return;
     const u = auth.currentUser;
     (u?.isAnonymous ? Promise.resolve() : signInAnonymously(auth).then(() => undefined))
       .then(() => setReady(true))
       .catch(() => setErr("잠시 뒤 다시 시도해 주세요. (접속이 많습니다)"));
-  }, [info]);
+  }, []);
 
-  if (!info) {
-    return (
-      <main className="page narrow auth-page">
-        <AppHeader variant="login" />
-        <h1 className="auth-title">담당자 등록 신청</h1>
-        <StaffKakaoNotice url={window.location.origin + PATHS.initialLogin} />
-        <div className="card stack">
-          <p style={{ margin: 0 }}>등록 신청 시간이 지났거나 처음 로그인을 하지 않았습니다.</p>
-          <LinkButton variant="primary" block to={PATHS.initialLogin}>처음 로그인으로</LinkButton>
-        </div>
-      </main>
-    );
+  const nameOk = name.trim().length >= 1 && name.trim().length <= 40;
+  const memberOk = /^\d{1,10}$/.test(memberNo.trim());
+  const phoneOk = !!normalizeUsPhone(phone);
+  const detailsOk = nameOk && memberOk && phoneOk;
+
+  function otherEmail() {
+    setEmail("");
+    setCheckId(null);
+    setCode("");
+    setVerified(false);
+    setConflict(null);
+    setCodeErr(null);
+    setCodeMsg(null);
+    setErr(null);
   }
 
-  const patch = (i: number, p: Partial<EmailRow>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...p } : r)));
-
-  async function sendCode(i: number) {
-    patch(i, { busy: true, err: null });
+  async function sendCode() {
+    setBusy(true);
+    setCodeErr(null);
+    setCodeMsg(null);
     try {
-      await call("sendRegistrationEmailCode", { token: info!.token, email: rows[i].email });
-      patch(i, { sent: true, busy: false });
+      const r = await call<{ checkId: string; minutes: number }>("sendRegistrationEmailCode", { loginId, email: email.trim().toLowerCase() });
+      setCheckId(r.checkId);
+      setCode("");
+      setCodeMsg(`확인 코드를 보냈습니다. ${r.minutes}분 안에 넣어 주세요. 메일이 안 보이면 스팸함도 확인해 주세요.`);
     } catch (e) {
-      patch(i, { busy: false, err: messageOf(e) });
+      setCodeErr(messageOf(e));
+    } finally {
+      setBusy(false);
     }
   }
-  async function verify(i: number) {
-    patch(i, { busy: true, err: null });
+
+  async function verify() {
+    if (!checkId) return;
+    setBusy(true);
+    setCodeErr(null);
     try {
-      await call("verifyRegistrationEmail", { token: info!.token, email: rows[i].email, code: rows[i].code });
-      patch(i, { verified: true, busy: false });
+      const r = await call<{ verified: boolean; conflict: PublicConflict | null }>("verifyRegistrationEmailCode", { checkId, code: code.trim() });
+      setVerified(true);
+      setCodeMsg(null);
+      setConflict(r.conflict);
     } catch (e) {
-      patch(i, { busy: false, err: messageOf(e) });
+      setCodeErr(messageOf(e));
+    } finally {
+      setBusy(false);
     }
   }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!checkId) return;
     setBusy(true);
     setErr(null);
     try {
-      // The login mail is added by the server from its own record; only extra personal addresses are sent.
-      await call("submitRegistration", { token: info!.token, name, phone, emails: rows.filter((r) => r.verified).map((r) => r.email) });
-      sessionStorage.removeItem(REGISTER_TOKEN_KEY);
+      await call("submitRegistration", { checkId, name: name.trim(), memberNo: memberNo.trim(), phone });
       await signOut(auth).catch(() => undefined);
-      setDone(true);
+      setStep("done");
+    } catch (ex) {
+      const c = ex instanceof ApiError && ex.reason === "email_taken" ? ((ex.details as { conflict?: PublicConflict } | undefined)?.conflict ?? null) : null;
+      if (c) setConflict(c);
+      else setErr(messageOf(ex));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function requestRelease() {
+    if (!checkId) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const r = await call<{ status: "requested" | "already_requested" | "no_conflict" }>("requestAccountRelease", { checkId, name: name.trim(), memberNo: memberNo.trim(), phone });
+      if (r.status === "no_conflict") setConflict(null);
+      else setStep(r.status === "requested" ? "release_sent" : "release_already");
     } catch (ex) {
       setErr(messageOf(ex));
     } finally {
@@ -110,87 +129,107 @@ export function RegisterPage() {
     }
   }
 
-  if (done) {
+  if (step === "done") {
     return (
-      <main className="page narrow auth-page">
-        <AppHeader variant="login" />
-        <h1 className="auth-title">등록 신청을 받았습니다</h1>
-        <div className="card stack">
-          <p>
-            승인자({info.accountType === "dept" ? "그 위원회 위원장" : "관리자"})가 본인인지 확인한 뒤 승인하면, 확인한 이메일로 <b>등록 완료 링크</b>가 갑니다. 링크는 72시간 동안 쓸 수 있습니다.
-          </p>
-          <p className="muted">승인자가 교회에 등록된 연락처나 대면으로 연락드릴 수 있습니다. 승인 전에는 이 계정으로 아무것도 볼 수 없습니다.</p>
-        </div>
-      </main>
+      <div className="card stack">
+        <Notice tone="success">등록 신청이 접수되었습니다. 위원장(또는 관리자)이 확인한 뒤 메일로 알려 드립니다.</Notice>
+        <p className="muted">승인되면 계정 이메일과 개인 이메일로 등록 완료 링크가 갑니다. 승인자가 교회에 등록된 연락처나 대면으로 연락드릴 수 있습니다.</p>
+        <Button variant="text" onClick={onBack}>로그인 화면으로</Button>
+      </div>
+    );
+  }
+  if (step === "release_sent" || step === "release_already") {
+    return (
+      <div className="card stack">
+        <Notice tone={step === "release_sent" ? "success" : "info"}>
+          {step === "release_sent" ? "요청을 보냈습니다. 처리되면 이 이메일로 알려 드립니다. 그 뒤 다시 신청해 주세요." : "이미 요청이 접수되어 있습니다. 처리되면 메일로 알려 드립니다."}
+        </Notice>
+        <Button variant="text" onClick={onBack}>로그인 화면으로</Button>
+      </div>
     );
   }
 
-  // The login mail counts toward the 5 addresses (9.5).
-  const maxPersonal = LIMITS.maxNotifyEmails - 1;
   return (
-    <main className="page narrow auth-page">
-      <AppHeader variant="login" />
-      <h1 className="auth-title">담당자 등록 신청</h1>
-      <StaffKakaoNotice url={window.location.origin + PATHS.initialLogin} />
-      <form className="card" onSubmit={submit}>
-        <Notice tone="info" className="acct-error">
-          <b>{info.label}</b> ({ACCOUNT_TYPE_TEXT[info.accountType] ?? info.accountType} 계정, 로그인 아이디 <code>{info.loginEmail}</code>). 사람이 아니라 직책 계정이라, 등록하면 이 직책으로 오는 알림(전임자 때 처리된 청구의 참조 메일 포함)을 받습니다.
-        </Notice>
-        <Field label="이름">
-          <input id="rg-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoComplete="name" />
-        </Field>
-        <Field label="전화번호">
-          <input id="rg-phone" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} autoComplete="tel" />
-        </Field>
-        <hr className="ui-divider" />
-        <h2 className="acct-card-title">알림 받을 이메일 (최대 {LIMITS.maxNotifyEmails}개)</h2>
-        <p className="muted">결재 요청 같은 알림이 이 주소로 갑니다. 방금 코드로 확인한 로그인 메일이 이미 들어 있습니다. 개인 이메일을 더 넣으려면 주소마다 6자리 확인 코드로 확인해 주세요.</p>
-        <div className="field">
-          <InlineField action={<span className="badge ok">로그인 메일 · 확인됨</span>}>
-            <input value={info.loginEmail} disabled aria-label="로그인 메일" />
+    <form className="card" onSubmit={submit}>
+      <h2 className="acct-card-title">담당자 등록 신청</h2>
+      <p className="muted">이 계정은 아직 담당자가 없습니다. 아래를 적어 신청하면 승인자가 확인한 뒤 등록 완료 링크를 보냅니다. 비밀번호는 승인 뒤 링크에서 정합니다.</p>
+      <Stack>
+        <Field label="계정 이메일">
+          <InlineField action={<Button variant="text" onClick={onBack}>다른 아이디</Button>}>
+            <input id="rg-login" value={loginId} disabled />
           </InlineField>
-        </div>
-        {rows.map((r, i) => (
-          <div key={i} className="field">
-            <InlineField
-              action={
-                r.verified ? (
-                  <span className="badge ok">확인됨</span>
-                ) : !r.sent ? (
-                  <button type="button" className="btn" disabled={r.busy || !r.email} onClick={() => void sendCode(i)}>코드 받기</button>
-                ) : null
-              }
-            >
-              <input type="email" inputMode="email" autoCapitalize="none" value={r.email} disabled={r.verified || r.sent} onChange={(e) => patch(i, { email: e.target.value })} placeholder="name@example.com" />
+        </Field>
+        <FormGrid>
+          <Field label="이름" hint="1~40자">
+            <input id="rg-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoComplete="name" />
+          </Field>
+          <Field label="교인번호" hint="숫자만">
+            <input id="rg-member" inputMode="numeric" value={memberNo} onChange={(e) => setMemberNo(e.target.value.replace(/\D/g, ""))} maxLength={10} />
+          </Field>
+          <Field label="개인 전화" hint="미국 번호 예: (408) 555-1234">
+            <input id="rg-phone" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={20} autoComplete="tel" />
+          </Field>
+        </FormGrid>
+        <Field label="개인 이메일" hint="6자리 확인 코드로 확인합니다. 등록이 끝나면 이 주소로도 로그인하고 알림을 받습니다.">
+          <InlineField
+            action={
+              verified ? (
+                <span className="badge ok">확인됨</span>
+              ) : (
+                <Button disabled={busy || !ready || !email.trim()} onClick={() => void sendCode()}>
+                  {checkId ? "코드 다시 받기" : "코드 받기"}
+                </Button>
+              )
+            }
+          >
+            <input
+              id="rg-email"
+              type="email"
+              inputMode="email"
+              autoCapitalize="none"
+              value={email}
+              disabled={verified}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setCheckId(null);
+                setCodeMsg(null);
+              }}
+              placeholder="name@example.com"
+            />
+          </InlineField>
+        </Field>
+        {checkId && !verified && (
+          <Field label="받은 6자리 코드" hint="15분 동안, 5번 틀리기 전까지 쓸 수 있습니다.">
+            <InlineField action={<Button disabled={busy || code.trim().length !== 6} onClick={() => void verify()}>확인</Button>}>
+              <input id="rg-code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
             </InlineField>
-            {r.sent && !r.verified && (
-              <InlineField
-                narrow
-                action={
-                  <>
-                    <button type="button" className="btn primary" disabled={r.busy || r.code.trim().length !== 6} onClick={() => void verify(i)}>확인</button>
-                    <button type="button" className="btn ghost" disabled={r.busy} onClick={() => void sendCode(i)}>다시 받기</button>
-                    <button type="button" className="btn ghost" onClick={() => patch(i, { sent: false, code: "" })}>주소 고치기</button>
-                  </>
-                }
-              >
-                <input className="code-input" inputMode="numeric" maxLength={6} value={r.code} onChange={(e) => patch(i, { code: e.target.value })} placeholder="6자리 코드" />
-              </InlineField>
-            )}
-            {r.err && <span className="err">{r.err}</span>}
-          </div>
-        ))}
-        {rows.length < maxPersonal && (
-          <button type="button" className="btn ghost" onClick={() => setRows((rs) => [...rs, emptyRow()])}>
-            + 개인 이메일 추가 (선택)
-          </button>
+          </Field>
+        )}
+        {codeMsg && <Notice tone="success" live>{codeMsg}</Notice>}
+        <ErrorLine msg={codeErr} />
+        {conflict && (
+          <Notice tone="error" live title="이미 등록된 이메일 주소입니다.">
+            이 주소는 <b>{conflictText(conflict)}</b> 계정에 등록되어 있습니다(상태: {conflict.state === "pending" ? "등록 신청 중" : "사용 중"}).
+          </Notice>
         )}
         <ErrorLine msg={err} />
-        <Button type="submit" variant="primary" block className="acct-submit" disabled={!ready || !name.trim() || phone.trim().length < 7} busy={busy}>
-          등록 신청
-        </Button>
-      </form>
-    </main>
+        {conflict ? (
+          <>
+            {!detailsOk && <p className="muted">초기화를 요청하려면 이름, 교인번호, 개인 전화를 먼저 적어 주세요.</p>}
+            <Button variant="primary" block disabled={busy || !detailsOk} onClick={() => void requestRelease()}>
+              이 계정의 초기화를 요청하기
+            </Button>
+            <Button block disabled={busy} onClick={otherEmail}>
+              다른 이메일 입력하기
+            </Button>
+          </>
+        ) : (
+          <Button type="submit" variant="primary" block className="acct-submit" disabled={!ready || !verified || !detailsOk} busy={busy}>
+            등록 신청
+          </Button>
+        )}
+      </Stack>
+    </form>
   );
 }
 
@@ -271,7 +310,7 @@ export function RegisterCompletePage() {
       title="등록 마치기"
       storageKey="epc.link.register"
       fn="completeRegistration"
-      intro="이 계정에서 쓸 새 비밀번호를 정하면 등록이 끝납니다. 관리자 계정은 이어서 인증 앱(2단계 인증)을 등록합니다."
+      intro="이 계정에서 쓸 새 비밀번호를 정하면 등록이 끝납니다. 6자 이상이고 흔한 비밀번호는 쓸 수 없습니다. 관리자 계정은 이어서 인증 앱(2단계 인증)을 등록합니다."
     />
   );
 }
@@ -355,7 +394,6 @@ export function PasswordForgotPage() {
       )}
       <nav className="auth-links" aria-label="로그인 도움">
         <Link to={PATHS.login}>로그인으로</Link>
-        <Link to={PATHS.initialLogin}>처음 로그인</Link>
       </nav>
     </main>
   );

@@ -5,7 +5,7 @@ import type { OneTimeLinkSpec } from "../../src/shared/mailTypes";
 import type { AccountType } from "../../src/shared/constants";
 import { newAccountDoc } from "../../src/accounts/contract";
 import { defaultLoginId, loginIdRef } from "../../src/accounts/loginIds";
-import { initialLoginDef, verifyInitialLoginDef } from "../../src/accounts/login";
+import { sendRegistrationEmailCodeDef, submitRegistrationDef, verifyRegistrationEmailCodeDef } from "../../src/accounts/registration";
 import { fakeRequest, staffToken, anonToken } from "../helpers";
 
 /** Default (temporary) login id of an account: tech-planning+{code}@kepc.org. */
@@ -13,7 +13,7 @@ export const L = (accountId: string) => defaultLoginId(accountId);
 
 export async function seedUnregistered(accountId: string, accountType: AccountType, scopeCode: string | null, extra: Record<string, unknown> = {}) {
   await db.doc(`users/${accountId}`).set({
-    ...newAccountDoc({ accountId, accountType, scopeCode, label: `${accountId} label` }, 14, "test"),
+    ...newAccountDoc({ accountId, accountType, scopeCode, label: `${accountId} label` }, "test"),
     createdAt: Timestamp.now(),
     ...extra,
   });
@@ -23,7 +23,7 @@ export async function seedUnregistered(accountId: string, accountType: AccountTy
 
 /** Give an account (e.g. one made by helpers.seedActiveAccount) a login id and its reservation. */
 export async function reserveLoginId(accountId: string, loginId = L(accountId), extra: Record<string, unknown> = {}) {
-  await db.doc(`users/${accountId}`).set({ loginId, loginIdVersion: 1, loginIdKind: loginId.startsWith("tech-planning+") ? "temporary" : "assigned", registrationGrantNo: 1, ...extra }, { merge: true });
+  await db.doc(`users/${accountId}`).set({ loginId, loginIdVersion: 1, loginIdKind: loginId.startsWith("tech-planning+") ? "temporary" : "assigned", ...extra }, { merge: true });
   await loginIdRef(loginId).set({ accountId, loginId });
 }
 
@@ -33,13 +33,37 @@ export async function setPolicy(mode: string | null) {
   else await db.doc("settings/registration").set({ mode });
 }
 
-/** initialLogin with the account code as password, then the code from the security mail. Returns the verify result. */
-export async function initialLoginWithCode(loginId: string, password: string, ip = "198.51.100.9") {
-  const r = await initialLoginDef.handler(noAuthReq({ loginId, password }, ip));
-  const mail = (await mailsOfType("initial_login_code")).find((m) => m.data.challengeId === r.challengeId);
-  if (!mail) throw new Error("no initial_login_code mail for this challenge");
-  const v = await verifyInitialLoginDef.handler(noAuthReq({ challengeId: r.challengeId, code: mail.data.code }, ip));
-  return { ...v, challengeId: r.challengeId, code: mail.data.code as string };
+/** Code mail (notify_email_code) last sent to `email`. */
+export async function lastCodeTo(email: string): Promise<string> {
+  const all = (await mailsOfType("notify_email_code")).filter((m) => m.to?.[0]?.email === email);
+  all.sort((a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0));
+  const m = all[all.length - 1];
+  if (!m) throw new Error(`no code mail to ${email}`);
+  return m.data.code as string;
+}
+
+/** 9.14.4 code step: send + verify the personal email code for a registration on `loginId`. */
+export async function verifyRegistrationEmail(loginId: string, email: string, anon = "anon-1", ip = "198.51.100.9") {
+  const s = await sendRegistrationEmailCodeDef.handler(fakeRequest({ loginId, email }, anonToken(anon), ip));
+  const v = await verifyRegistrationEmailCodeDef.handler(fakeRequest({ checkId: s.checkId, code: await lastCodeTo(email) }, anonToken(anon), ip));
+  return { checkId: s.checkId as string, conflict: v.conflict };
+}
+
+/** 9.14.4 full application (code + submit). Returns the request id ({accountId}_{requestNo}). */
+export async function applyForRegistration(
+  accountId: string,
+  opts: { email?: string; loginId?: string; anon?: string; ip?: string; name?: string; memberNo?: string; phone?: string } = {},
+) {
+  const loginId = opts.loginId ?? ((await user(accountId))?.loginId as string) ?? L(accountId);
+  const email = opts.email ?? `${accountId}.holder@example.com`;
+  const anon = opts.anon ?? `anon-${accountId}`;
+  const ip = opts.ip ?? "198.51.100.9";
+  const { checkId } = await verifyRegistrationEmail(loginId, email, anon, ip);
+  await submitRegistrationDef.handler(
+    fakeRequest({ checkId, name: opts.name ?? "홍길동", memberNo: opts.memberNo ?? "1234", phone: opts.phone ?? "(408) 555-1234" }, anonToken(anon), ip),
+  );
+  const u = await user(accountId);
+  return { requestId: `${accountId}_${u.registrationRequestNo}`, checkId, email, loginId };
 }
 
 export async function seedOrg(committee: { code: string; chairId: string }, depts: { code: string; leaderId: string; name?: string }[] = []) {

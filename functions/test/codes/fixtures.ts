@@ -26,8 +26,6 @@ export async function fakeEnsure(tx: Transaction, spec: PositionAccountSpec) {
         holderName: null,
         holderPhone: null,
         openAssignments: 0,
-        initialLoginUntil: null,
-        initialLoginFailures: 0,
       });
     },
   };

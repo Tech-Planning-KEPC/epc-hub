@@ -2,7 +2,7 @@
 import { z } from "zod";
 import type { Transaction } from "firebase-admin/firestore";
 import { STAGE_STATUS, type ClaimStatus, type Stage } from "../shared/constants";
-import type { Actor, ApprovalRecord, Committee, MailRecipient, UserAccount } from "../shared/types";
+import type { Actor, ApprovalRecord, Committee, Department, MailRecipient, UserAccount } from "../shared/types";
 import { isValidReason } from "../shared/claimRules";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
@@ -10,6 +10,8 @@ import { actorOf, recheckStaffInTx, requireStaff, type StaffSession } from "../l
 import { denied, invalid, precondition } from "../lib/errors";
 import { enqueueMail } from "../lib/mailEvents";
 import { checkFinanceApprovable } from "../duplicates/reserve";
+import { readProcessableTx } from "../accounts/processable";
+import { redirectInEffect } from "./redirect";
 import {
   accountRecipient,
   claimRef,
@@ -17,7 +19,6 @@ import {
   financeRoleRef,
   getClaimTx,
   incOpen,
-  isActiveUser,
   newAssignee,
   stamp,
   union,
@@ -48,6 +49,20 @@ function checkTurn(claim: ClaimDoc, s: StaffSession, exp: { stage?: Stage; round
   return a.stage;
 }
 
+/**
+ * 9.14.10 F: while the department's redirect is in effect, claims left on the ORIGINAL leader account (moveExisting
+ * off, or not moved yet) are "처리 대기 (위임 중)": the original holder may not approve or reject them. Checked in the
+ * commit transaction (reads the department, so a release that commits first is seen). An admin reassignment lifts it.
+ */
+export async function assertNotDelegatedAway(tx: Transaction, claim: ClaimDoc, s: StaffSession): Promise<void> {
+  const a = claim.assignee;
+  if (!a || a.stage !== "dept" || a.via === "reassign" || a.accountId !== s.accountId) return;
+  const dept = (await tx.get(db.doc(`departments/${claim.departmentCode}`))).data() as Department | undefined;
+  if (dept?.leaderId === s.accountId && redirectInEffect(dept.redirect) && dept.redirect.toId !== s.accountId) {
+    denied("delegated_away", "리다이렉트 중이라 이 부서 청구는 대신 맡은 부장이 처리합니다.");
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------------
 
 export const approveClaimDef = defineCallable({ schema: z.object(turnFields) }, async (data, req) => {
@@ -56,6 +71,7 @@ export const approveClaimDef = defineCallable({ schema: z.object(turnFields) }, 
     const claim = await getClaimTx(tx, data.claimId);
     const me = await recheckStaffInTx(tx, s);
     const stage = checkTurn(claim, s, data);
+    await assertNotDelegatedAway(tx, claim, s);
     // Same account never approves two stages (6.7, Q25).
     const prior = [claim.approvals?.dept, claim.approvals?.chair].filter(Boolean).map((x) => x!.accountId);
     if (stage !== "dept" && prior.includes(s.accountId)) denied("same_account_twice");
@@ -79,7 +95,9 @@ async function approveDept(tx: Transaction, claimId: string, claim: ClaimDoc, s:
   const cSnap = await tx.get(db.doc(`committees/${claim.committeeCode}`));
   const committee = cSnap.data() as Committee | undefined;
   const chairId = committee?.chairId ?? null;
-  const chair = chairId ? ((await tx.get(userRef(chairId))).data() as UserAccount | undefined) : undefined;
+  // 9.14.10 C: the approval mail goes only to a chair who can process now; otherwise admins + ops are told.
+  const chairCheck = chairId ? await readProcessableTx(tx, chairId) : null;
+  const chair = chairCheck?.processable ? (chairCheck.user ?? undefined) : undefined;
 
   const base = {
     status: "chair_review" as ClaimStatus,
@@ -121,7 +139,7 @@ async function approveDept(tx: Transaction, claimId: string, claim: ClaimDoc, s:
     viewerIds: union(claim.viewerIds ?? [], chairId),
   });
   incOpen(tx, chairId, 1);
-  if (isActiveUser(chair)) {
+  if (chair) {
     enqueueMail(tx, {
       type: "approval_request",
       claimId,
@@ -138,7 +156,7 @@ async function approveDept(tx: Transaction, claimId: string, claim: ClaimDoc, s:
       },
     });
   } else {
-    // 7.1: chair account not active → admins + ops.
+    // 7.1: chair account cannot process (not active, no login, forced password change) → admins + ops.
     enqueueMail(tx, {
       type: "chair_unavailable",
       claimId,
@@ -201,6 +219,7 @@ export const rejectClaimDef = defineCallable(
       const claim = await getClaimTx(tx, data.claimId);
       const me = await recheckStaffInTx(tx, s);
       const stage = checkTurn(claim, s, data);
+      await assertNotDelegatedAway(tx, claim, s);
       const prep = await prepareRejection(tx, data.claimId, claim, stage);
       const role = stage === "finance" ? (((await tx.get(financeRoleRef())).data() ?? {}) as { openWork?: number }) : null;
       // ---- writes ----

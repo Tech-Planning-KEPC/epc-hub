@@ -40,10 +40,13 @@ describe("setLeaderRedirect checks (one transaction)", () => {
     expect(await reason(setRedirect(asAdmin(u.admin, { deptCode: "10.1", toDeptCode: "10.2", reason: "부장 미선출" })))).toBe("ok");
   });
 
-  it("rejects active leaders, self, other committees, chains and short reasons", async () => {
+  it("rejects self, other committees, chains and short reasons", async () => {
     const r = (deptCode: string, toDeptCode: string, why = "부장 미선출입니다") =>
       reason(setRedirect(as(u.evChair, { deptCode, toDeptCode, reason: why })));
-    expect(await r("10.2", "10.3")).toBe("leader_active");
+    // 9.14.1: an active leader's department can be redirected too (delegation); release it again.
+    expect(await r("10.2", "10.3")).toBe("ok");
+    expect((await dept("10.2")).redirect.kind).toBe("delegation");
+    await setRedirect(as(u.evChair, { deptCode: "10.2", toDeptCode: null, reason: "" }));
     expect(await r("10.1", "10.1")).toBe("redirect_self");
     expect(await r("10.1", "20.1")).toBe("redirect_other_committee");
     expect(await r("10.1", "10.2", "짧음")).toBe("reason_too_short");

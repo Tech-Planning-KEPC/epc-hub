@@ -9,6 +9,7 @@ import { Empty, LinkButton, Notice, Skeleton, Toast } from "../../ui";
 import { ClaimList } from "./ClaimList";
 import { useClaimList, type ListSpec } from "./useClaims";
 import type { AdminQueueResult } from "./adminApi";
+import { myRedirectText, useMyRedirect } from "./useMyRedirect";
 
 export type QueueTab = "mine" | "finance_review" | "check_pending";
 
@@ -26,6 +27,7 @@ export function QueueList({ activeId, title }: { activeId?: string; title?: bool
   const [params, setParams] = useSearchParams();
   const tab = (params.get("tab") as QueueTab) || "finance_review";
   const { items, loading, error } = useClaimList(queueSpec(account, tab));
+  const myRedirect = useMyRedirect(account);
   if (!account) return null;
   const heading = title ? (
     <div className="row page-head wf-queue-head">
@@ -37,6 +39,12 @@ export function QueueList({ activeId, title }: { activeId?: string; title?: bool
   return (
     <div>
       {heading}
+      {myRedirect && (
+        <Notice tone="info" className="wf-block">
+          {myRedirectText(myRedirect)}. 이 부서 청구는 볼 수 있지만 승인·반려는 할 수 없습니다.
+          {myRedirect.pendingOnMe > 0 && ` 처리 대기 (위임 중) ${myRedirect.pendingOnMe}건.`}
+        </Notice>
+      )}
       {account.accountType === "finance" && (
         <div className="wf-tabs" role="group" aria-label="목록 고르기">
           <button className={`btn${tab !== "check_pending" ? " on" : ""}`} aria-pressed={tab !== "check_pending"} onClick={() => setParams({ tab: "finance_review" })}>

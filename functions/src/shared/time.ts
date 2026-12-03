@@ -29,3 +29,28 @@ export function isValidDateString(s: string): boolean {
 export function pacificYear(d: Date): number {
   return Number(pacificDate(d).slice(0, 4));
 }
+
+/** Pacific wall-clock "HH:MM" of an instant. */
+function pacificHourMinute(ms: number): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: TIME_ZONE, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms));
+}
+
+/** UTC milliseconds of 00:00 Pacific time on a "YYYY-MM-DD" date (DST-safe: midnight always exists in PT). */
+export function pacificMidnightMs(date: string): number {
+  if (!isValidDateString(date)) throw new Error("invalid date");
+  const [y, m, d] = date.split("-").map(Number);
+  // Pacific is UTC-7 (PDT) or UTC-8 (PST): midnight PT is 07:00 or 08:00 UTC of the same calendar date.
+  for (const h of [7, 8]) {
+    const t = Date.UTC(y, m - 1, d, h);
+    if (pacificDate(new Date(t)) === date && pacificHourMinute(t) === "00:00") return t;
+  }
+  throw new Error("pacific midnight not found");
+}
+
+/**
+ * 9.14.10 F: a redirect with 끝나는 날 `endsOn` (inclusive Pacific date) stops at the start of the NEXT Pacific day.
+ * Returns that instant in UTC ms, or null when there is no end date.
+ */
+export function redirectEndsAtMs(endsOn: string | null | undefined): number | null {
+  return endsOn ? pacificMidnightMs(addDays(endsOn, 1)) : null;
+}

@@ -18,6 +18,10 @@ const LOGINS = {
   enrolling: { accountId: "admin", accountType: "admin", scopeCode: null, status: "enrolling" },
   adminOff: { accountId: "admin", accountType: "admin", scopeCode: null, status: "active", mfa: "off" },
   retiredFin: { accountId: "finance", accountType: "finance", scopeCode: null, status: "retired" },
+  // 9.14.2 / 9.14.10 A: admin-set password not yet changed.
+  deptMust: { accountId: "new-life-evangelism", accountType: "dept", scopeCode: "10.1", status: "active", origin: "admin_set", mustChange: true },
+  finMust: { accountId: "finance", accountType: "finance", scopeCode: null, status: "active", origin: "admin_set", mustChange: true },
+  deptChanged: { accountId: "new-life-evangelism", accountType: "dept", scopeCode: "10.1", status: "active", origin: "self_change", mustChange: false },
 } as const;
 type Login = keyof typeof LOGINS;
 
@@ -265,6 +269,16 @@ describe("session validity (10.1.3)", () => {
     await cannotGet(as("enrolling"), "users/new-life-evangelism"); // even with TOTP
     await cannotGet(as("retiredFin"), "payments/p1");
     await assertFails(as("retired").collection("claims").where("currentAssigneeIds", "array-contains", "new-life-evangelism").get());
+  });
+
+  it("a mustChange login (admin-set password) has no read rights; mustChange false reads normally", async () => {
+    await cannotGet(as("deptMust"), "claims/c1");
+    await cannotGet(as("deptMust"), "users/new-life-evangelism");
+    await cannotGet(as("finMust"), "payments/p1");
+    await cannotGet(as("finMust"), "claims/c2");
+    await assertFails(as("deptMust").collection("claims").where("currentAssigneeIds", "array-contains", "new-life-evangelism").get());
+    await canGet(as("deptChanged"), "claims/c1");
+    await canGet(as("deptChanged"), "users/new-life-evangelism");
   });
 
   it("login with no authAccounts doc has no rights", async () => {

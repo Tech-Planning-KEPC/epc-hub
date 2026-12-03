@@ -3,18 +3,20 @@
 //   start (tx)  -> attempt k pending (tx) -> Auth createUser(uid_k) -> confirmed (tx) -> [admin: TOTP enroll] -> switch (tx)
 // One op per account (credentialControl.opId), one winner per op, epoch guards against reset/quarantine/suspend.
 import { adminTotpOff } from "../lib/env";
-import { closeRedirectHistory } from "../claims/redirect";
+import { closeRedirectHistory, prepareRedirectAutoReleaseTx } from "../claims/redirect";
 import type { Department } from "../shared/types";
 import type { Transaction } from "firebase-admin/firestore";
 import type { CallableRequest } from "firebase-functions/v2/https";
 import { LIMITS } from "../shared/constants";
-import type { AuthAccount, LeaderRedirect, MailRecipient } from "../shared/types";
+import type { AuthAccount, AuthOrigin, LeaderRedirect, MailRecipient } from "../shared/types";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { denied, fail, invalid, notFound, precondition } from "../lib/errors";
 import { writeAudit } from "../lib/audit";
 import { enqueueMail } from "../lib/mailEvents";
 import { hmacHex, sha256Hex, verifyToken } from "../lib/links";
-import { checkStaffToken, loginEmailFor, requireStaff } from "../lib/session";
+import { checkStaffToken, loginEmailFor, loginGate, recheckStaffInTx, requireStaff, type StaffSession } from "../lib/session";
+import { isCurrentDefaultPassword } from "../lib/defaultPassword";
+import { adminSetMacOf, checkMustChangeProof, type MustChangeProof } from "./mustChangeFlow";
 import { reexpandNoRecipientEvents } from "../mail/contract";
 import {
   ADMINS_RECIPIENT,
@@ -43,18 +45,56 @@ import {
 import { readRoleCounters } from "./revoke";
 import { disableRetiredLogin } from "./revoke";
 import { authOps } from "./authOps";
+import { applyRegistrationCompletion, assertRegistrationCompletion, assertRegistrationLink, readRegistrationCompletionTx } from "./registration";
+
+// ---------- op kinds ----------
+
+/**
+ * Op kinds of this engine: model.ts OpKind plus "admin_set" (9.14.2: an admin sets the password of an active
+ * chair/dept/finance account; the new login gets origin admin_set + mustChange).
+ */
+export type EngineKind = OpKind | "admin_set";
+
+/** Extra facts of an admin_set op (no password, no password hash; the transfer code only as its HMAC). */
+export interface AdminSetOpInfo {
+  by: { accountId: string; authUid: string };
+  /** adminSetPasswords request id (9.14.10 H). */
+  batchId: string;
+  mode: "custom" | "default";
+  /** Pinned secret version for mode "default" (9.14.10 H), else null. */
+  defaultVersion: number | null;
+  /** false when PASSWORD_FORCE_CHANGE=off in a listed dev project (origin stays admin_set). */
+  mustChange: boolean;
+  mustChangeUntilMs: number | null;
+  transferCodeHash: string | null;
+}
+
+/** credentialOps doc as this engine reads/writes it. */
+type OpDoc = Omit<CredentialOpDoc, "kind"> & { kind: EngineKind; adminSet?: AdminSetOpInfo | null };
+
+/** 9.14.5 authAccounts.origin of the login an op creates. */
+const ORIGIN: Record<EngineKind, AuthOrigin> = {
+  registration: "registration",
+  operator: "registration",
+  change: "self_change",
+  reset: "reset_link",
+  self_reset: "reset_link", // selfReset.ts runs its own finish; listed for completeness
+  admin_set: "admin_set",
+};
 
 // ---------- evidence ----------
 
 export type EvidenceInput = { kind: "registration"; token: string } | { kind: "reset"; token: string } | { kind: "change" };
 
 interface ResolvedEvidence {
-  kind: OpKind;
+  kind: EngineKind;
   accountId: string;
   evidenceHash: string;
   ref: CredentialOpDoc["ref"];
   epoch: number;
   startAuthUid: string | null;
+  /** change: the caller's login is a mustChange login (admin-set password, 9.14.10 A). */
+  mustChange?: boolean;
 }
 
 /** Operator links (bootstrap / recover-admin) are random secrets, only their hash is stored (9.12). */
@@ -75,7 +115,8 @@ export async function operatorEvidenceHash(token: string): Promise<string> {
 
 async function resolveEvidence(ev: EvidenceInput, req: CallableRequest): Promise<ResolvedEvidence> {
   if (ev.kind === "change") {
-    const s = await requireStaff(req, { recentAuthSeconds: 300 });
+    // 9.14.10 A: the password change is the one thing a mustChange login may do.
+    const s = await requireStaff(req, { recentAuthSeconds: 300, allowMustChange: true });
     const u = (await userRef(s.accountId).get()).data() as UserDoc | undefined;
     if (!u) denied("login_not_active");
     return {
@@ -85,6 +126,7 @@ async function resolveEvidence(ev: EvidenceInput, req: CallableRequest): Promise
       ref: { holderRound: u.holderRound },
       epoch: epochOf(u),
       startAuthUid: s.uid,
+      mustChange: s.mustChange,
     };
   }
   if (ev.kind === "registration" && ev.token.startsWith(OPERATOR_TOKEN_PREFIX)) {
@@ -102,13 +144,14 @@ async function resolveEvidence(ev: EvidenceInput, req: CallableRequest): Promise
     };
   }
   if (ev.kind === "registration") {
-    const p = verifyToken<{ p: string; exp: number; a: string; q: string; n: number; r: number; e: number }>(ev.token, "register_complete");
+    const p = verifyToken<{ p: string; exp: number; a: string; q: string; n: number; r: number; e: number; g?: number }>(ev.token, "register_complete");
     if (!p) denied("link_invalid");
     return {
       kind: "registration",
       accountId: p.a,
       evidenceHash: sha256Hex(`registration|${ev.token}`),
-      ref: { requestId: p.q, requestNo: Number(p.n), holderRound: Number(p.r) },
+      // linkNo carries the link's approval generation (9.14.10 B); links without one (before 1.19) never match.
+      ref: { requestId: p.q, requestNo: Number(p.n), holderRound: Number(p.r), linkNo: Number(p.g ?? 0) },
       epoch: Number(p.e),
       startAuthUid: null,
     };
@@ -136,7 +179,7 @@ interface StateReads {
   startLogin: AuthAccount | null;
 }
 
-async function readStateTx(tx: Transaction, kind: OpKind, accountId: string, ref: CredentialOpDoc["ref"], startAuthUid: string | null): Promise<StateReads> {
+async function readStateTx(tx: Transaction, kind: EngineKind, accountId: string, ref: CredentialOpDoc["ref"], startAuthUid: string | null): Promise<StateReads> {
   const u = await getUserTx(tx, accountId);
   const out: StateReads = { u, request: null, email: null, recovery: null, operator: null, startLogin: null };
   if (ref.requestId) out.request = ((await tx.get(requestRef(ref.requestId))).data() as RegistrationRequestDoc | undefined) ?? null;
@@ -154,10 +197,10 @@ async function readStateTx(tx: Transaction, kind: OpKind, accountId: string, ref
   return out;
 }
 
-function assertState(kind: OpKind, st: StateReads, ref: CredentialOpDoc["ref"], epoch: number, startAuthUid: string | null): asserts st is StateReads & { u: UserDoc } {
+function assertState(kind: EngineKind, st: StateReads, ref: CredentialOpDoc["ref"], epoch: number, startAuthUid: string | null): asserts st is StateReads & { u: UserDoc } {
   const u = st.u;
   if (!u) denied("link_invalid");
-  const stale = kind === "change" ? "login_changed" : "link_invalid";
+  const stale = kind === "change" ? "login_changed" : kind === "admin_set" ? "account_changed" : "link_invalid";
   if (epochOf(u) !== epoch) precondition(stale, "더 이상 유효하지 않습니다.");
   if (u.holderRound !== ref.holderRound) precondition(stale);
   const nowMs = Date.now();
@@ -168,6 +211,8 @@ function assertState(kind: OpKind, st: StateReads, ref: CredentialOpDoc["ref"], 
       if (!r || r.kind !== "registration" || r.status !== "approved" || r.requestNo !== ref.requestNo || r.accountId !== u.accountId) {
         precondition("link_invalid");
       }
+      // 9.14.10 B: approval generation, completion deadline, login id version, handover and pending alias.
+      assertRegistrationLink(u, r, ref);
       return;
     }
     case "operator": {
@@ -199,6 +244,14 @@ function assertState(kind: OpKind, st: StateReads, ref: CredentialOpDoc["ref"], 
     case "change": {
       if (u.status !== "active" || !startAuthUid || u.authUid !== startAuthUid) precondition("login_changed", "로그인 계정이 바뀌었습니다.");
       if (!st.startLogin || st.startLogin.status !== "active") precondition("login_changed");
+      // 9.14.10 A: an admin-set password past its 7-day deadline cannot be changed any more (checked at the commit).
+      if (loginGate(st.startLogin) === "expired") denied("password_change_expired");
+      return;
+    }
+    case "admin_set": {
+      // 9.14.2 대상: active chair / dept / finance accounts only.
+      if (u.status !== "active") precondition("account_not_active", "사용 중인 계정에만 할 수 있습니다.");
+      if (u.accountType === "admin") precondition("admin_account", "관리자 계정은 대상이 아닙니다.");
       return;
     }
   }
@@ -206,7 +259,7 @@ function assertState(kind: OpKind, st: StateReads, ref: CredentialOpDoc["ref"], 
 
 // ---------- op lifecycle ----------
 
-export const opIdFor = (kind: OpKind, accountId: string, requestId: string) => sha256Hex(`credop|${kind}|${accountId}|${requestId}`).slice(0, 32);
+export const opIdFor = (kind: EngineKind, accountId: string, requestId: string) => sha256Hex(`credop|${kind}|${accountId}|${requestId}`).slice(0, 32);
 const opSecretFor = (opId: string, evidenceHash: string) => hmacHex("credop-secret", opId, evidenceHash).slice(0, 43);
 export const attemptUidFor = (opId: string, k: number) => hmacHex("auth-uid", opId, String(k)).slice(0, 28);
 
@@ -221,7 +274,7 @@ function closeOlderAttempts(attempts: CredentialAttempt[]): CredentialAttempt[] 
   );
 }
 
-function abandonEnrollingDocs(tx: Transaction, op: Pick<CredentialOpDoc, "accountType" | "accountId" | "opId">, attempts: CredentialAttempt[]) {
+function abandonEnrollingDocs(tx: Transaction, op: Pick<OpDoc, "accountType" | "accountId" | "opId">, attempts: CredentialAttempt[]) {
   if (op.accountType !== "admin") return;
   for (const a of attempts) {
     if (a.status === "winner") continue;
@@ -233,27 +286,87 @@ function abandonEnrollingDocs(tx: Transaction, op: Pick<CredentialOpDoc, "accoun
  * Start (or continue) the op for this evidence + requestId and make a new attempt. Non-admin ops are switched in
  * the same call; admin ops return `enroll_totp` and finish with completeCredentialOp (9.11 2-1).
  */
-export async function runCredentialFlow(ev: EvidenceInput, req: CallableRequest, requestId: string, newPassword: string): Promise<FlowResult> {
+export async function runCredentialFlow(
+  ev: EvidenceInput,
+  req: CallableRequest,
+  requestId: string,
+  newPassword: string,
+  opts: { proof?: MustChangeProof } = {},
+): Promise<FlowResult> {
   if (ev.kind === "change") {
     const finished = await finishedChangeOp(req, requestId);
     if (finished) return finished;
   }
   const r = await resolveEvidence(ev, req);
   requireGoodPassword(newPassword, r.accountId);
+  // 9.14.4 / 9.14.8 / 9.14.2: a password the holder chooses may not be the default password.
+  await refuseDefaultPassword(newPassword, !!r.mustChange);
+  // 9.14.10 A: a mustChange login needs one holder proof (production; never in the dev PASSWORD_FORCE_CHANGE=off case).
+  if (r.kind === "change" && r.mustChange) await checkMustChangeProof(r.startAuthUid!, r.accountId, opts.proof, newPassword);
+  return runOp(r, requestId, newPassword, {});
+}
+
+async function refuseDefaultPassword(pw: string, strict: boolean) {
+  let same = false;
+  try {
+    same = await isCurrentDefaultPassword(pw);
+  } catch (e) {
+    // Secret Manager unavailable: a mustChange login must not slip through; other flows go on (6+ chars, blocklist).
+    if (strict) fail("unavailable", "default_password_unavailable", "잠시 뒤 다시 시도해 주세요.");
+    void e;
+  }
+  if (same) invalid("password_is_default", "기본 비밀번호는 쓸 수 없습니다. 다른 비밀번호를 정해 주세요.");
+}
+
+/**
+ * 9.14.2 관리자의 비밀번호 설정, one account: the 9.11 op with kind "admin_set" (new login, old sessions end).
+ * The admin session is re-checked in the start transaction. The password is used only in memory (Auth createUser);
+ * only an HMAC of it (keyed by the op) is kept on the new login to refuse it as the holder's next password.
+ */
+export async function runAdminSetOp(s: StaffSession, accountId: string, info: AdminSetOpInfo, password: string): Promise<{ accountId: string; opId: string }> {
+  const u = (await userRef(accountId).get()).data() as UserDoc | undefined;
+  if (!u) notFound("account_not_found");
+  const r: ResolvedEvidence = {
+    kind: "admin_set",
+    accountId,
+    evidenceHash: sha256Hex(`admin_set|${s.uid}|${info.batchId}`),
+    ref: { holderRound: u.holderRound },
+    epoch: epochOf(u),
+    startAuthUid: null,
+  };
+  const opId = opIdFor("admin_set", accountId, info.batchId);
+  await runOp(r, info.batchId, password, {
+    adminSet: info,
+    recheck: async (tx) => void (await recheckStaffInTx(tx, s)),
+    pwMac: adminSetMacOf(opId, password),
+  });
+  return { accountId, opId };
+}
+
+interface RunOpExtra {
+  adminSet?: AdminSetOpInfo;
+  /** Extra reads/checks at the top of the start transaction (before any write). */
+  recheck?: (tx: Transaction) => Promise<void>;
+  /** In-memory only: stored on the new login by the switch (admin_set). */
+  pwMac?: string;
+}
+
+async function runOp(r: ResolvedEvidence, requestId: string, newPassword: string, extra: RunOpExtra): Promise<FlowResult> {
   const opId = opIdFor(r.kind, r.accountId, requestId);
   const opSecret = opSecretFor(opId, r.evidenceHash);
 
   const t1 = await db.runTransaction(async (tx) => {
     const opSnap = await tx.get(opRef(opId));
     const st = await readStateTx(tx, r.kind, r.accountId, r.ref, r.startAuthUid);
-    const existing = opSnap.data() as CredentialOpDoc | undefined;
+    if (extra.recheck) await extra.recheck(tx);
+    const existing = opSnap.data() as OpDoc | undefined;
     if (existing && existing.evidenceHash !== r.evidenceHash) denied("op_conflict");
     if (existing?.status === "done") return { done: true as const, accountType: existing.accountType };
     assertState(r.kind, st, r.ref, r.epoch, r.startAuthUid);
     const u = st.u;
     const ctl = u.credentialControl;
-    let prev: CredentialOpDoc | null = null;
-    if (!existing && ctl?.opId && ctl.opId !== opId) prev = ((await tx.get(opRef(ctl.opId))).data() as CredentialOpDoc | undefined) ?? null;
+    let prev: OpDoc | null = null;
+    if (!existing && ctl?.opId && ctl.opId !== opId) prev = ((await tx.get(opRef(ctl.opId))).data() as OpDoc | undefined) ?? null;
     if (existing) {
       if (existing.status !== "open" || existing.expiresAt.toMillis() <= Date.now()) precondition("op_expired", "시간이 지났습니다. 처음부터 다시 해 주세요.");
       if (ctl?.opId !== opId || epochOf(u) !== existing.epoch) precondition("op_superseded");
@@ -263,7 +376,7 @@ export async function runCredentialFlow(ev: EvidenceInput, req: CallableRequest,
       tx.update(opRef(prev.opId), { status: "superseded", attempts: closeOlderAttempts(prev.attempts), needsCleanup: true });
       abandonEnrollingDocs(tx, prev, prev.attempts);
     }
-    const base: CredentialOpDoc = existing ?? {
+    const base: OpDoc = existing ?? {
       opId,
       kind: r.kind,
       accountId: u.accountId,
@@ -281,6 +394,7 @@ export async function runCredentialFlow(ev: EvidenceInput, req: CallableRequest,
       createdAt: Timestamp.now(),
       doneAt: null,
       needsCleanup: true,
+      ...(extra.adminSet ? { adminSet: extra.adminSet } : {}),
     };
     const k = base.nextAttemptNo;
     const uid = attemptUidFor(opId, k);
@@ -308,7 +422,7 @@ export async function runCredentialFlow(ev: EvidenceInput, req: CallableRequest,
     fail("unavailable", "auth_create_failed", "로그인 계정을 만들지 못했습니다. 다시 시도해 주세요.", { code: (e as { code?: string }).code ?? null });
   }
   const confirmed = await db.runTransaction(async (tx) => {
-    const op = (await tx.get(opRef(opId))).data() as CredentialOpDoc | undefined;
+    const op = (await tx.get(opRef(opId))).data() as OpDoc | undefined;
     const a = op?.attempts.find((x) => x.no === t1.k);
     if (!op || !a || a.status !== "pending" || op.status !== "open") return false;
     tx.update(opRef(opId), { attempts: op.attempts.map((x) => (x.no === t1.k ? { ...x, status: "confirmed", confirmedAt: Timestamp.now() } : x)) });
@@ -342,7 +456,7 @@ export async function runCredentialFlow(ev: EvidenceInput, req: CallableRequest,
       expiresAt: t1.expiresAt,
     };
   }
-  const done = await switchLogin(opId, t1.k, null);
+  const done = await switchLogin(opId, t1.k, null, { pwMac: extra.pwMac });
   return { ...done, opId, opSecret };
 }
 
@@ -388,16 +502,26 @@ export async function completeAdminOp(req: CallableRequest, opId: string, attemp
 }
 
 /** 9.11 step 3: the one transaction that links the new login. `callerUid` is set for admin (TOTP) completion. */
-export async function switchLogin(opId: string, k: number, callerUid: string | null): Promise<{ stage: "done"; accountId: string; openAssignments: number }> {
+export async function switchLogin(
+  opId: string,
+  k: number,
+  callerUid: string | null,
+  mem: { pwMac?: string } = {},
+): Promise<{ stage: "done"; accountId: string; openAssignments: number }> {
   const res = await db.runTransaction(async (tx) => {
-    const op = (await tx.get(opRef(opId))).data() as CredentialOpDoc | undefined;
+    const op = (await tx.get(opRef(opId))).data() as OpDoc | undefined;
     if (!op) notFound("op_not_found");
     const st = await readStateTx(tx, op.kind, op.accountId, op.ref, op.startAuthUid);
     const attempt = op.attempts.find((a) => a.no === k);
     let enrolling: AuthAccount | null = null;
     if (op.accountType === "admin" && attempt) enrolling = ((await tx.get(authAccountRef(attempt.uid))).data() as AuthAccount | undefined) ?? null;
-    const extra = op.kind === "registration" || op.kind === "operator" ? await readActivationTx(tx, op, st.u, st.request) : null;
+    const extra = op.kind === "registration" || op.kind === "operator" ? await readActivationTx(tx, op as CredentialOpDoc, st.u, st.request) : null;
     const counters = await readRoleCounters(tx);
+    const regx = op.kind === "registration" ? await readRegistrationCompletionTx(tx, st.u, st.request) : null;
+    // 9.14.1 풀림: registration completion releases any redirect (vacancy or delegation) on the led department
+    // (claims module helper); the older in-module clear below is then skipped.
+    const autoRelease = extra ? await prepareRedirectAutoReleaseTx(tx, op.accountId) : null;
+    if (extra?.dept && autoRelease) extra.dept = { ...extra.dept, redirect: null };
 
     // ---- checks (all again, 9.11 3) ----
     if (op.status === "done" && op.winnerUid === attempt?.uid) return { already: true as const, op };
@@ -406,6 +530,7 @@ export async function switchLogin(opId: string, k: number, callerUid: string | n
     if (!attempt || attempt.status !== "confirmed") precondition("attempt_not_confirmed");
     assertState(op.kind, st, op.ref, op.epoch, op.startAuthUid);
     const u = st.u;
+    assertRegistrationCompletion(u, regx);
     if (u.credentialControl?.opId !== opId || epochOf(u) !== op.epoch) precondition("op_superseded");
     const totpOff = adminTotpOff();
     if (op.accountType === "admin" && !totpOff) {
@@ -417,14 +542,16 @@ export async function switchLogin(opId: string, k: number, callerUid: string | n
     }
 
     // ---- writes ----
+    if (op.kind === "admin_set" && !op.adminSet) precondition("op_closed");
     const newUid = attempt.uid;
     const oldUid = u.authUid ?? null;
+    const adm = op.kind === "admin_set" ? op.adminSet! : null;
     const activating = op.kind === "registration" || op.kind === "operator";
     tx.update(userRef(u.accountId), {
       authUid: newUid,
       credentialControl: { epoch: op.epoch, opId: null },
       ...(activating
-        ? { status: "active", initialLoginUntil: null, initialLoginFailures: 0, resettingFor: null, operatorRecoveryId: null }
+        ? { status: "active", resettingFor: null, operatorRecoveryId: null }
         : {}),
     });
     tx.set(authAccountRef(newUid), {
@@ -440,9 +567,20 @@ export async function switchLogin(opId: string, k: number, callerUid: string | n
       retiredAt: null,
       // Dev rules read this (9.10.1 B); production rules and servers never trust it.
       ...(u.accountType === "admin" && totpOff ? { mfa: "off" as const } : {}),
+      // 9.14.5 / 9.14.10 A: origin, and the admin-set gate (any other op makes a normal login).
+      origin: ORIGIN[op.kind],
+      mustChange: adm ? adm.mustChange : false,
+      mustChangeUntil: adm?.mustChangeUntilMs ? Timestamp.fromMillis(adm.mustChangeUntilMs) : null,
+      transferCodeHash: adm?.transferCodeHash ?? null,
+      ...(adm && mem.pwMac ? { adminSetMac: mem.pwMac } : {}),
     });
     if (oldUid && oldUid !== newUid) {
-      tx.set(authAccountRef(oldUid), { status: "retired", retiredAt: FieldValue.serverTimestamp(), needsAuthDisable: true }, { merge: true });
+      tx.set(
+        authAccountRef(oldUid),
+        // The retired login's codes die with it (9.14.10 A).
+        { status: "retired", retiredAt: FieldValue.serverTimestamp(), needsAuthDisable: true, transferCodeHash: null, mustChangeCode: null, adminSetMac: null },
+        { merge: true },
+      );
     }
     const attempts = op.attempts.map((a) =>
       a.no === k ? { ...a, status: "winner" as const } : a.status === "pending" || a.status === "confirmed" ? { ...a, status: "lost" as const } : a,
@@ -457,12 +595,26 @@ export async function switchLogin(opId: string, k: number, callerUid: string | n
     }
     if (op.ref.operatorRecoveryId) tx.update(operatorRecoveryRef(op.ref.operatorRecoveryId), { used: true, usedAt: FieldValue.serverTimestamp() });
 
-    if (activating) commitActivation(tx, op, u, st.request, extra!, counters);
+    if (activating) commitActivation(tx, op as CredentialOpDoc, u, st.request, extra!, counters);
+    // 9.14.4 4): holder data, the exact pending alias -> login alias, "등록이 끝났습니다" to both addresses.
+    applyRegistrationCompletion(tx, u, st.request, regx);
+    if (activating) autoRelease?.apply();
+    if (adm) {
+      // 9.14.2: notice to the holder's verified notify emails, never the password.
+      enqueueMail(tx, { type: "admin_password_set", to: [accountRecipient(u)], data: { accountId: u.accountId, label: u.label } });
+    }
     writeAudit(tx, {
       action: `credential.${op.kind}`,
-      actor: { accountId: u.accountId, authUid: newUid },
+      actor: adm ? adm.by : { accountId: u.accountId, authUid: newUid },
       target: `users/${u.accountId}`,
-      details: { opId, attemptNo: k, previousAuthUid: oldUid, holderRound: u.holderRound },
+      details: {
+        opId,
+        attemptNo: k,
+        previousAuthUid: oldUid,
+        holderRound: u.holderRound,
+        // admin_set: kind of action only (직접 입력/기본값) and the pinned secret version. No value, no hash.
+        ...(adm ? { mode: adm.mode, defaultVersion: adm.defaultVersion, batchId: adm.batchId, mustChange: adm.mustChange } : {}),
+      },
     });
     return { already: false as const, op, oldUid, openAssignments: u.openAssignments ?? 0, accountId: u.accountId };
   });
@@ -603,7 +755,7 @@ function commitActivation(
 // ---------- result lookup ----------
 
 export async function credentialOpResult(opId: string, opSecret: string) {
-  const op = (await opRef(opId).get()).data() as CredentialOpDoc | undefined;
+  const op = (await opRef(opId).get()).data() as OpDoc | undefined;
   if (!op || op.secretHash !== sha256Hex(opSecret)) notFound("op_not_found");
   const expired = op.status === "open" && op.expiresAt.toMillis() <= Date.now();
   return { status: expired ? "expired" : op.status, done: op.status === "done" };

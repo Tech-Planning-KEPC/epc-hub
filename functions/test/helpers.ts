@@ -80,8 +80,6 @@ export async function seedActiveAccount(
     holderName: opts.holderName ?? `${accountId} holder`,
     holderPhone: null,
     openAssignments: 0,
-    initialLoginUntil: null,
-    initialLoginFailures: 0,
   });
   await db.doc(`authAccounts/${uid}`).set({ accountId, accountType, scopeCode, status: "active", createdFor: "test" });
   return uid;

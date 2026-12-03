@@ -1,4 +1,6 @@
-// /login and /login/initial (9.1 로그인 방식, 9.2 초기 비밀번호, Q7 관리자 TOTP).
+// /login (9.1 로그인 방식, 9.14.4 1) 로그인 아이디 -> [다음], 9.14.7 개인 이메일로도 로그인, Q7 관리자 TOTP).
+// Step 1 takes only the login id (account email or the registered personal email). getLoginStage answers:
+//   password -> password field (TOTP for admins), register -> the registration form, pending -> "검토 중".
 import { useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -17,220 +19,57 @@ import { PATHS } from "@shared/urls";
 import { auth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { useSession } from "../../lib/session";
-import { AppHeader, Button, Field, Notice } from "../../ui";
+import { AppHeader, Button, Field, InlineField, Notice } from "../../ui";
 import { ErrorLine } from "./components";
 import { StaffKakaoNotice } from "./KakaoNotice";
-import { messageOf, reasonOf, REGISTER_TOKEN_KEY } from "./flows";
+import { messageOf, reasonOf, type LoginStage } from "./flows";
+import { RegistrationForm } from "./RegisterPages";
 
 const GENERIC = "아이디 또는 비밀번호가 맞지 않습니다.";
 const LOGIN_ID_LABEL = "로그인 아이디(이메일)";
 const LOGIN_ID_PLACEHOLDER = "예: tech-planning+new-life-evangelism@kepc.org";
-
-interface InitialChallenge {
-  challengeId: string;
-  loginId: string;
-  password: string;
-  message: string;
-}
-
-/** initialLogin always answers the same way (9.2): a challenge id and "if correct, a code was sent". */
-async function startInitialLogin(loginId: string, password: string): Promise<InitialChallenge> {
-  const r = await call<{ challengeId: string; minutes: number; message: string }>("initialLogin", { loginId, password });
-  return { challengeId: r.challengeId, loginId, password, message: r.message };
-}
-
-/**
- * Second step of the first login: the 6-digit code sent to the login mail. Pressing [확인] again with the same code
- * after a lost answer gets the same register token (9.2 확인 응답 유실).
- */
-function InitialCodeStep({ challenge, onChallenge, intro }: { challenge: InitialChallenge; onChallenge: (c: InitialChallenge) => void; intro?: string }) {
-  const nav = useNavigate();
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-
-  async function verify(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setErr(null);
-    setMsg(null);
-    try {
-      const r = await call<{ token: string; accountId: string; label: string; accountType: string; loginEmail: string; expiresAt: number }>("verifyInitialLogin", {
-        challengeId: challenge.challengeId,
-        code: code.trim(),
-      });
-      sessionStorage.setItem(REGISTER_TOKEN_KEY, JSON.stringify(r));
-      nav(PATHS.register);
-    } catch (ex) {
-      setErr(messageOf(ex));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function resend() {
-    setBusy(true);
-    setErr(null);
-    setMsg(null);
-    try {
-      onChallenge(await startInitialLogin(challenge.loginId, challenge.password));
-      setCode("");
-      setMsg("입력한 정보가 맞으면 새 코드를 보냈습니다. 이전 코드는 더 쓸 수 없습니다.");
-    } catch (ex) {
-      setErr(messageOf(ex));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <form className="card auth-step" onSubmit={verify}>
-      {intro && <p className="muted">{intro}</p>}
-      <p>
-        {challenge.message} 받는 주소: <b>{challenge.loginId}</b>
-      </p>
-      <Field label="로그인 메일로 받은 6자리 코드" hint="코드는 15분 동안, 5번 틀리기 전까지 쓸 수 있습니다. 메일이 안 보이면 스팸함도 확인해 주세요.">
-        <input id="il-code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
-      </Field>
-      {msg && <Notice tone="success" live className="acct-error">{msg}</Notice>}
-      <ErrorLine msg={err} />
-      <div className="stack">
-        <Button type="submit" variant="primary" block disabled={busy || code.trim().length !== 6}>
-          확인
-        </Button>
-        <Button variant="text" disabled={busy} onClick={() => void resend()}>
-          코드 다시 받기
-        </Button>
-      </div>
-    </form>
-  );
-}
 
 export function LoginPage() {
   const nav = useNavigate();
   const loc = useLocation() as { state?: { from?: string; notice?: string } };
   const { refresh } = useSession();
   const [id, setId] = useState("");
+  const [stage, setStage] = useState<LoginStage | null>(null);
   const [pw, setPw] = useState("");
   const [keep, setKeep] = useState(true);
   const [resolver, setResolver] = useState<MultiFactorResolver | null>(null);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [initial, setInitial] = useState<InitialChallenge | null>(null);
 
   async function finish() {
-    let me: { loginMailPrompt?: boolean };
+    let me: { loginMailPrompt?: boolean; mustChange?: boolean };
     try {
-      me = await call<{ loginMailPrompt?: boolean }>("getMyAccount");
+      me = await call<{ loginMailPrompt?: boolean; mustChange?: boolean }>("getMyAccount");
     } catch (e) {
+      // 9.14.10 A: a login with an admin-set password only gets the change screen.
+      if (reasonOf(e) === "password_change_required") {
+        await refresh();
+        nav(PATHS.passwordMustChange, { replace: true });
+        return;
+      }
       await signOut(auth);
       setErr(messageOf(e));
       return;
     }
     await refresh();
+    if (me.mustChange) nav(PATHS.passwordMustChange, { replace: true });
     // 9.13: a new login mail that is not confirmed yet -> show the prompt on 내 정보 (can be closed).
-    if (me.loginMailPrompt) nav(PATHS.me, { replace: true, state: { loginMailPrompt: true, from: loc.state?.from ?? PATHS.approverQueue } });
+    else if (me.loginMailPrompt) nav(PATHS.me, { replace: true, state: { loginMailPrompt: true, from: loc.state?.from ?? PATHS.approverQueue } });
     else nav(loc.state?.from ?? PATHS.approverQueue, { replace: true });
   }
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setErr(null);
-    setInitial(null);
-    const loginId = id.trim().toLowerCase();
-    try {
-      await setPersistence(auth, keep ? browserLocalPersistence : browserSessionPersistence);
-      if (resolver) {
-        await resolver.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(resolver.hints[0].uid, code.trim()));
-        return await finish();
-      }
-      const { email } = await call<{ email: string }>("getLoginEmail", { loginId });
-      try {
-        await signInWithEmailAndPassword(auth, email, pw);
-      } catch (ex) {
-        if (ex instanceof FirebaseError && ex.code === "auth/multi-factor-auth-required") {
-          setResolver(getMultiFactorResolver(auth, ex as MultiFactorError));
-          return;
-        }
-        if (ex instanceof FirebaseError && ex.code === "auth/network-request-failed") throw ex;
-        // Not a normal login: maybe the first login with the initial password (= account code) (9.2). The answer is
-        // always the same; a code goes to the login mail only when everything is right.
-        setErr(GENERIC);
-        try {
-          setInitial(await startInitialLogin(loginId, pw));
-        } catch (ix) {
-          if (reasonOf(ix) === "rate_limited") setErr(messageOf(ix));
-        }
-        return;
-      }
-      await finish();
-    } catch (ex) {
-      setErr(reasonOf(ex) === "rate_limited" ? messageOf(ex) : resolver ? messageOf(ex) : GENERIC);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <main className="page narrow auth-page">
-      <AppHeader variant="login" />
-      <h1 className="sr-only">로그인</h1>
-      <StaffKakaoNotice />
-      {loc.state?.notice && <Notice tone="success" className="acct-error">{loc.state.notice}</Notice>}
-      <form className="card" onSubmit={submit}>
-        {!resolver ? (
-          <>
-            <Field label={LOGIN_ID_LABEL} hint="이메일 주소 전체">
-              <input id="login-id" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="username" value={id} onChange={(e) => setId(e.target.value)} placeholder={LOGIN_ID_PLACEHOLDER} />
-            </Field>
-            <Field label="비밀번호">
-              <input id="login-pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} />
-            </Field>
-            <label className="row auth-keep">
-              <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> 이 기기에 로그인 유지 (공용 컴퓨터에서는 끄세요)
-            </label>
-          </>
-        ) : (
-          <Field label="인증 앱의 6자리 코드" hint="관리자 계정은 2단계 인증 코드가 필요합니다.">
-            <input id="login-code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
-          </Field>
-        )}
-        <ErrorLine msg={err} />
-        <Button type="submit" variant="primary" block disabled={busy || (!resolver ? !id || !pw : code.trim().length !== 6)}>
-          {busy ? "확인 중…" : "로그인"}
-        </Button>
-      </form>
-      {initial && !resolver && (
-        <InitialCodeStep
-          challenge={initial}
-          onChallenge={setInitial}
-          intro="처음 로그인(담당자 등록)이라면 아래에 확인 코드를 넣어 주세요. 이미 쓰던 계정이면 이 안내는 무시하고 아이디와 비밀번호를 다시 확인해 주세요."
-        />
-      )}
-      <nav className="auth-links" aria-label="로그인 도움">
-        <Link to={PATHS.initialLogin}>처음 로그인</Link>
-        <Link to={PATHS.passwordForgot}>비밀번호를 잊었어요</Link>
-      </nav>
-    </main>
-  );
-}
-
-export function InitialLoginPage() {
-  const [id, setId] = useState("");
-  const [pw, setPw] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [initial, setInitial] = useState<InitialChallenge | null>(null);
-
-  async function submit(e: FormEvent) {
+  async function next(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setErr(null);
     try {
-      setInitial(await startInitialLogin(id.trim().toLowerCase(), pw));
+      setStage(await call<LoginStage>("getLoginStage", { loginId: id.trim().toLowerCase() }));
     } catch (ex) {
       setErr(messageOf(ex));
     } finally {
@@ -238,38 +77,112 @@ export function InitialLoginPage() {
     }
   }
 
+  async function login(e: FormEvent) {
+    e.preventDefault();
+    if (stage?.stage !== "password") return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await setPersistence(auth, keep ? browserLocalPersistence : browserSessionPersistence);
+      if (resolver) {
+        await resolver.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(resolver.hints[0].uid, code.trim()));
+        return await finish();
+      }
+      try {
+        await signInWithEmailAndPassword(auth, stage.email, pw);
+      } catch (ex) {
+        if (ex instanceof FirebaseError && ex.code === "auth/multi-factor-auth-required") {
+          setResolver(getMultiFactorResolver(auth, ex as MultiFactorError));
+          return;
+        }
+        throw ex;
+      }
+      await finish();
+    } catch (ex) {
+      const net = ex instanceof FirebaseError && ex.code === "auth/network-request-failed";
+      setErr(reasonOf(ex) === "rate_limited" || net || resolver ? messageOf(ex) : GENERIC);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function changeId() {
+    setStage(null);
+    setPw("");
+    setResolver(null);
+    setCode("");
+    setErr(null);
+  }
+
+  const idLocked = !!stage;
   return (
     <main className="page narrow auth-page">
       <AppHeader variant="login" />
-      <h1 className="auth-title">처음 로그인 (담당자 등록)</h1>
+      <h1 className="sr-only">로그인</h1>
       <StaffKakaoNotice />
-      {!initial ? (
-        <form className="card" onSubmit={submit}>
-          <Notice tone="info" className="acct-error">
-            처음 비밀번호는 <b>계정 코드</b>입니다. 예: 아이디가 <code>tech-planning+new-life-evangelism@kepc.org</code>이면 <code>new-life-evangelism</code>. 맞으면 <b>로그인 메일</b>로 6자리 코드가 갑니다.
-          </Notice>
-          <Field label={LOGIN_ID_LABEL} hint="이메일 주소 전체">
-            <input id="il-id" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="username" value={id} onChange={(e) => setId(e.target.value)} placeholder={LOGIN_ID_PLACEHOLDER} />
-          </Field>
-          <Field label="처음 비밀번호 (계정 코드)" hint="만들거나 리셋한 날부터 14일 동안, 5번 틀리기 전까지 쓸 수 있습니다. 기한이 지났으면 관리자에게 [등록 권한 재발급]을 요청해 주세요.">
-            <input id="il-pw" type="password" value={pw} onChange={(e) => setPw(e.target.value)} />
-          </Field>
-          <ErrorLine msg={err} />
-          <Button type="submit" variant="primary" block disabled={busy || !id || !pw}>
-            확인 코드 받기
-          </Button>
-        </form>
+      {loc.state?.notice && <Notice tone="success" className="acct-error">{loc.state.notice}</Notice>}
+
+      {stage?.stage === "register" ? (
+        <RegistrationForm loginId={stage.loginId} onBack={changeId} />
       ) : (
-        <>
-          <InitialCodeStep challenge={initial} onChallenge={setInitial} />
-          <Button variant="text" block onClick={() => setInitial(null)}>
-            아이디·비밀번호 다시 넣기
-          </Button>
-        </>
+        <form className="card" onSubmit={stage ? login : next}>
+          {!resolver ? (
+            <>
+              <Field label={LOGIN_ID_LABEL} hint={idLocked ? undefined : "이메일 주소 전체. 등록한 개인 이메일로도 로그인할 수 있습니다."}>
+                {idLocked ? (
+                  <InlineField action={<Button variant="text" onClick={changeId}>다른 아이디</Button>}>
+                    <input id="login-id" value={id.trim().toLowerCase()} disabled autoComplete="username" />
+                  </InlineField>
+                ) : (
+                  <input
+                    id="login-id"
+                    inputMode="email"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    autoComplete="username"
+                    value={id}
+                    onChange={(e) => setId(e.target.value)}
+                    placeholder={LOGIN_ID_PLACEHOLDER}
+                    autoFocus
+                  />
+                )}
+              </Field>
+              {stage?.stage === "pending" && (
+                <Notice tone="info" className="acct-error">
+                  등록 신청을 검토 중입니다. 승인되면 메일로 알려 드립니다.
+                </Notice>
+              )}
+              {stage?.stage === "password" && (
+                <>
+                  <Field label="비밀번호">
+                    <input id="login-pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />
+                  </Field>
+                  <label className="row auth-keep">
+                    <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> 이 기기에 로그인 유지 (공용 컴퓨터에서는 끄세요)
+                  </label>
+                </>
+              )}
+            </>
+          ) : (
+            <Field label="인증 앱의 6자리 코드" hint="관리자 계정은 2단계 인증 코드가 필요합니다.">
+              <input id="login-code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
+            </Field>
+          )}
+          <ErrorLine msg={err} />
+          {!stage ? (
+            <Button type="submit" variant="primary" block disabled={busy || !id.trim()}>
+              {busy ? "확인 중…" : "다음"}
+            </Button>
+          ) : stage.stage === "password" ? (
+            <Button type="submit" variant="primary" block disabled={busy || (!resolver ? !pw : code.trim().length !== 6)}>
+              {busy ? "확인 중…" : "로그인"}
+            </Button>
+          ) : null}
+        </form>
       )}
       <nav className="auth-links" aria-label="로그인 도움">
-        <Link to={PATHS.login}>일반 로그인으로</Link>
-        <Link to={PATHS.passwordForgot}>비밀번호를 잊었어요</Link>
+        <Link to={PATHS.passwordSelfReset}>비밀번호를 잊으셨나요?</Link>
       </nav>
     </main>
   );

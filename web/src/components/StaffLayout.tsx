@@ -172,6 +172,16 @@ function useCollapsedMenu(ready: boolean) {
   return { inner, measure, collapsed };
 }
 
+/** Dev only: the holder pressed [나중에] on the change screen in this tab (MustChangePage sets it). */
+export const MUST_CHANGE_LATER_KEY = "epc.mustChangeLater";
+function mustChangeLater(): boolean {
+  try {
+    return sessionStorage.getItem(MUST_CHANGE_LATER_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 /** Staff screens are Korean only (design 8.3.7): shared UI parts inside always use "ko". */
 export function StaffLayout(props: { allow?: AccountType[]; children: ReactNode }) {
   return (
@@ -182,7 +192,7 @@ export function StaffLayout(props: { allow?: AccountType[]; children: ReactNode 
 }
 
 function StaffShell({ allow, children }: { allow?: AccountType[]; children: ReactNode }) {
-  const { loading, account, logout } = useSession();
+  const { loading, account, mustChange, logout } = useSession();
   const loc = useLocation();
   const keyboardOpen = useKeyboardOpen();
   const top = useCollapsedMenu(!loading && !!account);
@@ -193,6 +203,8 @@ function StaffShell({ allow, children }: { allow?: AccountType[]; children: Reac
       </main>
     );
   }
+  // 9.14.10 A: an admin-set password must be changed first (dev: offered once per tab, [나중에] skips it).
+  if (mustChange || (account?.adminSetPassword && !mustChangeLater())) return <Navigate to={PATHS.passwordMustChange} replace state={{ from: loc.pathname }} />;
   if (!account) return <Navigate to={PATHS.login} replace state={{ from: loc.pathname }} />;
 
   const type = account.accountType;

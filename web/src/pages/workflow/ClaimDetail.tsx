@@ -6,6 +6,7 @@ import type { ReceiptEntry } from "@shared/types";
 import { call } from "../../lib/api";
 import type { MyAccount } from "../../lib/session";
 import { ClaimActions, isMyTurn } from "./ClaimActions";
+import { myRedirectText, useMyRedirect } from "./useMyRedirect";
 import { AdminClaimTools } from "./AdminClaimTools";
 import { ReceiptCards } from "./receipts";
 import { DuplicateCompare } from "./DuplicateCompare";
@@ -36,6 +37,7 @@ export interface ClaimEventView {
 
 const NOTE_KIND_LABEL: Record<string, string> = { links_rotated: "청구인 링크 재발급" };
 const eventLabel = (e: ClaimEventView) =>
+  (e.type === "redirected" && e.details?.kind === "returned" && "리다이렉트 해제로 원래 부장에게 되돌림") ||
   (e.type === "note" && typeof e.details?.kind === "string" && NOTE_KIND_LABEL[e.details.kind]) || EVENT_LABEL[e.type] || e.type;
 
 const EVENT_LABEL: Record<string, string> = {
@@ -125,7 +127,10 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
   const ownDupCount = new Set(
     (claim.duplicateWarnings ?? []).filter((w) => w.kind === "own_strong" || w.kind === "own_weak").map((w) => w.receiptId),
   ).size;
-  const myTurn = isMyTurn(claim, me);
+  // 9.14.10 F: while my department is redirected, claims left on me are "처리 대기 (위임 중)" (server refuses too).
+  const myRedirect = useMyRedirect(me);
+  const delegatedAway = !!myRedirect && claim.assignee?.stage === "dept" && claim.assignee.via === "normal" && claim.assignee.accountId === me.accountId;
+  const myTurn = isMyTurn(claim, me) && !delegatedAway;
   const removed = diff?.receipts?.filter((r) => r.change === "removed") ?? [];
   const payee = claim.effectivePayee;
   const destination =
@@ -142,6 +147,12 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
       {claim.assignee?.role === "admin_queue" && (
         <Notice tone="warn" className="wf-block">
           같은 계정이 두 단계를 승인할 수 없어 위원장 단계가 관리자 대기열에 있습니다. 관리자가 다른 위원회 위원장에게 재지정합니다.
+        </Notice>
+      )}
+
+      {delegatedAway && myRedirect && (
+        <Notice tone="info" className="wf-block" title="처리 대기 (위임 중)">
+          {myRedirectText(myRedirect)}. 위임이 풀리거나 관리자가 재지정하면 처리할 수 있습니다.
         </Notice>
       )}
 

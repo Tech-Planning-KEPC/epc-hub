@@ -27,3 +27,7 @@ export const getClaimRoundDiff = getClaimRoundDiffDef.fn;
 export const getClaimContact = getClaimContactDef.fn;
 export { moveRedirectedClaims, resumeRedirectMoves } from "./redirect";
 
+// 9.14.1 temporary delegation: original holder's notice, return worker after release.
+export { returnRedirectedClaims } from "./redirect";
+import { getMyRedirectStatusDef } from "./redirect";
+export const getMyRedirectStatus = getMyRedirectStatusDef.fn;
