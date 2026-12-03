@@ -183,11 +183,15 @@ export function ClaimDetail({ token, source, onBack, onListExpired, onLinkRevoke
       {c.status === "deposited" ? <Steps status="deposited" /> : stepIdx != null && label && <Steps current={stepIdx} label={label} />}
 
       {(c.actions.editToken || c.actions.cancelToken) && (
-        <Notice tone={c.rejection ? "error" : "info"} title={c.rejection ? t("det.reason") : c.restored ? t("det.restored") : undefined} className="view-action">
-          {(c.restored || c.rejection) && <p className="view-reason">{c.restored?.reason ?? c.rejection?.reason}</p>}
-          {c.actions.lastChance && <p className="view-strong">{t("c.lastChance")}</p>}
-          {!c.actions.canRevise && <p>{t("det.noRevise")}</p>}
-          <div className="view-action-buttons">
+        <div className="view-claim-controls">
+          {(c.rejection || c.restored || c.actions.lastChance || !c.actions.canRevise) && (
+            <Notice tone={c.rejection ? "error" : "info"} title={c.rejection ? t("det.reason") : c.restored ? t("det.restored") : undefined} className="view-action">
+              {(c.restored || c.rejection) && <p className="view-reason">{c.restored?.reason ?? c.rejection?.reason}</p>}
+              {c.actions.lastChance && <p className="view-strong">{t("c.lastChance")}</p>}
+              {!c.actions.canRevise && <p>{t("det.noRevise")}</p>}
+            </Notice>
+          )}
+          <div className="view-claim-actions">
             {c.actions.editToken && (
               <LinkButton variant="primary" to={tokenHref(PATHS.claimEdit, c.actions.editToken)}>{t(c.status === "rejected" ? "det.edit" : "det.editPending")}</LinkButton>
             )}
@@ -195,7 +199,7 @@ export function ClaimDetail({ token, source, onBack, onListExpired, onLinkRevoke
               <LinkButton variant="danger" to={tokenHref(PATHS.claimCancel, c.actions.cancelToken)}>{t("det.cancel")}</LinkButton>
             )}
           </div>
-        </Notice>
+        </div>
       )}
 
       {c.actions.depositToken && c.payment && (

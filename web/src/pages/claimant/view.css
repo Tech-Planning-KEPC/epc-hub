@@ -15,6 +15,12 @@
 .view-reason { white-space: pre-wrap; }
 .view-strong { font-weight: var(--weight-bold); }
 .view-action-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-top: var(--space-3); }
+.view-claim-controls { display: grid; gap: var(--space-2); }
+.view-claim-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); }
+.view-claim-actions > .btn { justify-content: center; min-width: 0; text-align: center; white-space: normal; word-break: keep-all; }
+@media (min-width: 640px) {
+  .view-claim-actions { justify-self: start; grid-auto-columns: 1fr; }
+}
 .view-expired p { margin: 0; }
 
 /* totals / people */

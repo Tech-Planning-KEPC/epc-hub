@@ -139,7 +139,19 @@ test("editing a pending claim confirms a department approval that happened while
   const claimId = await claimIdByNo(claimNo);
   const received = await readMail({ type: "claim_received", claimId, address: email });
   await page.goto(linkTo(received, "/claim/view"));
-  await page.getByRole("link", { name: "수정", exact: true }).click();
+  if (info.project.name === "phone") await page.setViewportSize({ width: 320, height: 700 });
+  const edit = page.getByRole("link", { name: "수정", exact: true });
+  const cancel = page.getByRole("link", { name: "청구 취소", exact: true });
+  await expect(edit).toBeVisible();
+  await expect(cancel).toBeVisible();
+  const left = (await edit.boundingBox())!;
+  const right = (await cancel.boundingBox())!;
+  expect(Math.abs(left.y - right.y)).toBeLessThan(1);
+  expect(Math.abs(left.width - right.width)).toBeLessThan(1);
+  expect(Math.abs(left.height - right.height)).toBeLessThan(1);
+  expect(right.x).toBeGreaterThan(left.x + left.width);
+  expect(right.x + right.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await edit.click();
   await verifyEmail(page, email, { fixed: true });
   await expect(receiptCard(page, 1)).toBeVisible();
 
