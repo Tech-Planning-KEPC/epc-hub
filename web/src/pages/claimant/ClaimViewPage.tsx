@@ -19,19 +19,20 @@ import { KakaoNotice } from "./components/KakaoNotice";
 import { StaffNotice } from "./components/StaffNotice";
 import { ClaimBadge, ClaimDetail } from "./view/ClaimDetail";
 import { createSeq, findItem, isExpired, listIsEmpty, msLeft, rowSub, visibleGroups, type MyClaimItem, type MyClaimsList } from "./view/model";
+import { useT } from "../../i18n";
+import { errorMessage } from "../../i18n/errors";
 import "./view.css";
 
 export type { MyClaim } from "./view/ClaimDetail";
 
-const TITLE = "내 청구 확인";
-
 export default function ClaimViewPage() {
+  const t = useT();
   const token = useHashToken();
   return (
     <>
       <AppHeader linkTo="/" />
       <main className="page narrow claimant-page view-page">
-        <PageTitle>{TITLE}</PageTitle>
+        <PageTitle>{t("view.title")}</PageTitle>
         <KakaoNotice />
         {token ? (
           <>
@@ -57,6 +58,10 @@ const LOOKUP_GONE = new Set(["lookup_expired", "draft_expired", "draft_replaced"
 type Phase = "preparing" | "email" | "loading" | "list" | "expired" | "error";
 
 function MyClaims() {
+  const t = useT();
+  // Callbacks read the language through a ref: switching it must not restart the lookup.
+  const tRef = useRef(t);
+  tRef.current = t;
   const location = useLocation();
   const navigate = useNavigate();
   const [phase, setPhase] = useState<Phase>("preparing");
@@ -91,7 +96,7 @@ function MyClaims() {
       setPhase("email");
     } catch (e) {
       if (!seq.isCurrent(k)) return;
-      setErr(e instanceof StaffSessionError ? "staff" : "지금은 시작할 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
+      setErr(e instanceof StaffSessionError ? "staff" : tRef.current("c.cantStart"));
       setPhase("error");
     }
   }, [seq]);
@@ -130,7 +135,7 @@ function MyClaims() {
       } catch (e) {
         if (!seq.isCurrent(k)) return;
         if (e instanceof ApiError && LOOKUP_GONE.has(e.reason)) return expire();
-        setErr(e instanceof ApiError ? e.message : "목록을 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
+        setErr(errorMessage(tRef.current, e, "view.loadFail"));
         setPhase("error");
       }
     },
@@ -172,9 +177,9 @@ function MyClaims() {
   if (phase === "expired") {
     return (
       <Notice tone="warn" live className="view-expired">
-        <p>조회 시간이 끝났어요. 이메일을 다시 확인해 주세요.</p>
+        <p>{t("view.expired")}</p>
         <div className="view-action-buttons">
-          <Button variant="primary" onClick={() => void prepare()}>이메일 다시 확인</Button>
+          <Button variant="primary" onClick={() => void prepare()}>{t("view.reverify")}</Button>
         </div>
       </Notice>
     );
@@ -186,21 +191,21 @@ function MyClaims() {
       <Notice tone="error" live>
         <p>{err}</p>
         <div className="view-action-buttons">
-          <Button variant="secondary" onClick={() => (draftId ? void loadList(draftId) : void prepare())}>다시 시도</Button>
+          <Button variant="secondary" onClick={() => (draftId ? void loadList(draftId) : void prepare())}>{t("c.retry")}</Button>
         </div>
       </Notice>
     );
   }
 
-  if (phase === "loading") return <Skeleton rows={3} variant="row" label="목록을 불러오는 중" />;
+  if (phase === "loading") return <Skeleton rows={3} variant="row" label={t("view.loadingList")} />;
 
   if (phase === "list" && list) {
-    const groups = visibleGroups(list);
+    const groups = visibleGroups(list, t);
     return (
       <div className="view-list">
         {listIsEmpty(list) ? (
-          <Empty action={<LinkButton variant="primary" to={PATHS.claimNew}>지출 청구서 작성하기</LinkButton>}>
-            이 이메일로 낸 청구가 없습니다
+          <Empty action={<LinkButton variant="primary" to={PATHS.claimNew}>{t("home.new")}</LinkButton>}>
+            {t("view.empty")}
           </Empty>
         ) : (
           groups.map((g) => (
@@ -212,7 +217,7 @@ function MyClaims() {
                     key={i.claimId}
                     title={i.claimNo}
                     badge={<ClaimBadge status={i.status} />}
-                    sub={rowSub(i)}
+                    sub={rowSub(i, t)}
                     amount={formatCents(i.totalCents)}
                     onClick={() => openItem(i)}
                   />
@@ -221,7 +226,7 @@ function MyClaims() {
             </section>
           ))
         )}
-        {list.more && <p className="muted view-more">더 오래된 청구는 메일의 링크로 확인해 주세요</p>}
+        {list.more && <p className="muted view-more">{t("view.more")}</p>}
         <RequestLinks draftId={draftId} />
       </div>
     );

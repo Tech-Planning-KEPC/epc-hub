@@ -11,6 +11,7 @@ import { NavLink, Navigate, useLocation } from "react-router-dom";
 import type { AccountType } from "@shared/constants";
 import { PATHS } from "@shared/urls";
 import { useSession } from "../lib/session";
+import { LangScope } from "../i18n";
 import {
   ChurchLogo, Icon, LOGO_LABEL_ADMIN, LOGO_LABEL_QUEUE, Menu, Spinner, menuFits, useKeyboardOpen, type IconName, type MenuItem,
 } from "../ui";
@@ -171,7 +172,16 @@ function useCollapsedMenu(ready: boolean) {
   return { inner, measure, collapsed };
 }
 
-export function StaffLayout({ allow, children }: { allow?: AccountType[]; children: ReactNode }) {
+/** Staff screens are Korean only (design 8.3.7): shared UI parts inside always use "ko". */
+export function StaffLayout(props: { allow?: AccountType[]; children: ReactNode }) {
+  return (
+    <LangScope lang="ko">
+      <StaffShell {...props} />
+    </LangScope>
+  );
+}
+
+function StaffShell({ allow, children }: { allow?: AccountType[]; children: ReactNode }) {
   const { loading, account, logout } = useSession();
   const loc = useLocation();
   const keyboardOpen = useKeyboardOpen();

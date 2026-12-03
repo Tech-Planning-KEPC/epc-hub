@@ -9,12 +9,13 @@ import { Button, Notice, Section } from "../../../ui";
 import { ensureAnonymous, newPrepareRequestId, StaffSessionError } from "../lib/anon";
 import { EmailVerify } from "./EmailVerify";
 import { StaffNotice } from "./StaffNotice";
+import { useT } from "../../../i18n";
 import "../view.css";
 
-const SENT_TEXT = "청구가 있으면 링크를 이메일로 보냅니다.";
-const LINK_TEXT = "이메일로 링크 받기";
-
 export function RequestLinks({ title, draftId: givenDraft }: { title?: string; draftId?: string | null }) {
+  const t = useT();
+  const SENT_TEXT = t("links.sent");
+  const LINK_TEXT = t("links.get");
   const [open, setOpen] = useState(false);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
@@ -44,7 +45,7 @@ export function RequestLinks({ title, draftId: givenDraft }: { title?: string; d
       const r = await call<{ draftId: string }>("createDraft", { kind: "lookup", prepareRequestId: newPrepareRequestId() });
       if (alive.current) setDraftId(r.draftId);
     } catch (e) {
-      if (alive.current) setErr(e instanceof StaffSessionError ? "staff" : "지금은 시작할 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
+      if (alive.current) setErr(e instanceof StaffSessionError ? "staff" : t("c.cantStart"));
     }
   }
 

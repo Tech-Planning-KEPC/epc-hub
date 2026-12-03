@@ -24,13 +24,13 @@ import {
 } from "../lib/formModel";
 import { releaseSlot, uploadReceiptFile } from "../lib/upload";
 import { PrepareError } from "../lib/images";
-import { errorText } from "../../../lib/errors";
 import { ApiError } from "../../../lib/api";
 import { ReceiptCard, type ConflictKind } from "./ReceiptCard";
 import { useReceiptOcr } from "../lib/useReceiptOcr";
 import { releaseLock, runRefForSubmit, startLock } from "../lib/ocrState";
 import { ClaimantSection } from "./ClaimantSection";
 import { dropIndex, moveTo } from "../lib/reorder";
+import { useT } from "../../../i18n";
 
 interface Props {
   draftId: string;
@@ -74,6 +74,7 @@ function focusField(target?: string, fallback?: string) {
 
 export function ClaimForm(p: Props) {
   const { form, setForm } = p;
+  const t = useT();
   const [showErrors, setShowErrors] = useState(false);
   const [draftConflicts, setDraftConflicts] = useState<Record<string, ConflictKind[]>>({});
   const committee = p.codes.find((c) => c.code === form.committeeCode);
@@ -129,7 +130,8 @@ export function ClaimForm(p: Props) {
         .catch((e) => {
           if (!isLive(key)) return;
           const reason = e instanceof PrepareError ? e.reason : e instanceof ApiError ? e.reason : "upload_failed";
-          updateFile(key, { status: "error", error: reason === "upload_failed" ? "올리지 못했습니다. 다시 시도해 주세요." : errorText(reason) });
+          // The reason code is kept; ReceiptCard shows its text in the current language.
+          updateFile(key, { status: "error", error: reason });
           // The upload failed: nothing will be read for it. Keep the lock only for another photo still uploading.
           if (lock) {
             updateReceipt(rid, (r) =>
@@ -314,10 +316,10 @@ export function ClaimForm(p: Props) {
   // 6.9 receipt auto-read: photos are read in the background and fill empty fields (nothing else on screen).
   useReceiptOcr({ draftId: p.draftId, available: !!p.ocrAvailable, form, setForm });
 
-  const problems: FormProblem[] = formProblemList(form);
+  const problems: FormProblem[] = formProblemList(form, undefined, t);
   if (unavailable.size) {
     const bad = form.receipts.flatMap((r) => r.allocations.map((a, i) => (unavailable.has(a.itemCode) ? receiptFieldId(r.receiptId, `alloc.${i}.item`) : null))).find(Boolean);
-    problems.push({ text: "사용이 중지된 항목이 있습니다. 표시된 영수증의 항목을 다시 골라 주세요.", target: bad ?? undefined });
+    problems.push({ text: t("c.itemUnavailable"), target: bad ?? undefined });
   }
   const total = totalCents(form);
   const conflictsFor = (rid: string) => [...new Set([...(p.serverConflicts[rid] ?? []), ...(draftConflicts[rid] ?? [])])];
@@ -339,7 +341,7 @@ export function ClaimForm(p: Props) {
   return (
     <div className="claim-form">
       {showErrors && problems.length > 0 && (
-        <Notice tone="error" title="아래 칸을 확인해 주세요" id="claim-error-summary" className="error-summary" live>
+        <Notice tone="error" title={t("form.fixBelow")} id="claim-error-summary" className="error-summary" live>
           <ul>
             {problems.map((x) => (
               <li key={x.text + (x.target ?? "")}>
@@ -363,18 +365,18 @@ export function ClaimForm(p: Props) {
       )}
       {p.top}
 
-      <Section title="분류" aria-label="분류">
-        <Field label="위원회" required error={showErrors && !form.committeeCode ? "위원회를 골라 주세요." : undefined}>
+      <Section title={t("form.category")} aria-label={t("form.category")}>
+        <Field label={t("form.committee")} required error={showErrors && !form.committeeCode ? t("prob.committee") : undefined}>
           <select id="cl-committee" value={form.committeeCode} onChange={(e) => setForm((f) => ({ ...f, committeeCode: e.target.value, departmentCode: "" }))}>
-            <option value="">위원회를 고르세요</option>
+            <option value="">{t("form.committeePick")}</option>
             {p.codes.map((c) => (
               <option key={c.code} value={c.code}>{c.name}</option>
             ))}
           </select>
         </Field>
-        <Field label="부서" required error={showErrors && form.committeeCode && !form.departmentCode ? "부서를 골라 주세요." : undefined}>
+        <Field label={t("form.dept")} required error={showErrors && form.committeeCode && !form.departmentCode ? t("prob.dept") : undefined}>
           <select id="cl-dept" value={form.departmentCode} disabled={!committee} onChange={(e) => setForm((f) => ({ ...f, departmentCode: e.target.value }))}>
-            <option value="">{committee ? "부서를 고르세요" : "먼저 위원회를 고르세요"}</option>
+            <option value="">{committee ? t("form.deptPick") : t("form.deptFirst")}</option>
             {committee?.departments.map((d) => (
               <option key={d.code} value={d.code}>{d.name}</option>
             ))}
@@ -415,7 +417,7 @@ export function ClaimForm(p: Props) {
       ))}
       {form.receipts.length < LIMITS.receiptsPerClaim && (
         <button ref={addRef} type="button" className="add-receipt" onClick={() => setForm((f) => ({ ...f, receipts: [...f.receipts, newReceipt()] }))}>
-          + 영수증 추가
+          {t("form.addReceipt")}
         </button>
       )}
 
@@ -427,7 +429,7 @@ export function ClaimForm(p: Props) {
         className="claim-total-bar"
         summary={
           <span className="claim-total">
-            영수증 {form.receipts.length}개 · <strong>{formatCents(total)}</strong>
+            {t("form.receiptCount", { n: form.receipts.length })} · <strong>{formatCents(total)}</strong>
           </span>
         }
       >

@@ -3,26 +3,28 @@
 // payee values are not submitted. Phone and addresses are only shown to finance/admin.
 import { ChoiceTiles, Field, Icon, Section } from "../../../ui";
 import type { Delivery, UiAddress, UiForm } from "../lib/formModel";
+import { useT } from "../../../i18n";
 
 function AddressFields({ value, onChange, idPrefix, errors }: { value: UiAddress; onChange: (a: UiAddress) => void; idPrefix: string; errors: Errors }) {
+  const t = useT();
   const e = (k: string) => errors[`${idPrefix}-${k}`];
   const set = (k: keyof UiAddress) => (e: { target: { value: string } }) => onChange({ ...value, [k]: e.target.value });
   return (
     <div className="address-fields">
-      <Field label="주소 (Street)" required error={e("l1")}>
+      <Field label={t("cs.street")} required error={e("l1")}>
         <input id={`${idPrefix}-l1`} autoComplete="address-line1" value={value.line1} onChange={set("line1")} />
       </Field>
-      <Field label="주소 2 (Apt, Suite 등)" optional>
+      <Field label={t("cs.line2")} optional>
         <input id={`${idPrefix}-l2`} autoComplete="address-line2" value={value.line2} onChange={set("line2")} />
       </Field>
       <div className="address-row">
-        <Field label="도시 (City)" required className="grow" error={e("city")}>
+        <Field label={t("cs.city")} required className="grow" error={e("city")}>
           <input id={`${idPrefix}-city`} autoComplete="address-level2" value={value.city} onChange={set("city")} />
         </Field>
-        <Field label="주 (State)" required error={e("st")}>
+        <Field label={t("cs.state")} required error={e("st")}>
           <input id={`${idPrefix}-st`} autoComplete="address-level1" maxLength={2} value={value.state} onChange={set("state")} />
         </Field>
-        <Field label="우편번호" required error={e("zip")}>
+        <Field label={t("cs.zip")} required error={e("zip")}>
           <input id={`${idPrefix}-zip`} autoComplete="postal-code" inputMode="numeric" value={value.zip} onChange={set("zip")} />
         </Field>
       </div>
@@ -42,27 +44,28 @@ interface Props {
 }
 
 export function ClaimantSection({ form, onChange, email, errors = {} }: Props) {
+  const t = useT();
   const c = form.claimant;
   const setC = (patch: Partial<UiForm["claimant"]>) => onChange({ ...form, claimant: { ...c, ...patch } });
   return (
-    <Section title="청구인" aria-label="청구인 정보" className="claimant-section">
-      {email ? <p className="claimant-email">{email} <span className="ok">확인됨</span></p> : null}
-      <Field label="한글 이름" required error={errors["cl-nameko"]}>
+    <Section title={t("cs.title")} aria-label={t("cs.aria")} className="claimant-section">
+      {email ? <p className="claimant-email">{email} <span className="ok">{t("cs.verified")}</span></p> : null}
+      <Field label={t("cs.nameKo")} required error={errors["cl-nameko"]}>
         <input id="cl-nameko" autoComplete="name" value={c.nameKo} onChange={(e) => setC({ nameKo: e.target.value })} />
       </Field>
-      <Field label="영문 이름 (수표에 적히는 이름)" required error={errors["cl-nameen"]}>
+      <Field label={t("cs.nameEn")} required error={errors["cl-nameen"]}>
         <input id="cl-nameen" autoCapitalize="characters" value={c.nameEn} placeholder="GILDONG HONG" onChange={(e) => setC({ nameEn: e.target.value })} />
       </Field>
-      <Field label="전화" required error={errors["cl-phone"]}>
+      <Field label={t("cs.phone")} required error={errors["cl-phone"]}>
         <input id="cl-phone" type="tel" autoComplete="tel" value={c.phone} onChange={(e) => setC({ phone: e.target.value })} />
       </Field>
       <ChoiceTiles<Delivery>
-        legend="수표 받는 방법"
+        legend={t("cs.delivery")}
         name="delivery"
         value={c.delivery}
         options={[
-          { value: "pickup", label: "교회에서 받기" },
-          { value: "mail", label: "우편으로 받기" },
+          { value: "pickup", label: t("c.pickup") },
+          { value: "mail", label: t("c.mail") },
         ]}
         onChange={(v) => setC({ delivery: v })}
       />
@@ -77,11 +80,11 @@ export function ClaimantSection({ form, onChange, email, errors = {} }: Props) {
           onClick={() => onChange({ ...form, payeeOn: !form.payeeOn })}
         >
           <Icon name={form.payeeOn ? "chevron-down" : "chevron-right"} />
-          수표 수령인이 다를 때
+          {t("cs.payeeToggle")}
         </button>
         {form.payeeOn && (
           <div id="cl-payee-area" className="payee-area">
-            <Field label="수령인 영문 이름" required error={errors["cl-payee"]}>
+            <Field label={t("cs.payeeName")} required error={errors["cl-payee"]}>
               <input
                 id="cl-payee"
                 autoCapitalize="characters"

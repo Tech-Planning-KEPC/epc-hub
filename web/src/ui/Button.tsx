@@ -4,6 +4,7 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { Link, type LinkProps } from "react-router-dom";
 import { Spinner } from "./Spinner";
+import { useT } from "../i18n";
 
 export type ButtonVariant = "primary" | "secondary" | "text" | "danger" | "danger-solid";
 
@@ -33,7 +34,8 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>, StyleOpts
 }
 
 /** <button> with the design styles. type defaults to "button". */
-export function Button({ variant, block, size, className, busy, busyLabel = "처리 중…", icon, children, disabled, type = "button", ...rest }: ButtonProps) {
+export function Button({ variant, block, size, className, busy, busyLabel, icon, children, disabled, type = "button", ...rest }: ButtonProps) {
+  const t = useT();
   return (
     <button
       {...rest}
@@ -42,7 +44,7 @@ export function Button({ variant, block, size, className, busy, busyLabel = "처
       disabled={disabled || busy}
       aria-busy={busy || undefined}
     >
-      {busy ? <><Spinner className="ui-btn-spinner" />{busyLabel}</> : <>{icon}{children}</>}
+      {busy ? <><Spinner className="ui-btn-spinner" />{busyLabel ?? t("kit.busy")}</> : <>{icon}{children}</>}
     </button>
   );
 }

@@ -13,6 +13,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { call, ApiError } from "../../../lib/api";
 import { Button, Section } from "../../../ui";
 import { anyDeviceSecrets, deviceSecretFor, forgetDeviceSecret, rememberDevice } from "../lib/local";
+import { useT } from "../../../i18n";
+import { errorMessage } from "../../../i18n/errors";
 
 export type EmailVerifyMode = "new" | "revision" | "cancel" | "lookup";
 
@@ -62,6 +64,7 @@ export function EmailVerify(p: Props) {
   const mode: EmailVerifyMode = p.mode ?? (p.maskedEmail ? "cancel" : "new");
   const fixed = mode === "revision" || mode === "cancel";
   const isNew = mode === "new";
+  const t = useT();
   const publicDevice = !!p.publicDevice;
   const [email, setEmail] = useState(p.initialEmail ?? "");
   const [code, setCode] = useState("");
@@ -115,7 +118,7 @@ export function EmailVerify(p: Props) {
       setResendAt(t + RESEND_SECONDS * 1000);
       window.setTimeout(() => document.getElementById("cl-code")?.focus(), 0);
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "코드를 보내지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
+      setErr(errorMessage(t, e, "ev.sendFail"));
     } finally {
       setBusy(false);
     }
@@ -136,23 +139,23 @@ export function EmailVerify(p: Props) {
       p.onVerified({ email: r.email, via: "code", expiresAt: r.expiresAt ?? null });
     } catch (e) {
       const leftTries = e instanceof ApiError ? e.details?.attemptsLeft : undefined;
-      setErr(e instanceof ApiError ? e.message + (typeof leftTries === "number" ? ` (남은 횟수 ${leftTries}번)` : "") : "확인하지 못했습니다.");
+      setErr(e instanceof ApiError ? errorMessage(t, e, "ev.verifyFail") + (typeof leftTries === "number" ? ` ${t("ev.triesLeft", { n: leftTries })}` : "") : t("ev.verifyFail"));
     } finally {
       setBusy(false);
     }
   }
 
   // `hint={null}` turns the lookup default off.
-  const hint = p.hint !== undefined ? p.hint : mode === "lookup" ? "제출할 때 쓴 이메일을 넣어 주세요." : null;
+  const hint = p.hint !== undefined ? p.hint : mode === "lookup" ? t("ev.lookupHint") : null;
   const emailOk = fixed || EMAIL_RE.test(email.trim());
 
   return (
-    <Section title={p.title ?? "이메일 확인"} className="card email-verify">
+    <Section title={p.title ?? t("ev.title")} className="card email-verify">
       {fixed ? (
         <p className="email-fixed">{p.maskedEmail}</p>
       ) : (
         <div className="ui-field">
-          <label htmlFor="cl-email">이메일</label>
+          <label htmlFor="cl-email">{t("ev.email")}</label>
           <input
             id="cl-email"
             type="email"
@@ -180,16 +183,16 @@ export function EmailVerify(p: Props) {
 
       {!sent && (
         <Button variant="primary" onClick={() => void sendCode()} disabled={!ready || !emailOk} busy={busy}>
-          {!ready ? "준비 중…" : "확인 코드 받기"}
+          {!ready ? t("ev.preparing") : t("ev.send")}
         </Button>
       )}
       {p.status}
 
       {sent && (
         <div className="code-step">
-          <p className="ok code-sent" role="status">6자리 코드를 보냈어요</p>
+          <p className="ok code-sent" role="status">{t("ev.sent")}</p>
           <div className="ui-field code-field">
-            <label htmlFor="cl-code">확인 코드 6자리</label>
+            <label htmlFor="cl-code">{t("ev.codeLabel")}</label>
             <div className="code-boxes">
               <input
                 id="cl-code"
@@ -214,10 +217,10 @@ export function EmailVerify(p: Props) {
             </div>
           </div>
           <Button variant="primary" onClick={() => void verify()} disabled={code.length !== 6} busy={busy}>
-            확인
+            {t("ev.verify")}
           </Button>
           <Button variant="text" className="resend" onClick={() => void sendCode(true)} disabled={busy || left > 0}>
-            코드 다시 받기{left > 0 ? <span className="resend-left"> ({left}초)</span> : null}
+            {t("ev.resend")}{left > 0 ? <span className="resend-left"> {t("ev.resendLeft", { n: left })}</span> : null}
           </Button>
         </div>
       )}
@@ -243,6 +246,7 @@ export function DeviceSettings({
   onPublicDeviceChange: (on: boolean) => void;
   showNotice?: boolean;
 }) {
+  const t = useT();
   const [remembered, setRemembered] = useState(() => anyDeviceSecrets().length > 0);
   const [forgetting, setForgetting] = useState(false);
   const [forgot, setForgot] = useState(false);
@@ -259,21 +263,21 @@ export function DeviceSettings({
   return (
     <div className="device-settings">
       {showNotice && !publicDevice && (
-        <p className="device-notice">이 브라우저에서 90일 동안 이메일을 기억합니다. 함께 쓰는 기기라면 공용 기기를 선택하세요.</p>
+        <p className="device-notice">{t("dev.notice")}</p>
       )}
       <div className="device-settings-row">
-        <span className="device-settings-title">이 기기 설정</span>
+        <span className="device-settings-title">{t("dev.title")}</span>
         <label className="row">
           <input type="checkbox" checked={publicDevice} onChange={(e) => onPublicDeviceChange(e.target.checked)} />
-          공용 기기 (이 기기에 저장 안 함)
+          {t("dev.public")}
         </label>
         {remembered && (
           <Button variant="text" className="small-text" onClick={() => void forget()} busy={forgetting}>
-            이 기기 잊기
+            {t("dev.forget")}
           </Button>
         )}
       </div>
-      {forgot ? <p className="device-notice" role="status">이 기기를 잊었습니다.</p> : null}
+      {forgot ? <p className="device-notice" role="status">{t("dev.forgot")}</p> : null}
     </div>
   );
 }

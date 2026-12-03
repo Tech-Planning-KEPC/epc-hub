@@ -2,10 +2,12 @@
 // opening the link changes nothing; [입금 완료] + a confirmation Sheet sends a POST through the callable.
 // Layout 8.3.4 ⑧: one check-info card + the fixed [입금 완료] bar.
 // The token is read from the URL fragment and removed from the address bar right away.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { formatCents } from "@shared/money";
 import { call, ApiError } from "../../lib/api";
+import { formatDate, useT } from "../../i18n";
+import { errorMessage } from "../../i18n/errors";
 import { AppHeader, BottomBar, Button, LinkButton, Notice, PageTitle, Section, Sheet, Skeleton } from "../../ui";
 import type { DepositInfo } from "./types";
 import "../claimant/view.css";
@@ -46,6 +48,9 @@ export default function ClaimDepositPage() {
 }
 
 function DepositView({ token }: { token: string | null }) {
+  const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [info, setInfo] = useState<DepositInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,7 +61,7 @@ function DepositView({ token }: { token: string | null }) {
     if (!token) return;
     call<DepositInfo>("getDepositInfo", { token })
       .then(setInfo)
-      .catch((e) => setError(e instanceof ApiError ? e.message : "정보를 불러오지 못했습니다. 잠시 뒤 다시 열어 주세요."));
+      .catch((e) => setError(errorMessage(tRef.current, e, "dep.loadFail")));
   }, [token]);
 
   async function confirm() {
@@ -68,7 +73,7 @@ function DepositView({ token }: { token: string | null }) {
       setDone(true);
       setInfo({ ...info, status: "deposited" });
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
+      setError(errorMessage(t, e, "dep.fail"));
       if (e instanceof ApiError && e.reason === "payment_void") setInfo({ ...info, status: "void" });
     } finally {
       setBusy(false);
@@ -81,13 +86,13 @@ function DepositView({ token }: { token: string | null }) {
       <>
         <AppHeader linkTo="/" />
         <main className="page narrow claimant-page view-page">
-          <PageTitle>입금 완료</PageTitle>
+          <PageTitle>{t("det.deposit")}</PageTitle>
           <Notice tone="warn">
-            <p>링크 정보가 없습니다. 보안을 위해 주소의 링크 정보는 화면을 연 직후 지워집니다.</p>
-            <p>메일의 [입금 완료] 링크를 다시 눌러 주세요.</p>
+            <p>{t("dep.noLink1")}</p>
+            <p>{t("dep.noLink2")}</p>
           </Notice>
           <div className="view-action-buttons">
-            <LinkButton variant="secondary" to="/">처음으로</LinkButton>
+            <LinkButton variant="secondary" to="/">{t("c.home")}</LinkButton>
           </div>
         </main>
       </>
@@ -98,41 +103,41 @@ function DepositView({ token }: { token: string | null }) {
     <>
       <AppHeader linkTo="/" />
       <main className="page narrow claimant-page view-page">
-        <PageTitle>수표 입금 완료</PageTitle>
+        <PageTitle>{t("dep.title")}</PageTitle>
         {error && <Notice tone="error" live>{error}</Notice>}
-        {!info && !error && <Skeleton rows={4} label="수표 정보를 불러오는 중" />}
+        {!info && !error && <Skeleton rows={4} label={t("dep.loading")} />}
         {info && (
           <div className="view-detail">
             {info.status === "void" && (
-              <Notice tone="warn" title="이 수표는 무효 처리되었습니다.">
-                이 링크로는 처리할 수 없습니다. 새 수표가 발송되면 새로 받는 메일의 링크를 사용해 주세요.
+              <Notice tone="warn" title={t("dep.voidTitle")}>
+                {t("dep.voidBody")}
               </Notice>
             )}
             {info.status === "deposited" && (
-              <Notice tone="success" live title={done ? "입금 완료로 처리했습니다. 감사합니다." : "이미 입금 완료로 처리된 수표입니다."}>
-                더 이상 안내 메일이 가지 않습니다.
+              <Notice tone="success" live title={done ? t("dep.doneNow") : t("dep.doneBefore")}>
+                {t("dep.noMoreMail")}
               </Notice>
             )}
             {info.status === "sent" && (
               <p className="muted view-line">
-                은행에 입금하셨으면 [입금 완료]를 눌러 주세요. 누르기 전까지 안내 메일이 계속 가고, 발송 30일이 지나면 새 청구를 할 수 없습니다.
+                {t("dep.sentHelp")}
               </p>
             )}
-            <Section title="수표 정보">
+            <Section title={t("dep.info")}>
               <dl className="view-dl">
-                <dt>수표 번호</dt>
+                <dt>{t("det.checkNo")}</dt>
                 <dd>{info.checkNumber}</dd>
-                <dt>금액</dt>
+                <dt>{t("dep.amount")}</dt>
                 <dd><strong>{formatCents(info.totalCents)}</strong></dd>
-                <dt>받는 사람</dt>
+                <dt>{t("dep.payee")}</dt>
                 <dd>{info.payeeName}</dd>
-                <dt>받는 방법</dt>
-                <dd>{info.delivery === "mail" ? "우편" : "교회에서 수령"}</dd>
-                <dt>발행일</dt>
-                <dd>{info.issuedDate}</dd>
+                <dt>{t("dep.how")}</dt>
+                <dd>{info.delivery === "mail" ? t("det.mail") : t("det.pickedUp")}</dd>
+                <dt>{t("dep.issued")}</dt>
+                <dd>{formatDate(t.lang, info.issuedDate)}</dd>
               </dl>
               <hr className="ui-divider" />
-              <h3 className="view-subtitle">이 수표에 포함된 청구</h3>
+              <h3 className="view-subtitle">{t("dep.included")}</h3>
               <ul className="view-claims">
                 {info.claims.map((c) => (
                   <li key={c.claimNo}>
@@ -143,21 +148,21 @@ function DepositView({ token }: { token: string | null }) {
               </ul>
             </Section>
             {info.status === "sent" && (
-              <BottomBar summary={<>수표 {info.checkNumber} · <strong>{formatCents(info.totalCents)}</strong></>}>
-                <Button variant="primary" busy={busy} onClick={() => setAsking(true)}>입금 완료</Button>
+              <BottomBar summary={<>{t("det.check", { no: info.checkNumber })} · <strong>{formatCents(info.totalCents)}</strong></>}>
+                <Button variant="primary" busy={busy} onClick={() => setAsking(true)}>{t("det.deposit")}</Button>
               </BottomBar>
             )}
           </div>
         )}
         <Sheet
           open={asking}
-          title="은행에 입금하셨나요?"
-          confirmLabel="확인"
+          title={t("dep.ask")}
+          confirmLabel={t("kit.confirm")}
           busy={busy}
           onConfirm={() => void confirm()}
           onCancel={() => setAsking(false)}
         >
-          {info && <p>수표 {info.checkNumber} ({formatCents(info.totalCents)})를 입금 완료로 처리합니다.</p>}
+          {info && <p>{t("dep.askBody", { no: info.checkNumber, amount: formatCents(info.totalCents) })}</p>}
         </Sheet>
       </main>
     </>

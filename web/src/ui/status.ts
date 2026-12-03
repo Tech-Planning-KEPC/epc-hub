@@ -1,18 +1,18 @@
-// Claim status → Korean label, badge tone and progress step (design 8.3.2 status colors, 8.3.3 Steps).
-import type { ClaimStatus } from "@shared/constants";
+// Claim status → label, badge tone and progress step (design 8.3.2 status colors, 8.3.3 Steps).
+// Labels come from the i18n tables (ko.ts "status.*", "step.*"); the constants below are the Korean ones.
+import { CLAIM_STATUSES, type ClaimStatus } from "@shared/constants";
+import { tKo, type TFunc } from "../i18n";
 
 export type StatusTone = "wait" | "info" | "done" | "rejected" | "cancelled";
 
-export const CLAIM_STATUS_LABEL: Record<ClaimStatus, string> = {
-  dept_review: "부장 승인 대기",
-  chair_review: "위원장 승인 대기",
-  finance_review: "재정부 승인 대기",
-  check_pending: "수표 준비",
-  check_sent: "수표 발송됨",
-  deposited: "완료",
-  rejected: "반려됨",
-  cancelled: "취소됨",
-};
+/** Status label in the language of `t` (unknown values are shown as they are). */
+export function statusLabel(t: TFunc, status: ClaimStatus | string): string {
+  return (CLAIM_STATUSES as readonly string[]).includes(status) ? t(`status.${status as ClaimStatus}`) : status;
+}
+
+export const CLAIM_STATUS_LABEL: Record<ClaimStatus, string> = Object.fromEntries(
+  CLAIM_STATUSES.map((s) => [s, tKo(`status.${s}`)]),
+) as Record<ClaimStatus, string>;
 
 export const CLAIM_STATUS_TONE: Record<ClaimStatus, StatusTone> = {
   dept_review: "wait",
@@ -25,7 +25,12 @@ export const CLAIM_STATUS_TONE: Record<ClaimStatus, StatusTone> = {
   cancelled: "cancelled",
 };
 
-/** The six progress steps shown by <Steps>. */
+const STEP_KEYS = ["step.0", "step.1", "step.2", "step.3", "step.4", "step.5"] as const;
+
+/** The six progress steps shown by <Steps>, in the language of `t`. */
+export const stepNames = (t: TFunc = tKo): string[] => STEP_KEYS.map((k) => t(k));
+
+/** The six progress steps (Korean). */
 export const STEP_NAMES = ["부장", "위원장", "재정부", "수표 준비", "수표 발송", "완료"] as const;
 
 /** Step index (0–5) of an in-progress or finished claim; null for rejected/cancelled. */
@@ -35,6 +40,6 @@ export function stepIndexForStatus(status: ClaimStatus): number | null {
 }
 
 /** Screen-reader text for the steps, e.g. "6단계 중 3단계: 재정부 승인 대기". */
-export function stepsAriaText(current: number, label: string): string {
-  return `${STEP_NAMES.length}단계 중 ${current + 1}단계: ${label}`;
+export function stepsAriaText(current: number, label: string, t: TFunc = tKo): string {
+  return t("steps.aria", { total: STEP_KEYS.length, n: current + 1, label });
 }

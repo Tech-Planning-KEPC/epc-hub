@@ -8,7 +8,7 @@ import { formatCents, parseDollarsToCents } from "@shared/money";
 import { BottomBar, Button, Notice, Section } from "../../../ui";
 import type { PubCommittee } from "../lib/codes";
 import { allocationAmounts, claimedCents, ownDupNotice, totalCents, type OwnCheckResult, type UiForm } from "../lib/formModel";
-import { koreanDateText } from "../lib/ocrState";
+import { longDate, useT } from "../../../i18n";
 
 interface Props {
   /** Current 6.10 own-claim results per card (from the form screen). */
@@ -25,6 +25,7 @@ interface Props {
 }
 
 export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, error, ownDup, payeeConfirm }: Props) {
+  const t = useT();
   const committee = codes.find((c) => c.code === form.committeeCode);
   const dept = committee?.departments.find((d) => d.code === form.departmentCode);
   const itemName = (code: string) => dept?.items.find((i) => i.code === code)?.name ?? "";
@@ -36,19 +37,19 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
 
   return (
     <div className="review">
-      <Section className="review-card" aria-label="청구 내용 확인">
+      <Section className="review-card" aria-label={t("rv.aria")}>
         <dl className="payee-confirm">
           <div>
-            <dt>수표 수취인</dt>
+            <dt>{t("rv.payee")}</dt>
             <dd className="big-line">{payeeName}</dd>
           </div>
           <div>
-            <dt>받는 곳</dt>
-            <dd className="big-line">{mail ? "우편으로 받기" : "교회에서 받기"}</dd>
+            <dt>{t("rv.where")}</dt>
+            <dd className="big-line">{mail ? t("c.mail") : t("c.pickup")}</dd>
           </div>
           {mail && (
             <div>
-              <dt>보낼 주소</dt>
+              <dt>{t("rv.address")}</dt>
               <dd className="big-line">{address}</dd>
             </div>
           )}
@@ -56,7 +57,7 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
         {payeeConfirm && (
           <label className="row payee-check">
             <input type="checkbox" checked={payeeConfirm.checked} onChange={(e) => payeeConfirm.onChange(e.target.checked)} />
-            이번 수표도 이 수취인·주소로 받습니다
+            {t("rv.confirm")}
           </label>
         )}
         <hr className="ui-divider" />
@@ -65,15 +66,15 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
         </p>
         <ol className="review-receipts">
           {form.receipts.map((r, i) => {
-            const own = ownDup?.[r.receiptId] ? ownDupNotice(ownDup[r.receiptId]!) : null;
+            const own = ownDup?.[r.receiptId] ? ownDupNotice(ownDup[r.receiptId]!, t) : null;
             const receipt = parseDollarsToCents(r.receiptAmount) ?? 0;
             const claimed = claimedCents(r);
             return (
               <li key={r.receiptId} className="review-receipt">
                 <div className="review-line">
                   <span className="review-no">{i + 1}</span>
-                  <span className="review-date">{koreanDateText(r.receiptDate)}</span>
-                  <span className="review-merchant">{r.noMerchant ? "[상호 없음]" : r.merchant}</span>
+                  <span className="review-date">{longDate(t, r.receiptDate)}</span>
+                  <span className="review-merchant">{r.noMerchant ? t("c.noMerchantTag") : r.merchant}</span>
                   <strong className="review-amount">{formatCents(claimed)}</strong>
                 </div>
                 <ul className="review-allocs">
@@ -85,28 +86,28 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
                   ))}
                 </ul>
                 <p className="review-meta">
-                  파일 {r.files.length}개
-                  {claimed < receipt && ` · 영수증 ${formatCents(receipt)} 중 일부만 청구: ${r.partialReason}`}
-                  {r.exceptionReason && ` · 다른 영수증 사유: ${r.exceptionReason}`}
+                  {t("rv.files", { n: r.files.length })}
+                  {claimed < receipt && ` · ${t("rv.partial", { amount: formatCents(receipt), reason: r.partialReason })}`}
+                  {r.exceptionReason && ` · ${t("rv.exception", { reason: r.exceptionReason })}`}
                 </p>
                 {own && (
                   <div className="own-dup-notice review-meta">
-                    {own.lines.map((t) => (
-                      <p key={t}>{t}</p>
+                    {own.lines.map((line) => (
+                      <p key={line}>{line}</p>
                     ))}
                   </div>
                 )}
-                {r.duplicateAck?.reason.trim() && <p className="review-meta">[계속 청구] 이유: {r.duplicateAck.reason}</p>}
+                {r.duplicateAck?.reason.trim() && <p className="review-meta">{t("rv.dupAck", { reason: r.duplicateAck.reason })}</p>}
               </li>
             );
           })}
         </ol>
         <hr className="ui-divider" />
         <p className="review-claimant">
-          청구인 {form.claimant.nameKo} ({form.claimant.nameEn})
+          {t("rv.claimant", { ko: form.claimant.nameKo, en: form.claimant.nameEn })}
         </p>
         <div className="review-total">
-          <span>합계</span>
+          <span>{t("rv.total")}</span>
           <strong className="total-big">{formatCents(totalCents(form))}</strong>
         </div>
       </Section>
@@ -117,14 +118,14 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
       )}
       {blocked && (
         <p id="payee-check-why" className="sr-only">
-          위의 &quot;이번 수표도 이 수취인·주소로 받습니다&quot;를 체크해야 제출할 수 있습니다.
+          {t("rv.why")}
         </p>
       )}
       <BottomBar>
         <Button onClick={onBack} disabled={busy}>
-          고치기
+          {t("rv.back")}
         </Button>
-        <Button variant="primary" block={false} onClick={onSubmit} busy={busy} busyLabel="제출하는 중…" disabled={blocked} aria-describedby={blocked ? "payee-check-why" : undefined}>
+        <Button variant="primary" block={false} onClick={onSubmit} busy={busy} busyLabel={t("rv.submitting")} disabled={blocked} aria-describedby={blocked ? "payee-check-why" : undefined}>
           {submitLabel}
         </Button>
       </BottomBar>

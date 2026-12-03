@@ -6,7 +6,10 @@ import type { ClaimStatus } from "@shared/constants";
 import { PATHS } from "@shared/urls";
 import { formatCents } from "@shared/money";
 import { call, ApiError } from "../../../lib/api";
-import { Badge, Button, CLAIM_STATUS_LABEL, CLAIM_STATUS_TONE, Icon, LinkButton, Notice, Section, Skeleton, Steps, stepIndexForStatus } from "../../../ui";
+import { Badge, Button, CLAIM_STATUS_TONE, Icon, LinkButton, Notice, Section, Skeleton, Steps, stepIndexForStatus } from "../../../ui";
+import { statusLabel } from "../../../ui/status";
+import { formatDate, useT } from "../../../i18n";
+import { errorMessage } from "../../../i18n/errors";
 import { tokenHref } from "../lib/hashToken";
 import { eventText, fmtTime } from "../lib/labels";
 import { anyDeviceSecrets, forgetDeviceSecret } from "../lib/local";
@@ -45,7 +48,8 @@ export interface MyClaim {
 
 /** Status badge that also carries the legacy `.badge` class (E2E: `.badge` with "완료"). */
 export function ClaimBadge({ status }: { status: ClaimStatus }) {
-  return <span className={`ui-badge badge ${CLAIM_STATUS_TONE[status] ?? "cancelled"}`}>{CLAIM_STATUS_LABEL[status] ?? status}</span>;
+  const t = useT();
+  return <span className={`ui-badge badge ${CLAIM_STATUS_TONE[status] ?? "cancelled"}`}>{statusLabel(t, status)}</span>;
 }
 
 /** Reasons that mean the list-origin token ran out (or the list was replaced). */
@@ -65,6 +69,9 @@ interface Props {
 }
 
 export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresAt, errorExtra }: Props) {
+  const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [claim, setClaim] = useState<MyClaim | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [fileErr, setFileErr] = useState<string | null>(null);
@@ -88,7 +95,7 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
       .catch((e) => {
         if (!alive.current) return;
         if (source === "list" && e instanceof ApiError && LIST_GONE.has(e.reason)) return expiredRef.current?.();
-        setErr(e instanceof ApiError ? e.message : "청구서를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
+        setErr(errorMessage(tRef.current, e, "det.loadFail"));
       });
     return () => {
       alive.current = false;
@@ -114,7 +121,7 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
     } catch (e) {
       w?.close();
       if (source === "list" && e instanceof ApiError && LIST_GONE.has(e.reason)) return expiredRef.current?.();
-      if (alive.current) setFileErr(e instanceof ApiError ? e.message : "영수증을 열지 못했습니다.");
+      if (alive.current) setFileErr(errorMessage(t, e, "det.fileFail"));
     }
   }
 
@@ -126,7 +133,7 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
 
   const back = onBack ? (
     <button type="button" className="btn text view-back" onClick={onBack}>
-      <Icon name="arrow-left" /> 목록
+      <Icon name="arrow-left" /> {t("det.list")}
     </button>
   ) : null;
 
@@ -143,14 +150,14 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
     return (
       <div className="view-detail">
         {back}
-        <Skeleton rows={4} label="청구서를 불러오는 중" />
+        <Skeleton rows={4} label={t("det.loading")} />
       </div>
     );
   }
 
   const c = claim;
   const stepIdx = stepIndexForStatus(c.status);
-  const label = stepsLabel(c.status);
+  const label = stepsLabel(c.status, t);
   return (
     <div className="view-detail">
       {back}
@@ -158,81 +165,81 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
       <div className="view-head">
         <strong className="view-claimno">{c.claimNo}</strong>
         <ClaimBadge status={c.status} />
-        {c.round > 1 && <Badge tone="cancelled">{c.round}회차</Badge>}
+        {c.round > 1 && <Badge tone="cancelled">{t("c.round", { n: c.round })}</Badge>}
       </div>
 
       {c.status === "deposited" ? <Steps status="deposited" /> : stepIdx != null && label && <Steps current={stepIdx} label={label} />}
 
       {c.status === "rejected" && c.rejection && (
-        <Notice tone="error" title="반려 사유" className="view-action">
+        <Notice tone="error" title={t("det.reason")} className="view-action">
           <p className="view-reason">{c.rejection.reason}</p>
-          {c.actions.lastChance && <p className="view-strong">다음 제출이 마지막 기회입니다.</p>}
-          {!c.actions.canRevise && <p>더 수정할 수 없습니다. 취소만 할 수 있습니다.</p>}
+          {c.actions.lastChance && <p className="view-strong">{t("c.lastChance")}</p>}
+          {!c.actions.canRevise && <p>{t("det.noRevise")}</p>}
           <div className="view-action-buttons">
             {c.actions.editToken && (
-              <LinkButton variant="primary" to={tokenHref(PATHS.claimEdit, c.actions.editToken)}>수정해서 다시 제출</LinkButton>
+              <LinkButton variant="primary" to={tokenHref(PATHS.claimEdit, c.actions.editToken)}>{t("det.edit")}</LinkButton>
             )}
             {c.actions.cancelToken && (
-              <LinkButton variant="danger" to={tokenHref(PATHS.claimCancel, c.actions.cancelToken)}>청구 취소</LinkButton>
+              <LinkButton variant="danger" to={tokenHref(PATHS.claimCancel, c.actions.cancelToken)}>{t("det.cancel")}</LinkButton>
             )}
           </div>
         </Notice>
       )}
 
       {c.actions.depositToken && c.payment && (
-        <Notice tone="info" title="수표를 보냈어요" className="view-action">
-          <p>수표 번호 <strong>{c.payment.checkNumber}</strong> · 이 청구 <strong>{formatCents(c.totalCents)}</strong></p>
-          <p>은행에 입금하셨으면 눌러 주세요.</p>
+        <Notice tone="info" title={t("det.checkSent")} className="view-action">
+          <p>{t("det.checkNo")} <strong>{c.payment.checkNumber}</strong> · {t("det.thisClaim")} <strong>{formatCents(c.totalCents)}</strong></p>
+          <p>{t("det.depositAsk")}</p>
           <div className="view-action-buttons">
-            <LinkButton variant="primary" to={tokenHref(PATHS.claimDeposit, c.actions.depositToken)}>입금 완료</LinkButton>
+            <LinkButton variant="primary" to={tokenHref(PATHS.claimDeposit, c.actions.depositToken)}>{t("det.deposit")}</LinkButton>
           </div>
         </Notice>
       )}
 
       {c.payment?.status === "void" && c.status !== "deposited" && (
-        <Notice tone="warn">수표가 무효 처리되었습니다. 새 수표를 보내면 메일로 알려 드립니다.</Notice>
+        <Notice tone="warn">{t("det.void")}</Notice>
       )}
 
       {c.status === "cancelled" && (
         <Notice tone="info">
-          취소된 청구입니다.{c.cancelled?.reason ? ` (${c.cancelled.reason})` : ""}
+          {t("det.cancelled")}{c.cancelled?.reason ? ` (${c.cancelled.reason})` : ""}
         </Notice>
       )}
 
       <Section className="view-summary">
-        <div className="view-total">청구 합계 <strong>{formatCents(c.totalCents)}</strong></div>
+        <div className="view-total">{t("det.total")} <strong>{formatCents(c.totalCents)}</strong></div>
         <div className="muted">{c.committeeName} · {c.departmentName}</div>
         {c.payment && (
           <div className="muted">
-            수표 {c.payment.checkNumber} · 발행일 {c.payment.issuedDate} ·{" "}
-            {c.payment.status === "void" ? "무효 처리됨" : c.payment.status === "deposited" ? "입금 완료" : c.payment.delivery === "mail" ? "우편 발송" : "교회에서 수령"}
+            {t("det.check", { no: c.payment.checkNumber })} · {t("det.issued", { date: formatDate(t.lang, c.payment.issuedDate) })} ·{" "}
+            {c.payment.status === "void" ? t("det.voided") : c.payment.status === "deposited" ? t("det.deposit") : c.payment.delivery === "mail" ? t("det.mailed") : t("det.pickedUp")}
           </div>
         )}
         <hr className="ui-divider" />
         <dl className="view-dl">
-          <dt>청구인</dt>
+          <dt>{t("det.claimant")}</dt>
           <dd>{c.claimant.nameKo} ({c.claimant.nameEn}) · {c.claimant.email}</dd>
-          <dt>수표 받는 분</dt>
+          <dt>{t("det.payee")}</dt>
           <dd>
             {c.effectivePayee.nameEn} ·{" "}
             {c.effectivePayee.delivery === "pickup"
-              ? "교회에서 받기"
+              ? t("c.pickup")
               : c.effectiveAddress
                 ? `${c.effectiveAddress.line1}${c.effectiveAddress.line2 ? ", " + c.effectiveAddress.line2 : ""}, ${c.effectiveAddress.city}, ${c.effectiveAddress.state} ${c.effectiveAddress.zip}`
-                : "우편"}
+                : t("det.mail")}
           </dd>
         </dl>
       </Section>
 
-      <Section title="영수증">
+      <Section title={t("det.receipts")}>
         {fileErr && <Notice tone="error" live>{fileErr}</Notice>}
         <ul className="view-receipts">
           {c.entries.map((e, i) => (
             <li key={e.receiptId}>
               <div className="view-receipt-top">
                 <span className="view-receipt-main">
-                  <span className="muted">{e.receiptDate}</span>
-                  <span className="view-merchant">{e.noMerchant ? "[상호 없음]" : e.merchant}</span>
+                  <span className="muted">{formatDate(t.lang, e.receiptDate)}</span>
+                  <span className="view-merchant">{e.noMerchant ? t("c.noMerchantTag") : e.merchant}</span>
                 </span>
                 <strong className="view-amount">{formatCents(e.claimedCents)}</strong>
               </div>
@@ -241,12 +248,12 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
                   <li key={j}>{a.itemCode} {a.itemName} — {a.description} {formatCents(a.amountCents)}</li>
                 ))}
               </ul>
-              {e.partialReason && <div className="muted">일부만 청구 (영수증 {formatCents(e.receiptAmountCents)}): {e.partialReason}</div>}
+              {e.partialReason && <div className="muted">{t("det.partial", { amount: formatCents(e.receiptAmountCents), reason: e.partialReason })}</div>}
               {e.files.length > 0 && (
-                <div className="view-files" aria-label={`영수증 ${i + 1} 파일`}>
+                <div className="view-files" aria-label={t("det.filesAria", { n: i + 1 })}>
                   {e.files.map((f, k) => (
                     <Button key={f.fileId} variant="text" onClick={() => void openFile(f.fileId)}>
-                      {f.contentType === "application/pdf" ? `PDF ${k + 1}` : `사진 ${k + 1}`} 보기
+                      {f.contentType === "application/pdf" ? t("det.viewPdf", { n: k + 1 }) : t("det.viewPhoto", { n: k + 1 })}
                     </Button>
                   ))}
                 </div>
@@ -258,16 +265,16 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
 
       <Section className="view-history">
         <button type="button" className="btn text view-history-toggle" aria-expanded={historyOpen} onClick={() => setHistoryOpen((o) => !o)}>
-          {historyOpen ? "기록 접기 ▾" : "기록 보기 ▸"}
+          {historyOpen ? t("det.historyClose") : t("det.historyOpen")}
         </button>
         {historyOpen && (
           <ul className="timeline">
-            {c.timeline.map((t, i) => (
+            {c.timeline.map((ev, i) => (
               <li key={i}>
-                <span className="muted">{fmtTime(t.at)}</span> <strong>{eventText(t.type, t.stage)}</strong>
-                {t.name && <span> · {t.name}</span>}
-                {t.round > 1 && <span className="muted"> ({t.round}회차)</span>}
-                {t.reason && <div className="muted">사유: {t.reason}</div>}
+                <span className="muted">{fmtTime(ev.at, t)}</span> <strong>{eventText(ev.type, ev.stage, t)}</strong>
+                {ev.name && <span> · {ev.name}</span>}
+                {ev.round > 1 && <span className="muted"> ({t("c.round", { n: ev.round })})</span>}
+                {ev.reason && <div className="muted">{t("det.reasonLine", { reason: ev.reason })}</div>}
               </li>
             ))}
           </ul>
@@ -275,9 +282,9 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
       </Section>
 
       {hasDevice && !forgot && (
-        <button type="button" className="btn text view-small-link" onClick={() => void forgetDevice()}>이 기기 잊기</button>
+        <button type="button" className="btn text view-small-link" onClick={() => void forgetDevice()}>{t("dev.forget")}</button>
       )}
-      {forgot && <p className="ok view-small">이 기기에 기억된 이메일 확인을 지웠습니다.</p>}
+      {forgot && <p className="ok view-small">{t("det.forgot")}</p>}
     </div>
   );
 }

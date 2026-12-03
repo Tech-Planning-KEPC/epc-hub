@@ -8,22 +8,24 @@ import { routes as workflowRoutes } from "./pages/workflow/routes";
 import { routes as paymentsRoutes } from "./pages/payments/routes";
 import { SessionProvider } from "./lib/session";
 import { AppHeader, LinkButton } from "./ui";
+import { ClaimantLang, LangProvider, useT } from "./i18n";
 
 // URL map: see functions/src/shared/urls.ts (PATHS). Each module adds its own routes in pages/<module>/routes.tsx.
 
 /** Home `/` (design 8.3.4 ①): centered logo, title, the two claimant actions, staff login link. Nothing else. */
 function Home() {
+  const t = useT();
   return (
     <div className="home-page">
       <main className="home-main">
         <AppHeader variant="home" />
-        <h1>온라인 지출 청구</h1>
+        <h1>{t("home.title")}</h1>
         <div className="home-actions">
-          <LinkButton variant="primary" size="lg" block to="/claim/new">지출 청구서 작성하기</LinkButton>
-          <LinkButton variant="secondary" block to="/claim/view">내 청구 확인하기</LinkButton>
+          <LinkButton variant="primary" size="lg" block to="/claim/new">{t("home.new")}</LinkButton>
+          <LinkButton variant="secondary" block to="/claim/view">{t("home.view")}</LinkButton>
         </div>
       </main>
-      <Link className="home-staff-link" to="/login">부장·위원장·재정부 로그인 <span aria-hidden="true">›</span></Link>
+      <Link className="home-staff-link" to="/login">{t("home.staff")} <span aria-hidden="true">›</span></Link>
     </div>
   );
 }
@@ -38,7 +40,7 @@ function NotFound() {
 }
 
 const all: RouteObject[] = [
-  { path: "/", element: <Home /> },
+  { path: "/", element: <ClaimantLang><Home /></ClaimantLang> },
   ...claimantRoutes,
   ...accountsRoutes,
   ...codesRoutes,
@@ -53,8 +55,10 @@ const router = createBrowserRouter(all);
 
 export default function App() {
   return (
-    <SessionProvider>
-      <RouterProvider router={router} />
-    </SessionProvider>
+    <LangProvider>
+      <SessionProvider>
+        <RouterProvider router={router} />
+      </SessionProvider>
+    </LangProvider>
   );
 }

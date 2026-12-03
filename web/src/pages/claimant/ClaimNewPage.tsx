@@ -39,6 +39,7 @@ import { KakaoNotice } from "./components/KakaoNotice";
 import { StaffNotice } from "./components/StaffNotice";
 import type { ConflictKind } from "./components/ReceiptCard";
 import { conflictKindsByCard, submitErrorText, type SubmitResult } from "./lib/submitResult";
+import { useT, type MsgKey } from "../../i18n";
 
 type Step = "email" | "blocked" | "form" | "review" | "done";
 
@@ -58,6 +59,7 @@ function fromSaved(saved: Partial<UiForm>): UiForm {
 }
 
 export default function ClaimNewPage() {
+  const t = useT();
   const [draftId, setDraftId] = useState<string | null>(null);
   const [prep, setPrep] = useState<PrepPhase>("preparing");
   const [codes, setCodes] = useState<PubCommittee[]>([]);
@@ -87,7 +89,7 @@ export default function ClaimNewPage() {
   const [badItems, setBadItems] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<MsgKey | null>(null);
   const [done, setDone] = useState<{ claimNo: string } | null>(null);
   // 6.9.1 기능 표시: createDraft's ocrAvailable (missing = false: photos are not read).
   const [ocrAvailable, setOcrAvailable] = useState(false);
@@ -247,20 +249,20 @@ export default function ClaimNewPage() {
       }
       if (r.reason === "duplicate") {
         setConflicts(conflictKindsByCard<ConflictKind>(r.conflicts));
-        setNotice("이미 청구된 영수증과 겹치는 카드가 있습니다. 표시된 카드를 확인해 주세요.");
+        setNotice("c.dupNotice");
         setStep("form");
       } else {
-        setSubmitError("제출이 여러 번 거부되어 더 진행할 수 없습니다. 재정부에 문의해 주세요.");
+        setSubmitError(t("c.dupLimit"));
       }
     } catch (e) {
       if (isLost(e)) return backToCode("lost");
       if (e instanceof ApiError && e.reason === "claimant_blocked") return setStep("blocked");
       if (e instanceof ApiError && e.reason === "item_unavailable") {
         setBadItems(new Set((e.details?.items ?? []).map((x: { itemCode: string }) => x.itemCode)));
-        setNotice("사용이 중지된 항목이 있습니다. 표시된 영수증의 항목을 다시 골라 주세요.");
+        setNotice("c.itemUnavailable");
         return setStep("form");
       }
-      setSubmitError(submitErrorText(e));
+      setSubmitError(submitErrorText(e, t));
     } finally {
       setBusy(false);
     }
@@ -274,11 +276,11 @@ export default function ClaimNewPage() {
       className="prefill-notice"
       action={
         <Button variant="text" className="small-text" onClick={clearPrefilled}>
-          지우기
+          {t("new.clear")}
         </Button>
       }
     >
-      지난 청구 정보로 채웠어요
+      {t("new.prefilled")}
     </Notice>
   ) : null;
 
@@ -288,8 +290,8 @@ export default function ClaimNewPage() {
       <AppHeader linkTo={step === "done" ? PATHS.home : undefined} />
       <main className="page narrow claimant-page">
         {step !== "done" && (
-          <PageTitle sub={step === "form" ? "(선택)이 없는 칸은 꼭 채워 주세요" : undefined}>
-            {step === "review" ? "제출 전 확인" : "지출 청구서 작성"}
+          <PageTitle sub={step === "form" ? t("c.requiredHint") : undefined}>
+            {step === "review" ? t("new.reviewTitle") : t("new.title")}
           </PageTitle>
         )}
         <KakaoNotice />
@@ -300,8 +302,8 @@ export default function ClaimNewPage() {
             {reverify && (
               <Notice tone="warn" live>
                 {reverify === "lost"
-                  ? "이 기기의 이메일 기억이 끝났어요. 확인 코드로 다시 확인해 주세요."
-                  : "공용 기기로 바꿔서 확인 코드로 다시 확인합니다."}
+                  ? t("new.lost")
+                  : t("new.public")}
               </Notice>
             )}
             <EmailVerify
@@ -317,15 +319,15 @@ export default function ClaimNewPage() {
           </>
         )}
         {draftId && step === "blocked" && <BlockedNotice draftId={draftId} />}
-        {notice && step === "form" && <Notice tone="warn">{notice}</Notice>}
+        {notice && step === "form" && <Notice tone="warn">{t(notice)}</Notice>}
         {step === "form" && codesState !== "ok" && (
           <Notice tone={codesState === "error" ? "error" : "info"} live>
             {codesState === "loading" ? (
-              "분류 목록을 불러오는 중입니다…"
+              t("new.codesLoading")
             ) : (
               <>
-                분류 목록을 불러오지 못했습니다.{" "}
-                <Button variant="text" className="small-text inline" onClick={loadCodes}>다시 시도</Button>
+                {t("new.codesError")}{" "}
+                <Button variant="text" className="small-text inline" onClick={loadCodes}>{t("c.retry")}</Button>
               </>
             )}
           </Notice>
@@ -346,7 +348,7 @@ export default function ClaimNewPage() {
                 setStep("review");
                 window.scrollTo({ top: 0 });
               }}
-              nextLabel="확인 화면으로"
+              nextLabel={t("c.toReview")}
               ocrAvailable={ocrAvailable}
               onOwnDupChange={setOwnDup}
               top={prefillNotice}
@@ -359,7 +361,7 @@ export default function ClaimNewPage() {
             form={form}
             codes={codes}
             busy={busy}
-            submitLabel="제출하기"
+            submitLabel={t("new.submit")}
             onBack={() => setStep("form")}
             onSubmit={() => void submit()}
             error={submitError}
@@ -372,13 +374,13 @@ export default function ClaimNewPage() {
             <span className="done-icon" aria-hidden="true">
               <Icon name="check" />
             </span>
-            <h1 id="done-title">제출했습니다</h1>
-            <p className="done-label">청구 번호</p>
+            <h1 id="done-title">{t("new.done")}</h1>
+            <p className="done-label">{t("c.claimNo")}</p>
             <p className="total-big">{done.claimNo}</p>
-            <p className="done-sub">진행 상황을 이메일로 알려 드려요</p>
+            <p className="done-sub">{t("new.doneSub")}</p>
             <div className="done-actions">
-              <LinkButton to={PATHS.claimView}>내 청구 확인하기</LinkButton>
-              <LinkButton variant="text" to={PATHS.home}>처음으로</LinkButton>
+              <LinkButton to={PATHS.claimView}>{t("home.view")}</LinkButton>
+              <LinkButton variant="text" to={PATHS.home}>{t("c.home")}</LinkButton>
             </div>
           </section>
         )}
@@ -389,20 +391,21 @@ export default function ClaimNewPage() {
 
 /** Preparation status (8.1): announced to screen readers; no cause is asserted. */
 function PrepStatus({ phase, onRetry }: { phase: PrepPhase; onRetry: () => void }) {
+  const t = useT();
   const text =
     phase === "preparing"
-      ? "작성 준비 중입니다…"
+      ? t("prep.preparing")
       : phase === "slow"
-        ? "준비에 시간이 걸리고 있습니다. 잠시만 기다려 주세요."
+        ? t("prep.slow")
         : phase === "stalled"
-          ? "준비가 아직 끝나지 않았습니다. [다시 시도]를 눌러 주세요."
+          ? t("prep.stalled")
           : phase === "error"
-            ? "준비하지 못했습니다. [다시 시도]를 눌러 주세요."
+            ? t("prep.error")
             : "";
   return (
     <div role="status" aria-live="polite" className="prep-status">
       {text && <p>{text}</p>}
-      {(phase === "stalled" || phase === "error") && <Button onClick={onRetry}>다시 시도</Button>}
+      {(phase === "stalled" || phase === "error") && <Button onClick={onRetry}>{t("c.retry")}</Button>}
     </div>
   );
 }

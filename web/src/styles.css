@@ -279,6 +279,18 @@ table.table td.num, table.table th.num { text-align: right; font-variant-numeric
 .ui-header-center.login .ui-logo { height: var(--logo-login); }
 .ui-header-subtitle { margin: 0; font-size: var(--font-body); font-weight: var(--weight-label); color: var(--color-text-muted); }
 
+/* LanguageToggle "한글 | English" (design 8.3.7): two small text buttons, the current one bold. */
+.ui-lang { display: inline-flex; align-items: center; flex: none; font-size: var(--font-secondary); white-space: nowrap; }
+.ui-lang-item { display: inline-flex; align-items: center; }
+.ui-lang-sep { color: var(--color-line); padding: 0 2px; }
+.ui-lang-btn {
+  min-height: var(--touch-min); padding: 0 6px; border: 0; background: none; border-radius: var(--radius-control);
+  font: inherit; color: var(--color-text-muted); cursor: pointer;
+}
+.ui-lang-btn.is-current { color: var(--color-text); font-weight: var(--weight-bold); }
+.ui-lang-btn:hover { color: var(--color-primary); }
+.ui-lang.corner { position: absolute; top: calc(var(--space-1) + env(safe-area-inset-top, 0px)); right: calc(var(--gutter) - var(--space-2)); }
+
 /* PageTitle */
 .ui-page-title { margin: var(--space-5) 0 var(--space-4); }
 .ui-page-title h1 { margin: 0; }
@@ -539,7 +551,7 @@ table.table td.num, table.table th.num { text-align: right; font-variant-numeric
 .mail-reauth-card { width: min(var(--width-sheet), 100%); }
 
 /* Home (design 8.3.4 ①) */
-.home-page { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; max-width: var(--width-claimant); margin: 0 auto; padding: 0 var(--gutter) calc(var(--space-5) + var(--safe-bottom)); }
+.home-page { position: relative; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; max-width: var(--width-claimant); margin: 0 auto; padding: 0 var(--gutter) calc(var(--space-5) + var(--safe-bottom)); }
 .home-main { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-bottom: 12vh; }
 .home-main h1 { text-align: center; margin: var(--space-4) 0 var(--space-6); }
 .home-actions { display: flex; flex-direction: column; gap: var(--space-3); }

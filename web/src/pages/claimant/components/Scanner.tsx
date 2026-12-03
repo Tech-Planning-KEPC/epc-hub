@@ -18,6 +18,7 @@ import { trapTab } from "../../../ui/focus";
 import { dist, clampPt, fitBox, fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
 import { detectCorners, exportPage, loadSource, releaseSource, type ScanSource } from "../lib/scanImage";
 import { releaseCanvas } from "../lib/images";
+import { useT, type MsgKey } from "../../../i18n";
 
 export const LIVE_SCAN_ENABLED = false;
 
@@ -55,11 +56,12 @@ const stage: React.CSSProperties = { flex: 1, minHeight: 0, display: "flex", ali
 const bar: React.CSSProperties = { display: "flex", flexWrap: "wrap", gap: "0.5rem", padding: "0.75rem", justifyContent: "center", background: "#111" };
 
 export default function Scanner(p: ScannerProps) {
+  const t = useT();
   const [cur, setCur] = useState<Current | null>(null);
   const [pages, setPages] = useState<File[]>([]);
   const [view, setView] = useState<View>("adjust");
-  const [busy, setBusy] = useState<string | null>("사진을 읽는 중…");
-  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState<MsgKey | null>("sc.reading");
+  const [note, setNote] = useState<MsgKey | null>(null);
   const camRef = useRef<HTMLInputElement>(null);
   const curRef = useRef<Current | null>(null);
   const closed = useRef(false);
@@ -106,7 +108,7 @@ export default function Scanner(p: ScannerProps) {
 
   /** `before`: the pages finished so far (passed in, since finishCurrent's setPages is not visible in this closure). */
   async function acceptPhoto(file: File, before: File[] = pages) {
-    setBusy("영수증 모서리를 찾는 중…");
+    setBusy("sc.corners");
     setNote(null);
     try {
       const src = await loadSource(file);
@@ -114,7 +116,7 @@ export default function Scanner(p: ScannerProps) {
       const found = detectCorners(src);
       setCurrent({ src, quad: found ?? fullQuad(src.view.width, src.view.height), detected: !!found, file });
       setView("adjust");
-      setNote(found ? null : "모서리를 찾지 못했습니다. 네 모서리를 끌어 맞춰 주세요.");
+      setNote(found ? null : "sc.noCorners");
     } catch {
       // The browser cannot decode it here (e.g. HEIC): use the photo as it is; the normal upload path explains.
       if (!closed.current) p.onDone([...before, file]);
@@ -131,7 +133,7 @@ export default function Scanner(p: ScannerProps) {
   async function finishCurrent(): Promise<File[]> {
     const c = curRef.current;
     if (!c) return pages;
-    setBusy("자르는 중…");
+    setBusy("sc.cropping");
     let file: File;
     try {
       file = await exportPage(c.src, c.quad, pages.length + 1);
@@ -167,19 +169,19 @@ export default function Scanner(p: ScannerProps) {
   const cornersOk = !!cur && isConvexQuad(cur.quad);
 
   return createPortal(
-    <div ref={dialogRef} style={overlay} role="dialog" aria-modal="true" aria-label="영수증 스캔">
+    <div ref={dialogRef} style={overlay} role="dialog" aria-modal="true" aria-label={t("rc.scan")}>
       <div style={{ ...bar, justifyContent: "space-between", background: "transparent" }}>
-        <strong ref={topRef} tabIndex={-1}>영수증 스캔{p.maxPages > 1 ? ` (${pages.length + (cur ? 1 : 0)}/${p.maxPages}장)` : ""}</strong>
+        <strong ref={topRef} tabIndex={-1}>{t("rc.scan")}{p.maxPages > 1 ? ` ${t("sc.pages", { n: pages.length + (cur ? 1 : 0), max: p.maxPages })}` : ""}</strong>
         <button className="btn ghost" style={{ color: "#fff" }} onClick={p.onClose}>
-          닫기
+          {t("kit.close")}
         </button>
       </div>
-      {camera && <p style={{ margin: "0 0.75rem", fontSize: "0.9rem" }}>어두운 바탕 위에 펴 놓고 찍어 주세요.</p>}
-      {note && <p style={{ margin: "0.25rem 0.75rem", color: "#ffd479", fontSize: "0.9rem" }}>{note}</p>}
+      {camera && <p style={{ margin: "0 0.75rem", fontSize: "0.9rem" }}>{t("sc.tip")}</p>}
+      {note && <p style={{ margin: "0.25rem 0.75rem", color: "#ffd479", fontSize: "0.9rem" }}>{t(note)}</p>}
 
       <div style={stage}>
-        {busy && <p aria-live="polite">{busy}</p>}
-        {!busy && cur && view === "original" && <CanvasView canvas={cur.src.view} label="원래 사진" />}
+        {busy && <p aria-live="polite">{t(busy)}</p>}
+        {!busy && cur && view === "original" && <CanvasView canvas={cur.src.view} label={t("sc.original")} />}
         {!busy && cur && view === "adjust" && (
           <CornerEditor
             cur={cur}
@@ -207,20 +209,20 @@ export default function Scanner(p: ScannerProps) {
         {cur && !busy && (
           <>
             <button className="btn" onClick={() => setView(view === "original" ? "adjust" : "original")}>
-              {view === "original" ? "모서리 보기" : "원래 사진 보기"}
+              {view === "original" ? t("sc.showCorners") : t("sc.showOriginal")}
             </button>
-            <button className="btn" onClick={() => takePhoto("replace")}>{camera ? "다시 찍기" : "다시 고르기"}</button>
+            <button className="btn" onClick={() => takePhoto("replace")}>{camera ? t("sc.retake") : t("sc.repick")}</button>
             {canAddPage && (
-              <button className="btn" disabled={!cornersOk} onClick={() => takePhoto("next")}>다음 장 추가</button>
+              <button className="btn" disabled={!cornersOk} onClick={() => takePhoto("next")}>{t("sc.nextPage")}</button>
             )}
-            <button className="btn primary" disabled={!cornersOk} onClick={() => void done()}>완료</button>
+            <button className="btn primary" disabled={!cornersOk} onClick={() => void done()}>{t("sc.done")}</button>
           </>
         )}
         {!cur && !busy && (
           <>
-            <button className="btn" onClick={() => takePhoto("replace")}>{camera ? "다시 찍기" : "다시 고르기"}</button>
+            <button className="btn" onClick={() => takePhoto("replace")}>{camera ? t("sc.retake") : t("sc.repick")}</button>
             {pages.length > 0 && (
-              <button className="btn primary" onClick={() => p.onDone(pages)}>완료</button>
+              <button className="btn primary" onClick={() => p.onDone(pages)}>{t("sc.done")}</button>
             )}
           </>
         )}
@@ -293,7 +295,8 @@ function CornerEditor({ cur, onChange }: { cur: Current; onChange: (q: Quad) => 
     q[i] = clampPt({ x: q[i].x + dx, y: q[i].y + dy }, w, h);
     onChange(q);
   };
-  const names = ["왼쪽 위", "오른쪽 위", "오른쪽 아래", "왼쪽 아래"];
+  const t = useT();
+  const names = [t("sc.c0"), t("sc.c1"), t("sc.c2"), t("sc.c3")];
   const step = Math.max(2, Math.round(Math.max(w, h) / 100));
 
   // Size the box from the space actually available so photo, overlay and pointer mapping share one w:h box
@@ -323,7 +326,7 @@ function CornerEditor({ cur, onChange }: { cur: Current; onChange: (q: Quad) => 
       onPointerUp={onUp}
       onPointerCancel={onUp}
     >
-      <CanvasView canvas={cur.src.view} label="원래 사진" fill />
+      <CanvasView canvas={cur.src.view} label={t("sc.original")} fill />
       <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}>
         <polygon
           points={cur.quad.map((c) => `${c.x},${c.y}`).join(" ")}
@@ -343,7 +346,7 @@ function CornerEditor({ cur, onChange }: { cur: Current; onChange: (q: Quad) => 
             key={i}
             className="btn ghost"
             style={{ color: "#fff", padding: "0.1rem 0.4rem" }}
-            aria-label={`${names[i]} 모서리 (화살표 키로 옮기기)`}
+            aria-label={t("sc.cornerAria", { name: names[i] })}
             onKeyDown={(e) => {
               const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
               if (d) {

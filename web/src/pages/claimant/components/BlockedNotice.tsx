@@ -2,14 +2,16 @@
 import { useState } from "react";
 import { call } from "../../../lib/api";
 import { Button, Notice } from "../../../ui";
+import { useT } from "../../../i18n";
 
 export function BlockedNotice({ draftId }: { draftId: string }) {
+  const t = useT();
   const [state, setState] = useState<"idle" | "busy" | "sent">("idle");
   return (
-    <Notice tone="warn" title="아직 입금되지 않은 수표가 있습니다." className="claimant-notice" live>
-      <p>입금 후 [입금 완료]를 누르면 새 청구를 할 수 있습니다.</p>
+    <Notice tone="warn" title={t("blk.title")} className="claimant-notice" live>
+      <p>{t("blk.body")}</p>
       {state === "sent" ? (
-        <p className="ok" role="status">링크를 이메일로 보냈습니다.</p>
+        <p className="ok" role="status">{t("blk.sent")}</p>
       ) : (
         <Button
           variant="primary"
@@ -20,7 +22,7 @@ export function BlockedNotice({ draftId }: { draftId: string }) {
             setState("sent");
           }}
         >
-          입금 완료 링크를 이메일로 다시 받기
+          {t("blk.resend")}
         </Button>
       )}
     </Notice>

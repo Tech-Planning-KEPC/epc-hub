@@ -7,6 +7,7 @@
 //   - a response is applied only when its requestId and the card's attachment fingerprint match
 //   - device storage keeps the form values as normal (no read results, no OCR bookkeeping)
 import type { UiFile, UiForm, UiReceipt } from "./formModel";
+import { longDate, tKo } from "../../../i18n";
 
 /** Status checks every 2, 4, 8, 16 seconds; stop 45 seconds after the first request (6.9.3). */
 export const POLL_DELAYS_MS = [2000, 4000, 8000, 16000] as const;
@@ -288,10 +289,7 @@ export function pollAt(startedAt: number, attempt: number): number | null {
 // ---------- texts ----------
 
 /** "2026-03-04" -> "2026년 3월 4일" (review screen). */
-export const koreanDateText = (d: string | null | undefined) => {
-  const m = d ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(d) : null;
-  return m ? `${m[1]}년 ${Number(m[2])}월 ${Number(m[3])}일` : "";
-};
+export const koreanDateText = (d: string | null | undefined) => longDate(tKo, d);
 
 let reqSeq = 0;
 /** Request ids for suggestReceiptFields (server: /^[A-Za-z0-9_-]{8,64}$/). */

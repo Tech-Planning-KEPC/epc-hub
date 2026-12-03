@@ -1,7 +1,8 @@
 // Pure helpers for 내 청구 목록 and 개인 조회 (design 8.1, 8.3.4 ⑥⑦, 10.3 listMyClaims). No storage: the list and its
 // tokens live only in the page's memory.
 import type { ClaimStatus } from "@shared/constants";
-import { CLAIM_STATUS_LABEL, STEP_NAMES, stepIndexForStatus } from "../../../ui/status";
+import { statusLabel, stepNames, stepIndexForStatus } from "../../../ui/status";
+import { shortDate as shortDateText, tKo, type MsgKey, type TFunc } from "../../../i18n";
 
 export interface MyClaimItem {
   claimId: string;
@@ -25,12 +26,12 @@ export interface MyClaimsList {
 
 export type GroupKey = keyof MyClaimsList["groups"];
 
-export const GROUP_TITLES: Record<GroupKey, string> = { todo: "할 일 있음", active: "진행 중", done: "끝난 청구" };
+const GROUP_KEY: Record<GroupKey, MsgKey> = { todo: "view.group.todo", active: "view.group.active", done: "view.group.done" };
 const GROUP_ORDER: GroupKey[] = ["todo", "active", "done"];
 
 /** Groups to show, in order; empty groups (and their titles) are left out. */
-export function visibleGroups(list: MyClaimsList): { key: GroupKey; title: string; items: MyClaimItem[] }[] {
-  return GROUP_ORDER.filter((k) => list.groups[k].length > 0).map((k) => ({ key: k, title: GROUP_TITLES[k], items: list.groups[k] }));
+export function visibleGroups(list: MyClaimsList, t: TFunc = tKo): { key: GroupKey; title: string; items: MyClaimItem[] }[] {
+  return GROUP_ORDER.filter((k) => list.groups[k].length > 0).map((k) => ({ key: k, title: t(GROUP_KEY[k]), items: list.groups[k] }));
 }
 
 export const listIsEmpty = (list: MyClaimsList) => GROUP_ORDER.every((k) => list.groups[k].length === 0);
@@ -48,30 +49,27 @@ export function findItem(list: MyClaimsList | null, claimId: string | null): MyC
 export const msLeft = (expiresAt: number, nowMs = Date.now()) => Math.max(0, expiresAt - nowMs);
 export const isExpired = (expiresAt: number | null | undefined, nowMs = Date.now()) => expiresAt != null && expiresAt <= nowMs;
 
-/** "12월 1일" in church time (America/Los_Angeles). */
-export function shortDate(ms: number): string {
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", month: "numeric", day: "numeric" }).formatToParts(new Date(ms));
-  const m = parts.find((p) => p.type === "month")?.value ?? "";
-  const d = parts.find((p) => p.type === "day")?.value ?? "";
-  return `${m}월 ${d}일`;
+/** "12월 1일" (en "Dec 1") in church time (America/Los_Angeles). */
+export function shortDate(ms: number, t: TFunc = tKo): string {
+  return shortDateText(t, ms);
 }
 
 /** Second line of a list row: "예배위원회 · 12월 1일" (+ " · 2회차"). */
-export function rowSub(i: MyClaimItem): string {
-  return [i.committeeName, shortDate(i.submittedAt), i.round > 1 ? `${i.round}회차` : ""].filter(Boolean).join(" · ");
+export function rowSub(i: MyClaimItem, t: TFunc = tKo): string {
+  return [i.committeeName, shortDate(i.submittedAt, t), i.round > 1 ? t("c.round", { n: i.round }) : ""].filter(Boolean).join(" · ");
 }
 
 /**
  * Screen-reader label for <Steps>. Worded so it never repeats the badge text (e.g. "부장 승인 대기"): the badge
  * stays the only element with the status name.
  */
-export function stepsLabel(status: ClaimStatus): string | null {
+export function stepsLabel(status: ClaimStatus, t: TFunc = tKo): string | null {
   const i = stepIndexForStatus(status);
   if (i == null) return null;
-  if (i <= 2) return `${STEP_NAMES[i]} 승인을 기다리는 중`;
-  if (status === "check_pending") return "수표를 준비하는 중";
-  if (status === "check_sent") return "수표를 보냈어요. 입금을 기다리는 중";
-  return CLAIM_STATUS_LABEL[status];
+  if (i <= 2) return t("view.stepWait", { name: stepNames(t)[i] });
+  if (status === "check_pending") return t("view.stepCheckPending");
+  if (status === "check_sent") return t("view.stepCheckSent");
+  return statusLabel(t, status);
 }
 
 /**

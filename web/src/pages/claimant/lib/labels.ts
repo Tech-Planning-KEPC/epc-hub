@@ -1,38 +1,28 @@
-// Korean labels for claim states and events on claimant screens.
-export const STATUS_TEXT: Record<string, string> = {
-  dept_review: "부장 승인 대기",
-  chair_review: "위원장 승인 대기",
-  finance_review: "재정부 확인 대기",
-  check_pending: "수표 발송 대기",
-  check_sent: "수표 발송됨 (입금 대기)",
-  deposited: "완료",
-  rejected: "반려됨",
-  cancelled: "취소됨",
+// Labels for claim stages and timeline events on claimant screens (texts in i18n ko.ts / en.ts).
+import { formatDateTime, tKo, type MsgKey, type TFunc } from "../../../i18n";
+
+const STAGE_KEY: Record<string, MsgKey> = { dept: "stage.dept", chair: "stage.chair", finance: "stage.finance" };
+
+/** Approval stage name ("부장", "위원장", "재정부"); "" for an unknown stage. */
+export const stageText = (stage: string | null | undefined, t: TFunc = tKo) => (stage && STAGE_KEY[stage] ? t(STAGE_KEY[stage]) : "");
+
+const EVENT_KEY: Record<string, MsgKey> = {
+  submitted: "evt.submitted",
+  resubmitted: "evt.resubmitted",
+  approved: "evt.approved",
+  rejected: "evt.rejected",
+  cancelled: "evt.cancelled",
+  restored: "evt.restored",
+  redirected: "evt.reassigned",
+  reassigned: "evt.reassigned",
+  check_sent: "evt.check_sent",
+  deposit_reminder: "evt.deposit_reminder",
+  deposited: "evt.deposited",
+  payment_void: "evt.payment_void",
 };
 
-export const STAGE_TEXT: Record<string, string> = { dept: "부장", chair: "위원장", finance: "재정부" };
-
-export function eventText(type: string, stage: string | null): string {
-  const s = stage ? STAGE_TEXT[stage] ?? "" : "";
-  switch (type) {
-    case "submitted": return "제출";
-    case "resubmitted": return "다시 제출";
-    case "approved": return `${s} 승인`;
-    case "rejected": return `${s} 반려`;
-    case "cancelled": return "청구 취소";
-    case "restored": return "취소 복구";
-    case "redirected":
-    case "reassigned": return "담당자 변경";
-    case "check_sent": return "수표 발송";
-    case "deposit_reminder": return "입금 안내";
-    case "deposited": return "입금 완료";
-    case "payment_void": return "수표 무효 처리";
-    default: return "기록";
-  }
+export function eventText(type: string, stage: string | null, t: TFunc = tKo): string {
+  return t(EVENT_KEY[type] ?? "evt.other", { stage: stageText(stage, t) });
 }
 
-export const STEPS = ["dept_review", "chair_review", "finance_review", "check_pending", "check_sent", "deposited"] as const;
-export const STEP_TEXT = ["부장", "위원장", "재정부", "수표 준비", "수표 발송", "완료"];
-
-export const fmtTime = (ms: number | null) =>
-  ms === null ? "" : new Intl.DateTimeFormat("ko-KR", { timeZone: "America/Los_Angeles", dateStyle: "medium", timeStyle: "short" }).format(new Date(ms));
+export const fmtTime = (ms: number | null, t: TFunc = tKo) => formatDateTime(t.lang, ms);

@@ -28,44 +28,88 @@ export const randomMerchant = (base: string) => `${base} ${Math.random().toStrin
 export const cents = (dollars: string) => Math.round(Number(dollars) * 100);
 export const fmt = (c: number) => `$${Math.floor(c / 100).toLocaleString("en-US")}.${String(c % 100).padStart(2, "0")}`;
 
+/** Claimant screen language (design 8.3.7). The helpers default to Korean, the default language. */
+export type Lang = "ko" | "en";
+
+/** Texts the helpers look for, per claimant screen language (web/src/i18n/ko.ts, en.ts). */
+export const UI_TEXT = {
+  ko: {
+    verifyTitle: "이메일 확인",
+    sendCode: /확인 코드 받기|코드 다시 받기/,
+    codeSent: "6자리 코드를 보냈어요",
+    verify: "확인",
+    receipt: (n: number) => `영수증 ${n}`,
+    scan: "영수증 스캔",
+    done: "완료",
+    uploading: "올리는 중…",
+    merchantPh: "예: Costco",
+    descPh: "예: VIP 집회 다과",
+    newClaim: "지출 청구서 작성하기",
+    toReview: "확인 화면으로",
+    submit: "제출하기",
+    myClaims: "내 청구 확인",
+    editTitle: "청구서 수정해서 다시 제출",
+  },
+  en: {
+    verifyTitle: "Verify your email",
+    sendCode: /Send code|Resend code/,
+    codeSent: "We sent a 6-digit code",
+    verify: "Verify",
+    receipt: (n: number) => `Receipt ${n}`,
+    scan: "Scan receipt",
+    done: "Done",
+    uploading: "Uploading…",
+    merchantPh: "e.g. Costco",
+    descPh: "e.g. Snacks for VIP meeting",
+    newClaim: "Submit an expense claim",
+    toReview: "Review",
+    submit: "Submit",
+    myClaims: "My claims",
+    editTitle: "Edit and resubmit claim",
+  },
+} as const;
+
 /** Email verification step (new claim: type the address; fixed-email drafts: just send the code). */
-export async function verifyEmail(page: Page, email: string, opts: { fixed?: boolean } = {}) {
-  const box = page.locator(".card", { has: page.getByRole("heading", { name: "이메일 확인" }) });
+export async function verifyEmail(page: Page, email: string, opts: { fixed?: boolean; lang?: Lang } = {}) {
+  const T = UI_TEXT[opts.lang ?? "ko"];
+  const box = page.locator(".card", { has: page.getByRole("heading", { name: T.verifyTitle }) });
   await expect(box).toBeVisible();
   if (!opts.fixed) await page.locator("#cl-email").fill(email);
   const since = Date.now();
-  await box.getByRole("button", { name: /확인 코드 받기|코드 다시 받기/ }).click();
+  await box.getByRole("button", { name: T.sendCode }).click();
   // A browser that already verified this email on a new claim is remembered (design Q53): no code, straight on.
-  const sent = box.getByText("6자리 코드를 보냈어요");
+  const sent = box.getByText(T.codeSent);
   const form = page.locator("#cl-committee");
   await expect(sent.or(form)).toBeVisible();
   if (await form.isVisible()) return;
   const code = await claimantEmailCode(email, since);
   await page.locator("#cl-code").fill(code);
-  await box.getByRole("button", { name: "확인", exact: true }).click();
+  await box.getByRole("button", { name: T.verify, exact: true }).click();
 }
 
-export const receiptCard = (page: Page, n: number) => page.locator(`section.receipt-card[aria-label="영수증 ${n}"]`);
+export const receiptCard = (page: Page, n: number, lang: Lang = "ko") =>
+  page.locator(`section.receipt-card[aria-label="${UI_TEXT[lang].receipt(n)}"]`);
 
 /** The in-page crop editor (8.1 영수증 스캔), opened for every picked photo. */
-export const scannerDialog = (page: Page) => page.getByRole("dialog", { name: "영수증 스캔" });
+export const scannerDialog = (page: Page, lang: Lang = "ko") => page.getByRole("dialog", { name: UI_TEXT[lang].scan });
 
 /** Accept the photo in the scanner, whose default view is the corner editor (design Q55): press [완료]. */
-export async function finishScan(page: Page) {
-  const dlg = scannerDialog(page);
-  await expect(dlg.getByRole("button", { name: "완료" })).toBeEnabled({ timeout: 30_000 });
-  await dlg.getByRole("button", { name: "완료" }).click();
+export async function finishScan(page: Page, lang: Lang = "ko") {
+  const dlg = scannerDialog(page, lang);
+  const done = UI_TEXT[lang].done;
+  await expect(dlg.getByRole("button", { name: done })).toBeEnabled({ timeout: 30_000 });
+  await dlg.getByRole("button", { name: done }).click();
 }
 
 /** [사진첩/파일에서 고르기]: photos go through the crop editor one by one; PDFs are uploaded as they are. */
-export async function attachFile(card: Locator, file: Fixture, expectedCount = 1) {
+export async function attachFile(card: Locator, file: Fixture, expectedCount = 1, lang: Lang = "ko") {
   await card.locator('input[type="file"][multiple]').setInputFiles(file);
   if (file.mimeType.startsWith("image/")) {
-    await finishScan(card.page());
-    await expect(scannerDialog(card.page())).toHaveCount(0);
+    await finishScan(card.page(), lang);
+    await expect(scannerDialog(card.page(), lang)).toHaveCount(0);
   }
   await expect(card.locator(".file-thumb")).toHaveCount(expectedCount);
-  await expect(card.getByText("올리는 중…")).toHaveCount(0, { timeout: 30_000 });
+  await expect(card.getByText(UI_TEXT[lang].uploading)).toHaveCount(0, { timeout: 30_000 });
   await expect(card.locator(".file-thumb .error")).toHaveCount(0);
 }
 

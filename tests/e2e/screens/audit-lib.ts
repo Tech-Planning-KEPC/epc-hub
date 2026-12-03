@@ -13,7 +13,9 @@ import type { Page } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-export const OUT = resolve(process.env.AUDIT ?? resolve(import.meta.dirname, "../test-results-audit"));
+/** AUDIT_LANG=en: claimant screens are audited in English (design 8.3.7); staff screens stay Korean. */
+export const AUDIT_LANG: "ko" | "en" = process.env.AUDIT_LANG === "en" ? "en" : "ko";
+export const OUT = resolve(process.env.AUDIT ?? resolve(import.meta.dirname, AUDIT_LANG === "en" ? "../test-results-audit-en" : "../test-results-audit"));
 export const shotsDir = () => {
   const d = resolve(OUT, "shots");
   mkdirSync(d, { recursive: true });

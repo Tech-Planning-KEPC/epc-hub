@@ -1,5 +1,6 @@
 // Shared UI parts for design 1.16 (doc/design.md 8.3.3). Styles live in src/styles.css (section 4).
 export { AppHeader, ChurchLogo, CHURCH_NAME, LOGO_LABEL_HOME, LOGO_LABEL_QUEUE, LOGO_LABEL_ADMIN } from "./AppHeader";
+export { LanguageToggle } from "./LanguageToggle";
 export { PageTitle } from "./PageTitle";
 export { Section } from "./Section";
 export { Field } from "./Field";

@@ -1,4 +1,5 @@
 // Loading indicators (design 8.3.3): Spinner for a spot, Skeleton for list/card placeholders.
+import { useT } from "../i18n";
 
 /** Round spinner. With `label` it is announced (role=status); otherwise decorative. */
 export function Spinner({ label, className }: { label?: string; className?: string }) {
@@ -13,10 +14,11 @@ export function Spinner({ label, className }: { label?: string; className?: stri
 }
 
 /** Grey placeholder bars while loading. `variant="row"` draws list-row-sized blocks. */
-export function Skeleton({ rows = 3, variant = "line", label = "불러오는 중" }: { rows?: number; variant?: "line" | "row"; label?: string }) {
+export function Skeleton({ rows = 3, variant = "line", label }: { rows?: number; variant?: "line" | "row"; label?: string }) {
+  const t = useT();
   return (
     <div className="ui-skeleton" role="status">
-      <span className="sr-only">{label}</span>
+      <span className="sr-only">{label ?? t("kit.loading")}</span>
       {Array.from({ length: rows }, (_, i) => (
         <div key={i} aria-hidden="true" className={variant === "row" ? "ui-skeleton-bar row" : i === rows - 1 ? "ui-skeleton-bar short" : "ui-skeleton-bar"} />
       ))}

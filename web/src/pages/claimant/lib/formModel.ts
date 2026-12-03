@@ -5,6 +5,7 @@ import { parseDollarsToCents } from "@shared/money";
 import { normalizeMerchant } from "@shared/merchant";
 import { isValidDateString, pacificDate } from "@shared/time";
 import { runRefForSubmit, storableReceipt, type ReceiptOcr } from "./ocrState";
+import { longDate, tKo, type MsgKey, type TFunc } from "../../../i18n";
 
 export type Delivery = "pickup" | "mail";
 
@@ -75,40 +76,41 @@ export interface OwnCheckResult {
   partial: boolean;
 }
 
-export const PROGRESS_TEXT: Record<OwnCheckResult["matches"][number]["progress"], string> = {
-  in_progress: "진행 중",
-  rejected: "반려 후 수정 대기",
-  check_pending: "수표 발송 대기",
-  paid: "지급 완료",
+/** Progress of an earlier claim (ko: "진행 중", "반려 후 수정 대기", "수표 발송 대기", "지급 완료"). */
+export const PROGRESS_KEY: Record<OwnCheckResult["matches"][number]["progress"], MsgKey> = {
+  in_progress: "own.in_progress",
+  rejected: "own.rejected",
+  check_pending: "own.check_pending",
+  paid: "own.paid",
 };
 
-/** "2026-10-05" -> "2026년 10월 5일" */
-export const koreanDate = (d: string | null) => {
-  const m = d ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(d) : null;
-  return m ? `${m[1]}년 ${Number(m[2])}월 ${Number(m[3])}일` : "";
-};
-
-const matchLabel = (m: OwnCheckResult["matches"][number]) =>
-  `${m.claimNo}(${m.submittedOn ? `${koreanDate(m.submittedOn)} 제출, ` : ""}${PROGRESS_TEXT[m.progress]})`;
+/** "2026-0012(2026년 10월 5일 제출, 진행 중)" */
+const matchLabel = (t: TFunc, m: OwnCheckResult["matches"][number]) =>
+  t("own.label", {
+    no: m.claimNo,
+    submitted: m.submittedOn ? t("own.submitted", { date: longDate(t, m.submittedOn) }) : "",
+    progress: t(PROGRESS_KEY[m.progress]),
+  });
 
 /** Notice text of 6.10 처리 흐름 5, one short line (8.1 화면 문구 원칙; previous merchant is never shown). */
-export function ownDupNotice(o: OwnCheckResult): { lines: string[]; ask: boolean } | null {
+export function ownDupNotice(o: OwnCheckResult, t: TFunc = tKo): { lines: string[]; ask: boolean } | null {
   if (o.status === "invalid") return null;
-  if (o.status === "unchecked") return { lines: ["본인 청구 확인을 하지 못했습니다. 제출 때 다시 확인합니다."], ask: false };
-  if (!o.matches.length) return o.partial ? { lines: ["일부만 확인했습니다. 제출 때 다시 확인합니다."], ask: false } : null;
-  const what = o.matches.every((m) => m.strength === "weak") ? "날짜·금액이 같습니다(한쪽이 상호 없음)" : "날짜·상호·금액이 같습니다";
+  if (o.status === "unchecked") return { lines: [t("own.unchecked")], ask: false };
+  if (!o.matches.length) return o.partial ? { lines: [t("own.partialOnly")], ask: false } : null;
+  const what = o.matches.every((m) => m.strength === "weak") ? t("own.whatWeak") : t("own.whatStrong");
   // "외 N건" only when the check was complete; a partial check says so without a count.
-  const extra = o.partial ? " (일부만 확인)" : o.more && o.more > 0 ? ` (외 ${o.more}건)` : "";
+  const extra = o.partial ? t("own.extraPartial") : o.more && o.more > 0 ? t("own.extraMore", { n: o.more }) : "";
+  const list = (ms: OwnCheckResult["matches"]) => ms.map((m) => matchLabel(t, m)).join(", ");
   // 1.17 ② 보조 판정 "매우 높음": the stronger sentence (6.8 작성 중 본인 확인).
   const same = o.matches.filter((m) => m.sameReceipt);
   if (same.length) {
     const rest = o.matches.filter((m) => !m.sameReceipt);
-    const lines = [`이전에 청구한 ${same.map((m) => m.claimNo).join(", ")}의 영수증과 같은 영수증으로 보입니다.`];
-    if (rest.length) lines.push(`이전에 청구한 ${rest.map(matchLabel).join(", ")}의 영수증과 ${what}.${extra}`);
+    const lines = [t("own.same", { nos: same.map((m) => m.claimNo).join(", ") })];
+    if (rest.length) lines.push(t("own.match", { list: list(rest), what, extra }));
     else if (extra) lines[0] += extra;
     return { lines, ask: true };
   }
-  return { lines: [`이전에 청구한 ${o.matches.map(matchLabel).join(", ")}의 영수증과 ${what}.${extra}`], ask: true };
+  return { lines: [t("own.match", { list: list(o.matches), what, extra })], ask: true };
 }
 
 /** Card values the own-claim check depends on; a different signature means the old result no longer applies. */
@@ -198,38 +200,38 @@ export interface CardProblem {
 }
 
 /** Client-side checks mirroring the server rules (the server re-validates everything). */
-export function receiptProblems(r: UiReceipt, today = pacificDate(new Date())): CardProblem[] {
+export function receiptProblems(r: UiReceipt, today = pacificDate(new Date()), t: TFunc = tKo): CardProblem[] {
   const p: CardProblem[] = [];
-  if (!r.files.length) p.push({ field: "files", text: "영수증 사진이나 PDF를 1개 이상 올려 주세요." });
-  if (r.files.some((f) => f.status === "uploading")) p.push({ field: "files", text: "파일을 올리는 중입니다." });
-  if (r.files.some((f) => f.status === "error")) p.push({ field: "files", text: "올리지 못한 파일을 빼 주세요." });
-  if (!isValidDateString(r.receiptDate)) p.push({ field: "receiptDate", text: "영수증 날짜를 넣어 주세요." });
-  else if (r.receiptDate > today) p.push({ field: "receiptDate", text: "오늘 이후 날짜는 넣을 수 없습니다." });
+  if (!r.files.length) p.push({ field: "files", text: t("prob.files") });
+  if (r.files.some((f) => f.status === "uploading")) p.push({ field: "files", text: t("prob.uploading") });
+  if (r.files.some((f) => f.status === "error")) p.push({ field: "files", text: t("prob.uploadErr") });
+  if (!isValidDateString(r.receiptDate)) p.push({ field: "receiptDate", text: t("prob.date") });
+  else if (r.receiptDate > today) p.push({ field: "receiptDate", text: t("prob.dateFuture") });
   if (!r.noMerchant) {
-    if (!r.merchant.trim() || !normalizeMerchant(r.merchant)) p.push({ field: "merchant", text: "상호를 넣거나 [상호 없음]을 골라 주세요." });
-    else if (r.merchant.trim().length > LIMITS.merchantMaxLen) p.push({ field: "merchant", text: "상호는 60자까지입니다." });
+    if (!r.merchant.trim() || !normalizeMerchant(r.merchant)) p.push({ field: "merchant", text: t("prob.merchant") });
+    else if (r.merchant.trim().length > LIMITS.merchantMaxLen) p.push({ field: "merchant", text: t("prob.merchantLen") });
   }
   const receipt = parseDollarsToCents(r.receiptAmount);
-  if (receipt === null || receipt < 1) p.push({ field: "receiptAmount", text: "영수증 금액을 0.01 이상, 소수 둘째 자리까지 넣어 주세요." });
-  else if (receipt > LIMITS.maxReceiptCents) p.push({ field: "receiptAmount", text: "영수증 금액은 $99,999.99까지입니다." });
+  if (receipt === null || receipt < 1) p.push({ field: "receiptAmount", text: t("prob.amount") });
+  else if (receipt > LIMITS.maxReceiptCents) p.push({ field: "receiptAmount", text: t("prob.amountMax") });
   r.allocations.forEach((a, i) => {
-    if (!a.itemCode) p.push({ field: `alloc.${i}.item`, text: "지출 항목을 골라 주세요." });
-    if (!a.description.trim()) p.push({ field: `alloc.${i}.desc`, text: "사용 내역을 적어 주세요." });
-    else if (a.description.trim().length > LIMITS.descriptionMaxLen) p.push({ field: `alloc.${i}.desc`, text: "사용 내역은 200자까지입니다." });
+    if (!a.itemCode) p.push({ field: `alloc.${i}.item`, text: t("prob.item") });
+    if (!a.description.trim()) p.push({ field: `alloc.${i}.desc`, text: t("prob.desc") });
+    else if (a.description.trim().length > LIMITS.descriptionMaxLen) p.push({ field: `alloc.${i}.desc`, text: t("prob.descLen") });
   });
   const amounts = allocationAmounts(r);
-  if (amounts.some((c) => c === null || c < 1)) p.push({ field: "allocations", text: "나눈 금액을 0.01 이상으로 넣어 주세요." });
+  if (amounts.some((c) => c === null || c < 1)) p.push({ field: "allocations", text: t("prob.split") });
   const claimed = claimedCents(r);
-  if (receipt !== null && claimed > receipt) p.push({ field: "allocations", text: "청구 금액이 영수증 금액보다 많습니다." });
+  if (receipt !== null && claimed > receipt) p.push({ field: "allocations", text: t("prob.over") });
   if (receipt !== null && claimed < receipt && claimed > 0) {
     const len = r.partialReason.trim().length;
-    if (len < LIMITS.partialReasonMin) p.push({ field: "partialReason", text: "영수증 금액보다 적게 청구하는 이유를 5자 이상 적어 주세요." });
+    if (len < LIMITS.partialReasonMin) p.push({ field: "partialReason", text: t("prob.partial") });
   }
   if (r.exceptionReason !== null && r.exceptionReason.trim().length < 10) {
-    p.push({ field: "exceptionReason", text: "다른 영수증인 이유를 10자 이상 적어 주세요." });
+    p.push({ field: "exceptionReason", text: t("prob.exception") });
   }
   if (r.duplicateAck && r.duplicateAck.reason.trim().length < 10) {
-    p.push({ field: "duplicateAck", text: "계속 청구하는 이유를 10자 이상 적어 주세요." });
+    p.push({ field: "duplicateAck", text: t("prob.dupAck") });
   }
   return p;
 }
@@ -252,25 +254,25 @@ export function receiptFieldId(receiptId: string, field: string): string {
 }
 
 /** Claimant/payee problems; `field` is the DOM id of the field to fix. */
-export function claimantProblemList(f: UiForm): CardProblem[] {
+export function claimantProblemList(f: UiForm, t: TFunc = tKo): CardProblem[] {
   const p: CardProblem[] = [];
   const c = f.claimant;
-  if (!c.nameKo.trim()) p.push({ field: "cl-nameko", text: "한글 이름을 넣어 주세요." });
-  if (!/^[A-Za-z][A-Za-z .,'-]*$/.test(c.nameEn.trim())) p.push({ field: "cl-nameen", text: "영문 이름을 영어로 넣어 주세요 (수표에 적히는 이름)." });
-  if (!/^[0-9+()\-. ]{7,25}$/.test(c.phone.trim())) p.push({ field: "cl-phone", text: "전화번호를 넣어 주세요." });
-  if (f.payeeOn && !/^[A-Za-z][A-Za-z .,'-]*$/.test(f.payee.nameEn.trim())) p.push({ field: "cl-payee", text: "수령인 영문 이름을 넣어 주세요." });
+  if (!c.nameKo.trim()) p.push({ field: "cl-nameko", text: t("prob.nameKo") });
+  if (!/^[A-Za-z][A-Za-z .,'-]*$/.test(c.nameEn.trim())) p.push({ field: "cl-nameen", text: t("prob.nameEn") });
+  if (!/^[0-9+()\-. ]{7,25}$/.test(c.phone.trim())) p.push({ field: "cl-phone", text: t("prob.phone") });
+  if (f.payeeOn && !/^[A-Za-z][A-Za-z .,'-]*$/.test(f.payee.nameEn.trim())) p.push({ field: "cl-payee", text: t("prob.payee") });
   if (c.delivery === "mail") {
     const a = f.payeeOn ? f.payee.address : c.address;
     const pre = f.payeeOn ? "cl-paddr" : "cl-addr";
     const bad =
       !a.line1.trim() ? "l1" : !a.city.trim() ? "city" : !/^[A-Za-z]{2}$/.test(a.state.trim()) ? "st" : !/^\d{5}(-\d{4})?$/.test(a.zip.trim()) ? "zip" : null;
-    if (bad) p.push({ field: `${pre}-${bad}`, text: f.payeeOn ? "수령인 우편 주소를 모두 넣어 주세요." : "우편 주소를 모두 넣어 주세요." });
+    if (bad) p.push({ field: `${pre}-${bad}`, text: f.payeeOn ? t("prob.payeeAddr") : t("prob.addr") });
   }
   return p;
 }
 
-export function claimantProblems(f: UiForm): string[] {
-  return claimantProblemList(f).map((x) => x.text);
+export function claimantProblems(f: UiForm, t: TFunc = tKo): string[] {
+  return claimantProblemList(f, t).map((x) => x.text);
 }
 
 /** One entry of the error summary: the text and the DOM id of the field to fix (none for claim-wide limits). */
@@ -285,29 +287,29 @@ export interface FormProblem {
 export const receiptCardDomId = (receiptId: string) => `receipt-card-${receiptId}`;
 
 /** Everything that keeps [확인 화면으로] from going on, in screen order (8.3.3 Field: 오류 요약). */
-export function formProblemList(f: UiForm, today = pacificDate(new Date())): FormProblem[] {
+export function formProblemList(f: UiForm, today = pacificDate(new Date()), t: TFunc = tKo): FormProblem[] {
   const p: FormProblem[] = [];
-  if (!f.committeeCode) p.push({ text: "위원회를 골라 주세요.", target: "cl-committee" });
-  else if (!f.departmentCode) p.push({ text: "부서를 골라 주세요.", target: "cl-dept" });
-  if (!f.receipts.length) p.push({ text: "영수증을 1개 이상 추가해 주세요." });
-  if (f.receipts.length > LIMITS.receiptsPerClaim) p.push({ text: "영수증은 20개까지입니다." });
+  if (!f.committeeCode) p.push({ text: t("prob.committee"), target: "cl-committee" });
+  else if (!f.departmentCode) p.push({ text: t("prob.dept"), target: "cl-dept" });
+  if (!f.receipts.length) p.push({ text: t("prob.noReceipts") });
+  if (f.receipts.length > LIMITS.receiptsPerClaim) p.push({ text: t("prob.maxReceipts") });
   const lines = f.receipts.reduce((s, r) => s + r.allocations.length, 0);
-  if (lines > LIMITS.allocationsPerClaim) p.push({ text: "항목 배분은 청구서 전체에서 50줄까지입니다." });
-  if (totalCents(f) > LIMITS.maxClaimCents) p.push({ text: "청구 합계는 $999,999.99까지입니다." });
+  if (lines > LIMITS.allocationsPerClaim) p.push({ text: t("prob.allocTotal") });
+  if (totalCents(f) > LIMITS.maxClaimCents) p.push({ text: t("prob.totalMax") });
   f.receipts.forEach((r, i) => {
     const seen = new Set<string>();
-    for (const x of receiptProblems(r, today)) {
+    for (const x of receiptProblems(r, today, t)) {
       if (seen.has(x.text)) continue;
       seen.add(x.text);
-      p.push({ text: `영수증 ${i + 1}: ${x.text}`, target: receiptFieldId(r.receiptId, x.field), fallback: receiptCardDomId(r.receiptId) });
+      p.push({ text: t("prob.inReceipt", { n: i + 1, text: x.text }), target: receiptFieldId(r.receiptId, x.field), fallback: receiptCardDomId(r.receiptId) });
     }
   });
-  for (const x of claimantProblemList(f)) p.push({ text: x.text, target: x.field });
+  for (const x of claimantProblemList(f, t)) p.push({ text: x.text, target: x.field });
   return p;
 }
 
-export function formProblems(f: UiForm): string[] {
-  return formProblemList(f).map((x) => x.text);
+export function formProblems(f: UiForm, t: TFunc = tKo): string[] {
+  return formProblemList(f, undefined, t).map((x) => x.text);
 }
 
 const addr = (a: UiAddress) => ({ line1: a.line1, line2: a.line2 || null, city: a.city, state: a.state, zip: a.zip });

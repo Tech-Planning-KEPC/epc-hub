@@ -2,11 +2,13 @@
 import { signOut } from "firebase/auth";
 import { auth } from "../../../lib/firebase";
 import { Button, Notice } from "../../../ui";
+import { useT } from "../../../i18n";
 
 export function StaffNotice() {
+  const t = useT();
   return (
-    <Notice tone="warn" title="직책 계정으로 로그인되어 있습니다.">
-      <Button onClick={() => void signOut(auth).then(() => window.location.reload())}>로그아웃하고 계속하기</Button>
+    <Notice tone="warn" title={t("staff.title")}>
+      <Button onClick={() => void signOut(auth).then(() => window.location.reload())}>{t("staff.logout")}</Button>
     </Notice>
   );
 }

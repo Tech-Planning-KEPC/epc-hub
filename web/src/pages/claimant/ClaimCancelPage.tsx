@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { PATHS } from "@shared/urls";
 import { formatCents } from "@shared/money";
-import { call, ApiError } from "../../lib/api";
+import { call } from "../../lib/api";
 import { AppHeader, BottomBar, Button, ChoiceTiles, Field, LinkButton, Notice, PageTitle, Section, Sheet, Skeleton } from "../../ui";
 import { useHashToken } from "./lib/hashToken";
 import { ensureAnonymous, StaffSessionError } from "./lib/anon";
@@ -11,6 +11,8 @@ import { EmailVerify } from "./components/EmailVerify";
 import { KakaoNotice } from "./components/KakaoNotice";
 import { StaffNotice } from "./components/StaffNotice";
 import { RequestLinks } from "./components/RequestLinks";
+import { translate, useT } from "../../i18n";
+import { errorMessage } from "../../i18n/errors";
 import "./view.css";
 
 interface Start {
@@ -22,10 +24,12 @@ interface Start {
   departmentName: string;
 }
 
-const REASONS = ["다시 새로 청구하겠습니다", "청구하지 않기로 했습니다", "잘못 제출했습니다"];
-type ReasonChoice = string; // one of REASONS or "other"
+/** Reason choices. The value sent to the server is always the Korean text (staff screens are Korean). */
+const REASON_KEYS = ["cancel.r1", "cancel.r2", "cancel.r3"] as const;
+type ReasonChoice = string; // a Korean reason text or "other"
 
 export default function ClaimCancelPage() {
+  const t = useT();
   const token = useHashToken();
   const [start, setStart] = useState<Start | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -37,13 +41,13 @@ export default function ClaimCancelPage() {
   const [done, setDone] = useState(false);
 
   useEffect(() => {
-    if (!token) return setErr("취소 링크가 없습니다. 반려 메일의 [청구 취소] 링크로 들어와 주세요.");
+    if (!token) return setErr(t("cancel.noToken"));
     (async () => {
       try {
         await ensureAnonymous();
         setStart(await call<Start>("startClaimCancel", { token }));
       } catch (e) {
-        setErr(e instanceof StaffSessionError ? "staff" : e instanceof ApiError ? e.message : "지금은 열 수 없습니다. 잠시 뒤 다시 시도해 주세요.");
+        setErr(e instanceof StaffSessionError ? "staff" : errorMessage(t, e, "c.cantOpen"));
       }
     })();
   }, [token]);
@@ -57,7 +61,7 @@ export default function ClaimCancelPage() {
       await call("cancelClaim", { token, draftId: start.draftId, reason: reason || null });
       setDone(true);
     } catch (e) {
-      setErr(e instanceof ApiError ? e.message : "취소하지 못했습니다. 잠시 뒤 다시 시도해 주세요.");
+      setErr(errorMessage(t, e, "cancel.fail"));
     } finally {
       setBusy(false);
       setAsking(false);
@@ -68,13 +72,13 @@ export default function ClaimCancelPage() {
     <>
       <AppHeader linkTo="/" />
       <main className="page narrow claimant-page view-page">
-        <PageTitle>청구 취소</PageTitle>
+        <PageTitle>{t("cancel.title")}</PageTitle>
         <KakaoNotice />
         {err === "staff" && <StaffNotice />}
         {err && err !== "staff" && (
           <>
             <Notice tone="error" live>{err}</Notice>
-            {!start && <RequestLinks title="새 링크 받기" />}
+            {!start && <RequestLinks title={t("c.newLinks")} />}
           </>
         )}
         {!start && !err && token && <Skeleton rows={2} />}
@@ -84,7 +88,7 @@ export default function ClaimCancelPage() {
             <Section>
               <div className="view-head">
                 <strong className="view-claimno">{start.claimNo}</strong>
-                {start.round > 1 && <span className="ui-badge cancelled">{start.round}회차</span>}
+                {start.round > 1 && <span className="ui-badge cancelled">{t("c.round", { n: start.round })}</span>}
               </div>
               <div className="muted">{start.departmentName} · {formatCents(start.totalCents)}</div>
             </Section>
@@ -97,20 +101,20 @@ export default function ClaimCancelPage() {
               <>
                 <Section>
                   <ChoiceTiles
-                    legend="취소 이유 (선택)"
+                    legend={t("cancel.legend")}
                     value={choice}
                     onChange={setChoice}
-                    options={[...REASONS.map((r) => ({ value: r, label: r })), { value: "other", label: "기타" }]}
+                    options={[...REASON_KEYS.map((k) => ({ value: translate("ko", k), label: t(k) })), { value: "other", label: t("cancel.other") }]}
                   />
                   {choice === "other" && (
-                    <Field label="이유" optional>
-                      <input maxLength={200} value={other} onChange={(e) => setOther(e.target.value)} placeholder="이유를 적어 주세요" />
+                    <Field label={t("cancel.reason")} optional>
+                      <input maxLength={200} value={other} onChange={(e) => setOther(e.target.value)} placeholder={t("cancel.reasonPh")} />
                     </Field>
                   )}
                 </Section>
                 <BottomBar>
-                  <LinkButton variant="secondary" to={PATHS.home}>취소하지 않기</LinkButton>
-                  <Button variant="danger-solid" block={false} onClick={() => setAsking(true)} disabled={busy}>청구 취소하기</Button>
+                  <LinkButton variant="secondary" to={PATHS.home}>{t("cancel.keep")}</LinkButton>
+                  <Button variant="danger-solid" block={false} onClick={() => setAsking(true)} disabled={busy}>{t("cancel.do")}</Button>
                 </BottomBar>
               </>
             )}
@@ -121,21 +125,21 @@ export default function ClaimCancelPage() {
           <Sheet
             open={asking}
             destructive
-            title={`청구 ${start.claimNo}를 취소할까요?`}
-            confirmLabel="취소하기"
-            cancelLabel="돌아가기"
+            title={t("cancel.sheetTitle", { no: start.claimNo })}
+            confirmLabel={t("cancel.confirm")}
+            cancelLabel={t("cancel.back")}
             busy={busy}
             onConfirm={() => void cancel()}
             onCancel={() => setAsking(false)}
           >
-            <p>취소하면 이 청구는 더 진행되지 않습니다.</p>
+            <p>{t("cancel.body")}</p>
           </Sheet>
         )}
 
         {done && (
-          <Section className="done-card" title="청구를 취소했습니다" role="status">
+          <Section className="done-card" title={t("cancel.done")} role="status">
             <div className="view-action-buttons">
-              <LinkButton variant="secondary" to={PATHS.claimNew}>새 청구서 쓰기</LinkButton>
+              <LinkButton variant="secondary" to={PATHS.claimNew}>{t("cancel.newClaim")}</LinkButton>
             </div>
           </Section>
         )}

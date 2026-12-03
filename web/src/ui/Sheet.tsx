@@ -10,6 +10,7 @@ import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react
 import { createPortal } from "react-dom";
 import { Button, type ButtonVariant } from "./Button";
 import { canFocus, focusables, trapTab } from "./focus";
+import { useT } from "../i18n";
 
 interface SheetProps {
   open: boolean;
@@ -41,9 +42,10 @@ export function Sheet(props: SheetProps) {
 }
 
 function SheetDialog({
-  title, children, onCancel, onConfirm, confirmLabel = "확인", cancelLabel, destructive, confirmVariant,
+  title, children, onCancel, onConfirm, confirmLabel, cancelLabel, destructive, confirmVariant,
   busy, confirmDisabled, fallbackFocus, footer, initialFocusId,
 }: SheetProps) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
@@ -94,14 +96,14 @@ function SheetDialog({
         {footer ?? (
           <div className="ui-sheet-actions">
             <Button ref={cancelRef} variant="secondary" onClick={onCancel} disabled={busy}>
-              {cancelLabel ?? (onConfirm ? "취소" : "닫기")}
+              {cancelLabel ?? (onConfirm ? t("kit.cancel") : t("kit.close"))}
             </Button>
             {onConfirm ? (
               <Button
                 ref={confirmRef} variant={confirmVariant ?? (destructive ? "danger-solid" : "primary")} block={false}
                 onClick={onConfirm} busy={busy} disabled={confirmDisabled}
               >
-                {confirmLabel}
+                {confirmLabel ?? t("kit.confirm")}
               </Button>
             ) : null}
           </div>

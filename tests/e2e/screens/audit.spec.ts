@@ -2,15 +2,21 @@
 // project (engine × width), measures rules ①–⑤ (audit-lib.ts), writes <AUDIT>/report-<project>.json and a
 // screenshot per screen, then FAILS if any violation was found or any promised screen was not reached.
 // Run: scripts/e2e-audit.sh   (or, with emulators running: npm run audit -w tests/e2e)
+// AUDIT_LANG=en scripts/e2e-audit.sh: the claimant screens in English (design 8.3.7; the choice is put in localStorage
+// before the first claimant page loads). Staff screens use their own contexts and stay Korean.
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { clearRateLimits } from "../helpers/admin";
 import { ACCOUNTS, COMMITTEE, type E2EAccount } from "../helpers/accounts";
-import { attachFile, chooseDepartment, fillClaimant, pastDate, randomLetters, receiptCard, uniqueEmail, verifyEmail } from "../helpers/claimant";
+import { attachFile, chooseDepartment, fillClaimant, pastDate, randomLetters, receiptCard, UI_TEXT, uniqueEmail, verifyEmail } from "../helpers/claimant";
 import { receiptJpeg } from "../helpers/images";
 import { login, newActor } from "../helpers/staff";
-import { ADMIN_EXCLUDED, AUDIT_PROJECTS, focusChecks, LONG, measure, OUT, readSeed, settle, shotsDir, type AuditMeta, type Seed, type Violation } from "./audit-lib";
+import { ADMIN_EXCLUDED, AUDIT_LANG, AUDIT_PROJECTS, focusChecks, LONG, measure, OUT, readSeed, settle, shotsDir, type AuditMeta, type Seed, type Violation } from "./audit-lib";
+
+/** Claimant screen texts in the audited language. */
+const T = UI_TEXT[AUDIT_LANG];
+const lang = AUDIT_LANG;
 
 /** Controls whose focus must not be hidden by a fixed/sticky bar (rule ⑤). */
 const FOCUS_SEL = 'main input[type="date"], main select';
@@ -51,23 +57,23 @@ async function withMenu(p: Page, trigger: string, check: Check) {
 /** Claimant: new claim filled with one photo receipt and long texts (not submitted). */
 async function fillNewClaim(p: Page) {
   await clearRateLimits();
-  await verifyEmail(p, uniqueEmail("audit-form"));
+  await verifyEmail(p, uniqueEmail("audit-form"), { lang });
   await chooseDepartment(p, COMMITTEE.code, COMMITTEE.deptCode);
-  const card = receiptCard(p, 1);
-  await attachFile(card, await receiptJpeg("audit-form"));
+  const card = receiptCard(p, 1, lang);
+  await attachFile(card, await receiptJpeg("audit-form"), 1, lang);
   await card.locator('input[type="date"]').fill(pastDate(2));
-  await card.getByPlaceholder("예: Costco").fill(LONG.merchant(randomLetters(5)));
+  await card.getByPlaceholder(T.merchantPh).fill(LONG.merchant(randomLetters(5)));
   await card.getByPlaceholder("0.00").first().fill("123.45");
   await card.locator(".alloc select").first().selectOption(COMMITTEE.itemCode);
-  await card.getByPlaceholder("예: VIP 집회 다과").first().fill(LONG.description);
+  await card.getByPlaceholder(T.descPh).first().fill(LONG.description);
   await fillClaimant(p, { nameKo: LONG.nameKo, nameEn: LONG.nameEn, phone: "213-555-0199" });
   await p.locator("body").click({ position: { x: 1, y: 1 } });
 }
 
 const SCREENS: Screen[] = [
   // ---- no login: claimant and account screens
-  { id: "home", key: true, run: async ({ page }, check) => { await page.goto("/"); await expect(page.getByRole("link", { name: "지출 청구서 작성하기" })).toBeVisible(); await check(page); } },
-  { id: "claim-new-email", key: true, run: async ({ page }, check) => { await page.goto("/claim/new"); await expect(page.getByRole("heading", { name: "이메일 확인" })).toBeVisible(); await check(page); } },
+  { id: "home", key: true, run: async ({ page }, check) => { await page.goto("/"); await expect(page.getByRole("link", { name: T.newClaim })).toBeVisible(); await check(page); } },
+  { id: "claim-new-email", key: true, run: async ({ page }, check) => { await page.goto("/claim/new"); await expect(page.getByRole("heading", { name: T.verifyTitle })).toBeVisible(); await check(page); } },
   {
     id: "claim-new-form",
     key: true,
@@ -81,29 +87,29 @@ const SCREENS: Screen[] = [
     id: "claim-new-review",
     run: async ({ page }, check) => {
       // Continues from claim-new-form (same page).
-      await page.getByRole("button", { name: "확인 화면으로" }).click();
-      await expect(page.getByRole("button", { name: "제출하기" })).toBeVisible();
+      await page.getByRole("button", { name: T.toReview }).click();
+      await expect(page.getByRole("button", { name: T.submit, exact: true })).toBeVisible();
       await check(page);
     },
   },
-  { id: "claim-view-empty", run: async ({ page }, check) => { await go(page, "/claim/view", "내 청구 확인"); await check(page); } },
+  { id: "claim-view-empty", run: async ({ page }, check) => { await go(page, "/claim/view", T.myClaims); await check(page); } },
   {
     id: "claim-view-filled",
     run: async ({ page, seed }, check) => {
-      await go(page, seed.long.viewUrl, "내 청구 확인");
+      await go(page, seed.long.viewUrl, T.myClaims);
       await clearRateLimits();
-      await verifyEmail(page, seed.long.email);
+      await verifyEmail(page, seed.long.email, { lang });
       await sees(seed.long.no)(page);
       await check(page);
     },
   },
-  { id: "claim-edit-verify", run: async ({ page, seed }, check) => { await go(page, seed.rejected.editUrl, "청구서 수정해서 다시 제출", sees(seed.rejected.no)); await check(page); } },
+  { id: "claim-edit-verify", run: async ({ page, seed }, check) => { await go(page, seed.rejected.editUrl, T.editTitle, sees(seed.rejected.no)); await check(page); } },
   {
     id: "claim-edit-form",
     run: async ({ page, seed }, check) => {
       await clearRateLimits();
-      await verifyEmail(page, seed.rejected.email, { fixed: true });
-      await expect(receiptCard(page, 1).getByPlaceholder("예: Costco")).toBeVisible();
+      await verifyEmail(page, seed.rejected.email, { fixed: true, lang });
+      await expect(receiptCard(page, 1, lang).getByPlaceholder(T.merchantPh)).toBeVisible();
       await check(page, { focus: 'input[type="date"], select' });
     },
   },
@@ -241,6 +247,8 @@ test("layout audit", async ({ page, browser, browserName }, info: TestInfo) => {
   await clearRateLimits();
   const seed = readSeed();
   const shots = shotsDir();
+  // Claimant language (design 8.3.7): stored before any page script runs. Only this page (the claimant one).
+  await page.addInitScript((l) => localStorage.setItem("epc.lang", l), AUDIT_LANG);
 
   const sessions = new Map<string, Page>();
   let current: Page = page;

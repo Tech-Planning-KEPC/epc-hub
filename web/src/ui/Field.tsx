@@ -5,6 +5,7 @@
 // `optional` adds the "(선택)" suffix; `required` sets the native required attribute (no asterisk is shown).
 import { cloneElement, isValidElement, useId, type ReactElement, type ReactNode } from "react";
 import { Icon } from "./icons";
+import { useT } from "../i18n";
 
 interface FieldProps {
   label: ReactNode;
@@ -22,6 +23,7 @@ interface FieldProps {
 }
 
 export function Field({ label, optional, required, hint, error, id, className, children }: FieldProps) {
+  const t = useT();
   const auto = useId();
   const childProps = isValidElement(children) ? children.props : {};
   const controlId = id ?? (childProps.id as string | undefined) ?? `f${auto}`;
@@ -40,7 +42,7 @@ export function Field({ label, optional, required, hint, error, id, className, c
     <div className={className ? `ui-field ${className}` : "ui-field"}>
       <label htmlFor={controlId}>
         {label}
-        {optional ? <span className="ui-optional"> (선택)</span> : null}
+        {optional ? <span className="ui-optional"> {t("kit.optional")}</span> : null}
       </label>
       {control}
       {hint ? <p className="ui-field-hint" id={hintId}>{hint}</p> : null}

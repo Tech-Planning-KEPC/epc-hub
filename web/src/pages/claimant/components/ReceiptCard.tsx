@@ -32,6 +32,8 @@ import { grayPreviewPixels, releaseCanvas } from "../lib/images";
 import { isOcrBusy, markManual } from "../lib/ocrState";
 import { warmOcr } from "../lib/ocrWarm";
 import type { ScannerProps } from "./Scanner";
+import { useT, type MsgKey } from "../../../i18n";
+import { reasonText } from "../../../i18n/errors";
 
 export { receiptCardDomId };
 
@@ -51,12 +53,12 @@ const Scanner = lazy<ComponentType<ScannerProps>>(() =>
 /** "same_receipt" is a display marker (1.17 ② 보조 판정 "매우 높음"), always together with a same_info kind. */
 export type ConflictKind = "same_file" | "same_file_in_claim" | "same_info" | "same_info_in_claim" | "same_receipt";
 
-const CONFLICT_TEXT: Record<ConflictKind, string> = {
-  same_receipt: "같은 영수증으로 보입니다.",
-  same_file: "이미 청구된 영수증 파일입니다. 이 파일을 빼야 제출할 수 있습니다.",
-  same_file_in_claim: "이 청구서의 다른 영수증 카드와 같은 파일입니다. 한 카드에서 빼 주세요.",
-  same_info: "이미 청구된 영수증과 날짜·금액·상호가 같습니다. 다른 거래라면 [다른 영수증입니다]를 눌러 주세요.",
-  same_info_in_claim: "이 청구서의 다른 카드와 날짜·금액·상호가 같습니다. 다른 거래라면 [다른 영수증입니다]를 눌러 주세요.",
+const CONFLICT_KEY: Record<ConflictKind, MsgKey> = {
+  same_receipt: "conf.same_receipt",
+  same_file: "conf.same_file",
+  same_file_in_claim: "conf.same_file_in_claim",
+  same_info: "conf.same_info",
+  same_info_in_claim: "conf.same_info_in_claim",
 };
 
 interface Props {
@@ -127,13 +129,14 @@ function hasValues(r: UiReceipt): boolean {
 const hasContent = (r: UiReceipt) => r.files.length > 0 || hasValues(r);
 
 export function ReceiptCard(p: Props) {
+  const t = useT();
   const r = p.receipt;
   const rid = r.receiptId;
   const n = p.index + 1;
   // Changing date, amount or merchant clears [계속 청구] (6.10 처리 흐름 6); the old check result goes stale too.
   // Fields the user changes are never overwritten by auto-read again (6.9.1).
   const set = (patch: Partial<UiReceipt>) => p.onChange(markManual(r, withOwnDupReset(r, patch)));
-  const own = p.ownDup ? ownDupNotice(p.ownDup) : null;
+  const own = p.ownDup ? ownDupNotice(p.ownDup, t) : null;
   const ownKind = p.ownDup?.matches.some((m) => m.strength === "strong") ? "own_strong" : "own_weak";
   const albumRef = useRef<HTMLInputElement>(null);
   const scanRef = useRef<HTMLInputElement>(null);
@@ -144,7 +147,7 @@ export function ReceiptCard(p: Props) {
   const [askFile, setAskFile] = useState<UiFile | null>(null);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const today = pacificDate(new Date());
-  const problems = p.showErrors ? receiptProblems(r, today) : [];
+  const problems = p.showErrors ? receiptProblems(r, today, t) : [];
   const errorOf = (field: string) => problems.find((x) => x.field === field)?.text;
   // 6.9.1 / I1: while the photos are read, the three fields are locked (at most 20 s) and "읽는 중…" is shown.
   const busy = isOcrBusy(r, !!p.ocrHint);
@@ -191,7 +194,7 @@ export function ReceiptCard(p: Props) {
     else p.onRemove();
   };
 
-  const fileErrors = r.files.map((f, i) => (f.status === "error" ? { key: f.key, text: `파일 ${i + 1}: ${f.error ?? "올리지 못했습니다."}` } : null)).filter(Boolean) as {
+  const fileErrors = r.files.map((f, i) => (f.status === "error" ? { key: f.key, text: t("rc.fileErr", { n: i + 1, text: f.error ? reasonText(t, f.error) : t("rc.uploadFailed") }) } : null)).filter(Boolean) as {
     key: string;
     text: string;
   }[];
@@ -201,7 +204,7 @@ export function ReceiptCard(p: Props) {
       <span
         className="drag-handle hide-phone"
         draggable
-        title="끌어서 순서 바꾸기"
+        title={t("rc.drag")}
         aria-hidden="true"
         onDragStart={(e) => {
           e.dataTransfer.effectAllowed = "move";
@@ -223,18 +226,18 @@ export function ReceiptCard(p: Props) {
       id={receiptCardDomId(rid)}
       tabIndex={-1}
       className={`receipt-card${p.conflicts.length ? " has-conflict" : ""}${p.dragging ? " dragging" : ""}${p.dropMark ? ` drop-${p.dropMark}` : ""}`}
-      aria-label={`영수증 ${n}`}
-      title={`영수증 ${n}`}
+      aria-label={t("rc.title", { n })}
+      title={t("rc.title", { n })}
       action={
         <div className="receipt-card-actions">
           {dragHandle}
           <Menu
-            label={`영수증 ${n} 옵션`}
+            label={t("rc.options", { n })}
             items={[
-              { label: "위로 옮기기", onSelect: () => p.onMove(-1), disabled: p.index === 0, key: "up" },
-              { label: "아래로 옮기기", onSelect: () => p.onMove(1), disabled: p.index === p.count - 1, key: "down" },
+              { label: t("rc.up"), onSelect: () => p.onMove(-1), disabled: p.index === 0, key: "up" },
+              { label: t("rc.down"), onSelect: () => p.onMove(1), disabled: p.index === p.count - 1, key: "down" },
               { separator: true, key: "sep" },
-              { label: "이 영수증 삭제", onSelect: removeCard, danger: true, key: "delete" },
+              { label: t("rc.delete"), onSelect: removeCard, danger: true, key: "delete" },
             ]}
           />
         </div>
@@ -253,60 +256,60 @@ export function ReceiptCard(p: Props) {
     >
       {p.conflicts.map((k) => (
         <Notice key={k} tone="error" className="conflict-text">
-          {CONFLICT_TEXT[k]}
+          {t(CONFLICT_KEY[k])}
         </Notice>
       ))}
       {own && (
         <Notice tone={own.ask ? "warn" : "info"} className={own.ask ? "own-dup-notice ask" : "own-dup-notice"} live>
-          {own.lines.map((t) => (
-            <p key={t}>{t}</p>
+          {own.lines.map((line) => (
+            <p key={line}>{line}</p>
           ))}
           {own.ask && !r.duplicateAck && (
             <div className="row notice-actions">
-              <Button onClick={() => p.onDropReceipt?.()}>이 영수증 삭제</Button>
-              <Button onClick={() => set({ duplicateAck: { kind: ownKind, reason: "" } })}>계속 청구</Button>
+              <Button onClick={() => p.onDropReceipt?.()}>{t("rc.delete")}</Button>
+              <Button onClick={() => set({ duplicateAck: { kind: ownKind, reason: "" } })}>{t("rc.keep")}</Button>
             </div>
           )}
         </Notice>
       )}
       {r.duplicateAck && (
         <div className="reason-block">
-          <Field label="계속 청구하는 이유 (10자 이상)" error={errorOf("duplicateAck")}>
+          <Field label={t("rc.dupAckLabel")} error={errorOf("duplicateAck")}>
             <textarea
               id={id("dupack")}
               rows={2}
               maxLength={LIMITS.reasonMaxLen}
               value={r.duplicateAck.reason}
               onChange={(e) => set({ duplicateAck: { ...r.duplicateAck!, reason: e.target.value } })}
-              placeholder="예: 같은 영수증의 나머지 금액을 다른 부서에 청구합니다"
+              placeholder={t("rc.dupAckPh")}
             />
           </Field>
-          <Button variant="text" className="small-text" onClick={() => set({ duplicateAck: null })}>계속 청구 취소</Button>
+          <Button variant="text" className="small-text" onClick={() => set({ duplicateAck: null })}>{t("rc.dupAckCancel")}</Button>
         </div>
       )}
       {infoConflict && r.exceptionReason === null && !r.duplicateAck?.reason.trim() && (
-        <Button onClick={() => set({ exceptionReason: "" })}>다른 영수증입니다</Button>
+        <Button onClick={() => set({ exceptionReason: "" })}>{t("rc.different")}</Button>
       )}
       {r.exceptionReason !== null && (
         <div className="reason-block">
-          <Field label="다른 영수증인 이유 (10자 이상)" error={errorOf("exceptionReason")}>
+          <Field label={t("rc.exceptionLabel")} error={errorOf("exceptionReason")}>
             <textarea
               id={id("exception")}
               rows={2}
               maxLength={LIMITS.reasonMaxLen}
               value={r.exceptionReason}
               onChange={(e) => set({ exceptionReason: e.target.value })}
-              placeholder="예: 같은 날 같은 가게에서 두 번 따로 결제했습니다"
+              placeholder={t("rc.exceptionPh")}
             />
           </Field>
-          <Button variant="text" className="small-text" onClick={() => set({ exceptionReason: null })}>예외 요청 취소</Button>
+          <Button variant="text" className="small-text" onClick={() => set({ exceptionReason: null })}>{t("rc.exceptionCancel")}</Button>
         </div>
       )}
 
       {p.ocrHint && canAddFile && (
         <p className="ocr-note">
-          AI로 날짜·상호·금액을 추출합니다.{" "}
-          <Button variant="text" className="small-text inline" onClick={() => setPrivacyOpen(true)}>자세히</Button>
+          {t("rc.ai")}{" "}
+          <Button variant="text" className="small-text inline" onClick={() => setPrivacyOpen(true)}>{t("rc.details")}</Button>
         </p>
       )}
       <div
@@ -325,19 +328,19 @@ export function ReceiptCard(p: Props) {
           const photo = f.kind === "new" && f.previewUrl && f.contentType.startsWith("image/");
           return (
             <div key={f.key} className="file-thumb">
-              <button type="button" className="thumb-open" onClick={() => p.onOpenFile(f)} disabled={f.status !== "done"} aria-label={`영수증 보기 ${i + 1}`}>
+              <button type="button" className="thumb-open" onClick={() => p.onOpenFile(f)} disabled={f.status !== "done"} aria-label={t("rc.viewFile", { n: i + 1 })}>
                 {photo ? (
-                  <GrayPreview src={f.previewUrl!} maxSide={192} label="영수증 (흑백 보관 미리 보기)" />
+                  <GrayPreview src={f.previewUrl!} maxSide={192} label={t("rc.grayPreview")} />
                 ) : (
                   <span className="thumb-kind">
                     <Icon name="file" />
-                    {f.contentType === "application/pdf" ? "PDF" : "사진"}
+                    {f.contentType === "application/pdf" ? "PDF" : t("rc.photo")}
                   </span>
                 )}
               </button>
-              {f.status === "uploading" && <span className="thumb-status">올리는 중…</span>}
-              {f.status === "error" && <span className="thumb-status error">오류</span>}
-              <button type="button" className="thumb-remove" aria-label="사진 삭제" onClick={() => removeFile(f)}>
+              {f.status === "uploading" && <span className="thumb-status">{t("rc.uploading")}</span>}
+              {f.status === "error" && <span className="thumb-status error">{t("rc.error")}</span>}
+              <button type="button" className="thumb-remove" aria-label={t("rc.removePhoto")} onClick={() => removeFile(f)}>
                 <Icon name="x" />
               </button>
             </div>
@@ -362,26 +365,26 @@ export function ReceiptCard(p: Props) {
             <button
               type="button"
               className="photo-tile"
-              aria-label="영수증 스캔"
+              aria-label={t("rc.scan")}
               onClick={() => {
                 warmOcr(p.draftId, !!p.ocrHint);
                 scanRef.current?.click();
               }}
             >
               <Icon name="camera" />
-              <span>영수증<br />스캔</span>
+              <span>{t("rc.scanL1")}<br />{t("rc.scanL2")}</span>
             </button>
             <button
               type="button"
               className="photo-tile"
-              aria-label="사진첩/파일에서 고르기"
+              aria-label={t("rc.pick")}
               onClick={() => {
                 warmOcr(p.draftId, !!p.ocrHint);
                 albumRef.current?.click();
               }}
             >
               <Icon name="image" />
-              <span>사진첩/파일에서<br />고르기</span>
+              <span>{t("rc.pickL1")}<br />{t("rc.pickL2")}</span>
             </button>
           </>
         )}
@@ -400,17 +403,17 @@ export function ReceiptCard(p: Props) {
       )}
       {busy && (
         <p className="ocr-busy" role="status">
-          <Spinner /> 영수증을 읽는 중…
+          <Spinner /> {t("rc.reading")}
         </p>
       )}
 
       <div className="receipt-fields" aria-busy={busy || undefined}>
         <div className="date-amount">
-          <Field label="영수증 날짜" error={errorOf("receiptDate")} hint={old ? "1년 넘은 영수증입니다." : undefined} required>
+          <Field label={t("rc.date")} error={errorOf("receiptDate")} hint={old ? t("rc.oldHint") : undefined} required>
             <input id={id("date")} type="date" max={today} value={r.receiptDate} disabled={busy} onChange={(e) => set({ receiptDate: e.target.value })} />
           </Field>
           <div className="amount-block">
-            <Field label="영수증 금액 ($)" error={errorOf("receiptAmount")} required>
+            <Field label={t("rc.amount")} error={errorOf("receiptAmount")} required>
               <input id={id("amount")} inputMode="decimal" placeholder="0.00" value={r.receiptAmount} disabled={busy} onChange={(e) => set({ receiptAmount: e.target.value })} />
             </Field>
             {!r.partial ? (
@@ -419,41 +422,41 @@ export function ReceiptCard(p: Props) {
                 className="small-text under-field"
                 onClick={() => set({ partial: true, allocations: r.allocations.map((x) => ({ ...x, amount: x.amount || r.receiptAmount })) })}
               >
-                일부만 청구
+                {t("rc.partial")}
               </Button>
             ) : (
               <div className="inline-extra">
                 {!showSplitLines && (
-                  <Field label="청구할 금액 ($)" error={errorOf("allocations")} required>
+                  <Field label={t("rc.claimAmount")} error={errorOf("allocations")} required>
                     <input id={id("amount-0")} inputMode="decimal" placeholder="0.00" value={r.allocations[0]?.amount ?? ""} onChange={(e) => setAlloc(0, { amount: e.target.value })} />
                   </Field>
                 )}
                 <Button variant="text" className="small-text under-field" onClick={() => set({ partial: false, partialReason: "" })}>
-                  전액 청구로 되돌리기
+                  {t("rc.full")}
                 </Button>
               </div>
             )}
           </div>
         </div>
         {isPartial && (
-          <Field label="영수증 금액보다 적게 청구하는 이유 (5자 이상)" error={errorOf("partialReason")} required>
-            <input id={id("partial-reason")} maxLength={LIMITS.reasonMaxLen} value={r.partialReason} placeholder="예: 개인 구매분 제외" onChange={(e) => set({ partialReason: e.target.value })} />
+          <Field label={t("rc.partialReason")} error={errorOf("partialReason")} required>
+            <input id={id("partial-reason")} maxLength={LIMITS.reasonMaxLen} value={r.partialReason} placeholder={t("rc.partialPh")} onChange={(e) => set({ partialReason: e.target.value })} />
           </Field>
         )}
         <div className="merchant-block">
-          <Field label="상호" error={errorOf("merchant")} required={!r.noMerchant}>
+          <Field label={t("rc.merchant")} error={errorOf("merchant")} required={!r.noMerchant}>
             <input
               id={id("merchant")}
               value={r.noMerchant ? "" : r.merchant}
               disabled={busy || r.noMerchant}
               maxLength={LIMITS.merchantMaxLen}
-              placeholder="예: Costco"
+              placeholder={t("rc.merchantPh")}
               onChange={(e) => set({ merchant: e.target.value })}
             />
           </Field>
           <label className="row no-merchant">
             <input type="checkbox" checked={r.noMerchant} disabled={busy} onChange={(e) => set({ noMerchant: e.target.checked })} />
-            상호 없음
+            {t("rc.noMerchant")}
           </label>
         </div>
 
@@ -465,29 +468,29 @@ export function ReceiptCard(p: Props) {
           return (
             <div key={a.key} className={`alloc${bad ? " alloc-bad" : ""}${many ? " alloc-line" : ""}`}>
               <Field
-                label={many ? `지출 항목 ${i + 1}` : "지출 항목"}
-                error={bad ? "사용이 중지된 항목입니다. 다시 골라 주세요." : errorOf(`alloc.${i}.item`)}
+                label={many ? t("rc.itemN", { n: i + 1 }) : t("rc.item")}
+                error={bad ? t("rc.itemBad") : errorOf(`alloc.${i}.item`)}
                 required
               >
                 <select id={id(`item-${i}`)} value={a.itemCode} disabled={p.items.length === 0} onChange={(e) => setAlloc(i, { itemCode: e.target.value })}>
-                  <option value="">{p.items.length === 0 ? "먼저 위쪽에서 부서를 고르세요" : "지출 항목을 고르세요"}</option>
-                  {bad && <option value={a.itemCode}>{a.itemCode} (지금은 청구할 수 없음)</option>}
+                  <option value="">{p.items.length === 0 ? t("rc.itemDeptFirst") : t("rc.itemPick")}</option>
+                  {bad && <option value={a.itemCode}>{t("rc.itemUnavail", { code: a.itemCode })}</option>}
                   {p.items.map((it) => (
                     <option key={it.code} value={it.code}>{it.code} {it.name}</option>
                   ))}
                 </select>
               </Field>
-              <Field label="사용 내역" error={errorOf(`alloc.${i}.desc`)} required>
-                <input id={id(`desc-${i}`)} maxLength={LIMITS.descriptionMaxLen} value={a.description} placeholder="예: VIP 집회 다과" onChange={(e) => setAlloc(i, { description: e.target.value })} />
+              <Field label={t("rc.desc")} error={errorOf(`alloc.${i}.desc`)} required>
+                <input id={id(`desc-${i}`)} maxLength={LIMITS.descriptionMaxLen} value={a.description} placeholder={t("rc.descPh")} onChange={(e) => setAlloc(i, { description: e.target.value })} />
               </Field>
               {showSplitLines && (
                 <div className="alloc-amount-row">
-                  <Field label="나눈 금액 ($)" required error={i === 0 ? errorOf("allocations") : undefined} className="grow">
+                  <Field label={t("rc.splitAmount")} required error={i === 0 ? errorOf("allocations") : undefined} className="grow">
                     <input id={id(`amount-${i}`)} inputMode="decimal" placeholder="0.00" value={a.amount} onChange={(e) => setAlloc(i, { amount: e.target.value })} />
                   </Field>
                   {many && (
                     <Button variant="text" className="small-text danger-text" onClick={() => set({ allocations: r.allocations.filter((_, j) => j !== i) })}>
-                      줄 삭제
+                      {t("rc.delLine")}
                     </Button>
                   )}
                 </div>
@@ -511,7 +514,7 @@ export function ReceiptCard(p: Props) {
                   })
                 }
               >
-                항목 나누기
+                {t("rc.split")}
               </Button>
             )
           ) : (
@@ -522,24 +525,24 @@ export function ReceiptCard(p: Props) {
                   className="small-text"
                   onClick={() => set({ allocations: [...r.allocations, { key: newKey("a"), itemCode: "", description: "", amount: "" }] })}
                 >
-                  + 줄 추가
+                  {t("rc.addLine")}
                 </Button>
               )}
               <Button variant="text" className="small-text" onClick={() => set({ split: false, allocations: r.allocations.slice(0, 1) })}>
-                나누기 취소
+                {t("rc.unsplit")}
               </Button>
             </>
           )}
         </div>
         {!autoAllocation(r) && (
           <p className="receipt-claimed">
-            이 영수증 청구 금액: <strong>{formatCents(claimed)}</strong>
+            {t("rc.claimed")} <strong>{formatCents(claimed)}</strong>
           </p>
         )}
       </div>
 
       {job && (
-        <Suspense fallback={<p role="status" className="muted">스캐너 준비 중…</p>}>
+        <Suspense fallback={<p role="status" className="muted">{t("rc.scannerLoading")}</p>}>
           <Scanner
             key={job.id}
             initialFile={job.file}
@@ -556,9 +559,9 @@ export function ReceiptCard(p: Props) {
 
       <Sheet
         open={askDelete}
-        title={`영수증 ${n}을 삭제할까요?`}
+        title={t("rc.delTitle", { n })}
         destructive
-        confirmLabel="삭제"
+        confirmLabel={t("c.delete")}
         onCancel={() => setAskDelete(false)}
         onConfirm={() => {
           setAskDelete(false);
@@ -566,13 +569,13 @@ export function ReceiptCard(p: Props) {
         }}
         fallbackFocus={p.fallbackFocus}
       >
-        <p>이 영수증의 사진과 입력한 내용이 지워집니다.</p>
+        <p>{t("rc.delBody")}</p>
       </Sheet>
       <Sheet
         open={!!askFile}
-        title="마지막 사진을 지울까요?"
+        title={t("rc.lastTitle")}
         destructive
-        confirmLabel="삭제"
+        confirmLabel={t("c.delete")}
         onCancel={() => setAskFile(null)}
         onConfirm={() => {
           const f = askFile;
@@ -581,22 +584,22 @@ export function ReceiptCard(p: Props) {
         }}
         fallbackFocus={() => document.getElementById(id("files"))}
       >
-        <p>이 영수증에 입력한 날짜·상호·금액과 항목도 함께 지워집니다.</p>
+        <p>{t("rc.lastBody")}</p>
       </Sheet>
-      <Sheet open={privacyOpen} title="영수증 자동 읽기 안내" onCancel={() => setPrivacyOpen(false)}>
+      <Sheet open={privacyOpen} title={t("pv.title")} onCancel={() => setPrivacyOpen(false)}>
         <dl className="privacy-list">
-          <dt>목적</dt>
-          <dd>영수증의 날짜·상호·금액을 읽어 빈 칸에 채웁니다.</dd>
-          <dt>처리 업체</dt>
+          <dt>{t("pv.purpose")}</dt>
+          <dd>{t("pv.purposeV")}</dd>
+          <dt>{t("pv.vendor")}</dt>
           <dd>Google Cloud (Vertex AI)</dd>
-          <dt>처리 지역</dt>
-          <dd>미국</dd>
-          <dt>보내는 것</dt>
-          <dd>새로 올린 영수증 사진 (위치 등 촬영 정보는 빼고 보냅니다). PDF는 보내지 않습니다.</dd>
-          <dt>저장하는 것</dt>
-          <dd>읽은 값은 작성 중인 청구서에만 두고 함께 지웁니다. 기록·청구 문서·기기 임시 저장에는 남기지 않습니다. Google Cloud의 데이터 처리 약관에 따라 처리됩니다.</dd>
-          <dt>직접 입력</dt>
-          <dd>읽는 동안(최대 20초)을 빼고 언제든 직접 입력하거나 고칠 수 있습니다.</dd>
+          <dt>{t("pv.region")}</dt>
+          <dd>{t("pv.regionV")}</dd>
+          <dt>{t("pv.sends")}</dt>
+          <dd>{t("pv.sendsV")}</dd>
+          <dt>{t("pv.stores")}</dt>
+          <dd>{t("pv.storesV")}</dd>
+          <dt>{t("pv.manual")}</dt>
+          <dd>{t("pv.manualV")}</dd>
         </dl>
       </Sheet>
     </Section>
