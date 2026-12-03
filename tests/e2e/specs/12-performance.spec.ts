@@ -25,6 +25,7 @@ test("initial staff login reads the account once", async ({ page }) => {
 });
 
 test("local thumbnail precedes slot response and a lost reply retries the same allocation", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
   const releaseResponse = deferred();
   const received = deferred();
   const requests: string[] = [];
@@ -53,12 +54,21 @@ test("local thumbnail precedes slot response and a lost reply retries the same a
       const canvas = el as HTMLCanvasElement;
       return canvas.getContext("2d")?.getImageData(0, 0, 1, 1).data[3] ?? 0;
     })).toBe(255);
-    await expect(page.getByRole("button", { name: /첨부 파일을 정리/ })).toBeDisabled();
+    const bar = page.locator(".claim-total-bar");
+    await expect(bar.getByRole("button", { name: "확인 화면으로" })).toBeDisabled();
+    await expect(bar.getByRole("status")).toHaveText("첨부 처리 중…");
+    const fits = await bar.evaluate((el) => {
+      const button = el.querySelector("button")!.getBoundingClientRect();
+      const [count, amount] = [...el.querySelectorAll(".claim-total > *")].map((item) => item.getBoundingClientRect());
+      return count.right < amount.left && amount.right < button.left && count.bottom > amount.top;
+    });
+    expect(fits).toBe(true);
     await expect(card.getByPlaceholder("예: Costco")).toBeEnabled();
   } finally {
     releaseResponse.release();
   }
   await expect(card.locator('.file-thumb[data-upload-status="done"]')).toHaveCount(1);
+  await expect(page.locator(".claim-total-bar").getByRole("button", { name: "확인 화면으로" })).toBeEnabled();
   expect(requests).toHaveLength(2);
   expect(!!requests[0] && requests[0] === requests[1]).toBe(true);
 });

@@ -144,7 +144,8 @@ export const ko = {
 
   // ---- claim form ----
   "form.fixBelow": "아래 칸을 확인해 주세요",
-  "form.attachmentsWorking": "첨부 파일을 정리하고 있습니다. 잠시 기다려 주세요.",
+  "form.attachmentsWorking": "첨부 처리 중…",
+  "form.attachmentsChecking": "첨부 확인 중…",
   "form.attachmentReleasePending": "첨부 파일을 정리하지 못했습니다.",
   "form.attachmentMismatch": "첨부 파일이 다른 화면에서 변경되었습니다. 첨부를 다시 확인해 주세요.",
   "form.ownAckReset": "자동 읽기로 영수증 정보가 바뀌어 중복 확인 이유를 다시 확인해 주세요.",

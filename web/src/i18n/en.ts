@@ -144,7 +144,8 @@ export const en: Record<MsgKey, string> = {
 
   // ---- claim form ----
   "form.fixBelow": "Please check these fields",
-  "form.attachmentsWorking": "Finishing attachment changes. Please wait.",
+  "form.attachmentsWorking": "Processing attachments…",
+  "form.attachmentsChecking": "Checking attachments…",
   "form.attachmentReleasePending": "Attachment cleanup failed.",
   "form.attachmentMismatch": "Attachments changed in another window. Please check the files again.",
   "form.ownAckReset": "Auto-read changed this receipt. Check the duplicate warning and reason again.",

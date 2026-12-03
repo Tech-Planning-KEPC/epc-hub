@@ -562,13 +562,19 @@ export function ClaimForm(p: Props) {
       <BottomBar
         className="claim-total-bar"
         summary={
-          <span className="claim-total">
-            {t("form.receiptCount", { n: form.receipts.length })} · <strong>{formatCents(total)}</strong>
-          </span>
+          <>
+            <div className="claim-total">
+              <span>{t("form.receiptCount", { n: form.receipts.length })}</span>
+              <strong>{formatCents(total)}</strong>
+            </div>
+            <div className="claim-total-status" role="status">
+              {checking ? t("form.attachmentsChecking") : attachmentWork > 0 ? t("form.attachmentsWorking") : null}
+            </div>
+          </>
         }
       >
         <Button variant="primary" onClick={() => void next()} disabled={attachmentWork > 0 || checking || attachmentError}>
-          {attachmentWork > 0 || checking ? t("form.attachmentsWorking") : p.nextLabel}
+          {p.nextLabel}
         </Button>
       </BottomBar>
     </div>
