@@ -144,9 +144,14 @@ async function base() {
     await addPolicy(`${n} self serviceAccountUser`, { get: { url: `${u}:getIamPolicy`, method: "POST" }, set: { url: `${u}:setIamPolicy`, method: "POST" } }, { "roles/iam.serviceAccountUser": [sa(n)] });
   }
 
-  await api(`https://secretmanager.googleapis.com/v1/projects/${P}/secrets?secretId=GMAIL_APP_PASSWORD`, { method: "POST", body: JSON.stringify({ replication: { automatic: {} } }), allow: [409] });
+  for (const secretId of ["GMAIL_APP_PASSWORD", "ACCOUNT_DEFAULT_PASSWORD"]) {
+    await api(`https://secretmanager.googleapis.com/v1/projects/${P}/secrets?secretId=${secretId}`, { method: "POST", body: JSON.stringify({ replication: { automatic: {} } }), allow: [409] });
+  }
   const secretRoles = {
     GMAIL_APP_PASSWORD: { "roles/secretmanager.secretAccessor": [sa("epc-fn-mail-send")], "roles/secretmanager.secretVersionAdder": [sa("epc-fn-mail-admin")] },
+    // Design 9.14.2 / 9.14.10 H: the default password lives in Secret Manager; the runtime reads a pinned version,
+    // adds a new version on change and disables the previous one (secretVersionManager covers add+disable).
+    ACCOUNT_DEFAULT_PASSWORD: { "roles/secretmanager.secretAccessor": [sa("epc-fn-runtime")], "roles/secretmanager.secretVersionManager": [sa("epc-fn-runtime")] },
     LINK_SIGNING_KEY: { "roles/secretmanager.secretAccessor": Object.keys(SAS).map(sa) }, // not epc-fn-ocr
   };
   for (const [s, add2] of Object.entries(secretRoles)) {
