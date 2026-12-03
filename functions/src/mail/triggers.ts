@@ -1,17 +1,15 @@
 // Pipeline triggers (design.md 7.2, 7.4, 7.5, 7.5.1): event created → expand; job created → one immediate try;
 // mailRetry task queue → mail intents (retry backoff, lease check, admin resend, notBefore);
-// mailWorker every 5 minutes → LEGACY (7.5.1 F step 1), removed in the follow-up deploy (see jobs/transition.ts).
+// nightlySweep recovers unfinished jobs missed by triggers and task queues.
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
-import { onSchedule } from "firebase-functions/v2/scheduler";
 import { onTaskDispatched } from "firebase-functions/v2/tasks";
 import { logger } from "firebase-functions/v2";
-import { REGION, TIME_ZONE } from "../shared/constants";
+import { REGION } from "../shared/constants";
 import { LINK_SIGNING_KEY } from "../lib/links";
 import { db, FieldValue } from "../lib/firebase";
 import { isTransientError } from "../lib/tasks";
 import { expandEvent } from "./expand";
 import { processJob } from "./send";
-import { runMailWorker } from "./worker";
 import { runMailIntent, type MailTaskPayload } from "./intents";
 import { MAIL_SEND_SA, RUNTIME_SA } from "../lib/serviceAccounts";
 
@@ -72,13 +70,5 @@ export const mailRetry = onTaskDispatched<MailTaskPayload>(
   async (req) => {
     const out = await runMailIntent(req.data);
     logger.info("mail intent", { path: req.data?.path, kind: req.data?.kind, gen: req.data?.gen, out });
-  },
-);
-
-// TODO(1.20 F step 3): remove mailWorker after the new task / nightlySweep paths are verified on dev (jobs/transition.ts).
-export const mailWorker = onSchedule(
-  { region: REGION, secrets: [LINK_SIGNING_KEY], schedule: "every 5 minutes", timeZone: TIME_ZONE, timeoutSeconds: 540, ...sa },
-  async () => {
-    await runMailWorker();
   },
 );

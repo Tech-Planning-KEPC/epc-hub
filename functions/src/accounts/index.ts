@@ -102,7 +102,6 @@ export const adminSetAccountStatus = adminSetAccountStatusDef.fn;
 export const adminReactivateAccount = adminReactivateAccountDef.fn;
 
 // scheduled (9.11 정리)
-export { cleanupAuthAccounts, cleanupAnonymousUsers } from "./cleanup";
 
 // self password reset by personal email (9.14.8) and the holder's login alias (9.14.7)
 export {
@@ -124,4 +123,3 @@ export const adminSetDefaultPassword = adminSetDefaultPasswordDef.fn;
 export const adminSetPasswords = adminSetPasswordsDef.fn;
 export const getMustChangeInfo = getMustChangeInfoDef.fn;
 export const sendMustChangeCode = sendMustChangeCodeDef.fn;
-export { expireAdminSetPasswords } from "./adminPasswords";

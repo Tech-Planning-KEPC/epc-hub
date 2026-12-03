@@ -15,7 +15,7 @@ const base = { region: REGION, timeZone: TIME_ZONE, timeoutSeconds: 540, retryCo
 
 /**
  * 매일 00:05 PT (7.5): the nightly sweep. It sends mail (due jobs, recovered leases), so it runs as the mail-sending
- * service account (GMAIL_APP_PASSWORD read access), like the legacy mailWorker.
+ * service account (GMAIL_APP_PASSWORD read access).
  */
 export const nightlySweep = onSchedule(
   { ...base, schedule: "5 0 * * *", secrets: [LINK_SIGNING_KEY], ...(MAIL_SEND_SA ? { serviceAccount: MAIL_SEND_SA } : {}) },

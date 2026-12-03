@@ -1,8 +1,5 @@
-// Scheduled cleanup (9.11 정리, 11장): cleanupAuthAccounts and cleanupAnonymousUsers.
-import { onSchedule } from "firebase-functions/v2/scheduler";
-import { logger } from "firebase-functions/v2";
+// Account cleanup steps run by cleanupJobs (7.5.1 E, 9.11).
 import type { UserRecord } from "firebase-admin/auth";
-import { REGION, TIME_ZONE } from "../shared/constants";
 import { addDays, pacificDate } from "../shared/time";
 import { auth, db, FieldValue, Timestamp } from "../lib/firebase";
 import { enqueueMail } from "../lib/mailEvents";
@@ -268,16 +265,3 @@ export async function hasOpenDraft(uid: string, nowMs: number = Date.now()): Pro
     return !exp || exp.toMillis() > nowMs;
   });
 }
-
-const scheduleOpts = { region: REGION, timeZone: TIME_ZONE, timeoutSeconds: 60 };
-
-// 1.20 (7.5, 7.5.1 E): both steps now run inside cleanupJobs (jobs/cleanupRun.ts) with per-step progress records.
-// TODO(1.20 F step 3): delete these two schedules in the follow-up deploy (jobs/transition.ts). Until then they are
-// deliberate no-ops so the same cleanup never runs under two schedulers.
-export const cleanupAuthAccounts = onSchedule({ ...scheduleOpts, schedule: "every day 03:30" }, async () => {
-  logger.info("cleanupAuthAccounts: no-op, runs as a cleanupJobs step since 1.20");
-});
-
-export const cleanupAnonymousUsers = onSchedule({ ...scheduleOpts, schedule: "every day 04:00" }, async () => {
-  logger.info("cleanupAnonymousUsers: no-op, runs as a cleanupJobs step since 1.20");
-});

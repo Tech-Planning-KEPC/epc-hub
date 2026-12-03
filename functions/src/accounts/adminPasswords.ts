@@ -2,25 +2,22 @@
 //   adminGetDefaultPassword / adminSetDefaultPassword   view / change the default password (Secret Manager)
 //   adminSetPasswords                                    same custom password or the default password for up to 50
 //                                                        active chair/dept/finance accounts, per-account results
-//   expireAdminSetPasswords (daily)                      retire admin-set logins past their 7-day deadline
+//   cleanupJobs / adminSetPasswords step                retire admin-set logins past their 7-day deadline
 //
 // Never stored or logged: the default password value and the custom password (no batch doc, no op doc, no mail, no
 // audit, no log). The batch doc keeps only the frozen target list, mode, pinned secret version and per-account
 // outcomes. Transfer codes are returned once in the response; only their HMAC is kept (on the op and the new login).
 import { z } from "zod";
 import type { CallableRequest } from "firebase-functions/v2/https";
-import { onSchedule } from "firebase-functions/v2/scheduler";
-import { logger } from "firebase-functions/v2";
 import { FieldPath, type Timestamp as Ts } from "firebase-admin/firestore";
 import { defineCallable } from "../lib/callable";
 import { db, FieldValue } from "../lib/firebase";
 import { fail, invalid, precondition } from "../lib/errors";
 import { writeAudit } from "../lib/audit";
-import { LINK_SIGNING_KEY, randomDigits, sha256Hex } from "../lib/links";
+import { randomDigits, sha256Hex } from "../lib/links";
 import { passwordForceChangeOff } from "../lib/env";
 import { loginGate, recheckStaffInTx, requireStaff, type StaffSession } from "../lib/session";
 import { defaultPasswordProblem, getDefaultPassword, readDefaultPasswordVersion, setDefaultPassword } from "../lib/defaultPassword";
-import { REGION, TIME_ZONE } from "../shared/constants";
 import type { AuthAccount } from "../shared/types";
 import { normalizeAccountId, passwordProblem, userRef, type UserDoc } from "./model";
 /** 9.14.2: recent re-auth (5 minutes, with TOTP for production admins via requireStaff). Same value as registration.ts. */
@@ -301,12 +298,3 @@ export async function runExpireAdminSetPasswords(nowMs = Date.now()): Promise<{ 
   }
   return { retired };
 }
-
-// 1.20 (7.5.1 E): runs as the "adminSetPasswords" step of cleanupJobs. TODO(1.20 F step 3): delete this schedule in
-// the follow-up deploy (jobs/transition.ts); until then it is a no-op so the step never runs under two schedulers.
-export const expireAdminSetPasswords = onSchedule(
-  { region: REGION, timeZone: TIME_ZONE, timeoutSeconds: 60, schedule: "every day 03:45" },
-  async () => {
-    logger.info("expireAdminSetPasswords: no-op, runs as a cleanupJobs step since 1.20");
-  },
-);

@@ -23,10 +23,9 @@
 import { z } from "zod";
 import type { QueryDocumentSnapshot, Transaction } from "firebase-admin/firestore";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
-import { onSchedule } from "firebase-functions/v2/scheduler";
 import { onTaskDispatched } from "firebase-functions/v2/tasks";
 import { logger } from "firebase-functions/v2";
-import { REGION, TIME_ZONE } from "../shared/constants";
+import { REGION } from "../shared/constants";
 import type { Committee, Department, LeaderRedirect, MailRecipient, UserAccount } from "../shared/types";
 import { isValidReason } from "../shared/claimRules";
 import { addDays, isValidDateString, pacificDate, pacificWallClockMs, redirectEndsAtMs } from "../shared/time";
@@ -969,16 +968,6 @@ export const redirectMoves = onTaskDispatched<RedirectTaskPayload>(
   async (req) => {
     const out = await runRedirectIntent(req.data);
     logger.info("redirect intent", { path: req.data?.path, gen: req.data?.gen, out });
-  },
-);
-
-// TODO(1.20 F step 3): remove resumeRedirectMoves after the task / nightlySweep paths are verified (jobs/transition.ts).
-// Until then it calls the same per-op drivers (same per-claim transactions), so running both is safe.
-export const resumeRedirectMoves = onSchedule(
-  { region: REGION, timeZone: TIME_ZONE, schedule: "every 30 minutes", timeoutSeconds: 540, retryCount: 0 },
-  async () => {
-    await resumeStalledRedirectMoves();
-    await releaseUnavailableRedirects();
   },
 );
 

@@ -1,6 +1,4 @@
-// mailWorker / nightlySweep mail part (design.md 7.4, 7.5.1 C): expand missed events, reclaim expired leases,
-// process due jobs. All of it goes through the same lease / intent transactions as the tasks, so running the legacy
-// 5-minute mailWorker next to nightlySweep and the tasks never sends twice.
+// nightlySweep mail recovery (7.4, 7.5.1 C) uses the same lease and intent transactions as the task functions.
 import { db, Timestamp } from "../lib/firebase";
 import { expandEvent } from "./expand";
 import { processJob, type ProcessOutcome } from "./send";
@@ -55,13 +53,6 @@ export async function processDueJobs(now = Date.now()): Promise<Record<ProcessOu
   return counts;
 }
 
-export async function runMailWorker(now = Date.now()) {
-  const reclaimed = await reclaimExpiredLeases(now);
-  const expanded = await expandMissedEvents(now);
-  const processed = await processDueJobs(Date.now());
-  return { reclaimed, expanded, processed };
-}
-
 /** Types whose no_recipient events can become meaningful again (contract.reexpandNoRecipientEvents rechecks). */
 const REEVALUABLE = new Set(["approval_request", "stale_approval_reminder"]);
 export const NO_RECIPIENT_WINDOW_DAYS = 30;
@@ -92,7 +83,7 @@ export async function reevaluateNoRecipientEvents(now = Date.now()): Promise<{ e
   return { events: q.size, accounts: accounts.size, reexpandedAccounts };
 }
 
-/** nightlySweep mail part (7.5.1 C): everything the 5-minute worker did, plus leftover intents and no_recipient. */
+/** Recovery of missed events, due jobs and their intents, and eligible no-recipient events. */
 export async function runMailSweep(now = Date.now()) {
   const reclaimed = await reclaimExpiredLeases(now);
   const expanded = await expandMissedEvents(now);
