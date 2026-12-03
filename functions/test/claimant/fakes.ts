@@ -3,6 +3,7 @@
 // The reserve fake is a tiny Firestore-backed version (hash + date_amount docs) so concurrent submits contend.
 import type { Transaction } from "firebase-admin/firestore";
 import { db, Timestamp } from "../../src/lib/firebase";
+import { incOpen } from "../../src/claims/common";
 import type { ReceiptForReservation, ReservationConflict } from "../../src/duplicates/reserve";
 
 export const fake = {
@@ -28,7 +29,8 @@ export const routingModule = {
     const leader = dept?.leaderId ?? "unknown-leader";
     return {
       departmentOk: fake.departmentOk,
-      commit(_tx: Transaction, ctx: { round: number; isResubmit: boolean }) {
+      commit(tx: Transaction, ctx: { round: number; isResubmit: boolean; previousAssigneeId?: string | null }) {
+        if (ctx.previousAssigneeId !== leader) incOpen(tx, ctx.previousAssigneeId, -1);
         fake.routingCalls.push({ departmentCode: args.departmentCode, isResubmit: ctx.isResubmit, round: ctx.round });
         return {
           assignee: { stage: "dept", accountId: leader, role: null, via: "normal", redirectedFrom: null, since: Timestamp.now() },

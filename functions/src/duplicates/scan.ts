@@ -246,6 +246,11 @@ export async function runDuplicateScan(claimId: string, round: number): Promise<
 
   // 2. Index members (idempotent, every written version) + release members of files no longer in the round.
   await syncMembers(claimId, claim, [...byId.values()], current, settings.writeVersions);
+  const latest = (await refs.claim(claimId).get()).data() as Claim | undefined;
+  if (!latest || latest.status === "cancelled" || latest.round !== round) {
+    await syncFingerprintMembers(claimId);
+    return { skipped: true };
+  }
 
   // 3. Candidate search per searched version over its 4 chunks, active members only, re-filtered by the full
   //    distance of the SAME version. Candidates of all versions are merged per page pair.

@@ -42,7 +42,7 @@ describe("getMyClaim", () => {
     const claimId = await submitted();
     const v = await H.getMyClaim(req({ token: token("view", claimId) }));
     expect(v).toMatchObject({ claimNo: "2026-0001", status: "dept_review", totalCents: 12000, departmentName: "새생명전도부" });
-    expect(v.actions).toMatchObject({ canRevise: false, editToken: null, cancelToken: null, depositToken: null });
+    expect(v.actions).toMatchObject({ canRevise: true, editToken: expect.any(String), cancelToken: expect.any(String), depositToken: null });
     expect(v.timeline.map((t) => t.type)).toEqual(["submitted"]);
     expect(v.entries[0].files[0].contentType).toBe("image/jpeg");
 
@@ -67,9 +67,56 @@ describe("getMyClaim", () => {
 });
 
 describe("cancelClaim", () => {
+  it("cancels a department assignment without notifying any previous approver and decrements its counter", async () => {
+    const claimId = await submitted();
+    const assignee = db.doc("users/new-life-evangelism");
+    await assignee.set({ openAssignments: 1 });
+    const cancelToken = token("cancel", claimId, 1, 1);
+    const { draftId } = await H.startClaimCancel(req({ token: cancelToken }, "anon-9"));
+    await H.sendClaimantEmailCode(req({ draftId }, "anon-9"));
+    await H.verifyClaimantEmail(req({ draftId, code: await latestCode("hong@example.com") }, "anon-9"));
+    await expect(H.cancelClaim(req({ token: cancelToken, draftId }, "anon-9"))).resolves.toMatchObject({ cancelled: true });
+    expect((await assignee.get()).data()!.openAssignments).toBe(0);
+    expect((await db.collection("mailEvents").where("type", "==", "approved_claim_withdrawn").get()).size).toBe(0);
+    expect(await errReason(H.startClaimCancel(req({ token: cancelToken }, "anon-9")))).toBe("link_revoked");
+  });
+
+  it("notifies the recorded department approver once when cancelling from the admin queue", async () => {
+    const claimId = await submitted();
+    const claim = db.doc(`claims/${claimId}`);
+    const cancelToken = token("cancel", claimId, 1, 1);
+    const { draftId } = await H.startClaimCancel(req({ token: cancelToken }, "anon-9"));
+    await H.sendClaimantEmailCode(req({ draftId }, "anon-9"));
+    await H.verifyClaimantEmail(req({ draftId, code: await latestCode("hong@example.com") }, "anon-9"));
+    const chair = db.doc("users/evangelism-chair");
+    await chair.set({ openAssignments: 0 });
+    await claim.update({ status: "chair_review", "assignee.stage": "chair", "assignee.role": "admin_queue", "assignee.accountId": null,
+      "approvals.dept": { accountId: chair.id, holderRound: 3, authUid: "staff", holderName: "위원장", via: "reassign", at: Timestamp.now() } });
+    const cancelRequest = req({ token: cancelToken, draftId }, "anon-9");
+    const result = await H.cancelClaim(cancelRequest);
+    await expect(H.cancelClaim(cancelRequest)).resolves.toEqual(result);
+    expect((await chair.get()).data()!.openAssignments).toBe(0);
+    const notices = await db.collection("mailEvents").where("type", "==", "approved_claim_withdrawn").get();
+    expect(notices.size).toBe(1);
+    expect(notices.docs[0].data()).toMatchObject({ to: [{ kind: "account", accountId: chair.id, holderRound: 3 }], data: { round: 1, restoreNo: 0 } });
+  });
+
+  it("refuses to cancel if the claim reached finance after email confirmation", async () => {
+    const claimId = await submitted();
+    const cancelToken = token("cancel", claimId, 1, 1);
+    const { draftId } = await H.startClaimCancel(req({ token: cancelToken }, "anon-9"));
+    await H.sendClaimantEmailCode(req({ draftId }, "anon-9"));
+    await H.verifyClaimantEmail(req({ draftId, code: await latestCode("hong@example.com") }, "anon-9"));
+    await db.doc(`claims/${claimId}`).update({ status: "finance_review" });
+    expect(await errReason(H.cancelClaim(req({ token: cancelToken, draftId }, "anon-9")))).toBe("claim_changed");
+    expect(await errReason(H.startClaimCancel(req({ token: cancelToken }, "anon-9")))).toBe("claim_changed");
+    const view = await H.getMyClaim(req({ token: token("view", claimId) }));
+    expect(view.actions).toMatchObject({ canRevise: false, editToken: null, cancelToken: null });
+    expect(fake.releaseCalls).toHaveLength(0);
+  });
+
   it("cancels a rejected claim after email re-check: releases reservations, bumps linkVersion, mails the claimant", async () => {
     const claimId = await submitted();
-    expect(await errReason(H.startClaimCancel(req({ token: token("cancel", claimId, 1, 1) }, "anon-9")))).toBe("claim_not_rejected");
     await reject(claimId);
     const s = await H.startClaimCancel(req({ token: token("cancel", claimId, 1, 1) }, "anon-9"));
     const cancelToken = token("cancel", claimId, 1, 1);
@@ -78,7 +125,7 @@ describe("cancelClaim", () => {
     await H.verifyClaimantEmail(req({ draftId: s.draftId, code: await latestCode("hong@example.com") }, "anon-9"));
     expect(await errReason(H.cancelClaim(req({ token: cancelToken, draftId: s.draftId }, "anon-other")))).toBe("draft_not_owned");
 
-    expect(await H.cancelClaim(req({ token: cancelToken, draftId: s.draftId, reason: "  다시 새로 청구하겠습니다 " }, "anon-9"))).toEqual({ cancelled: true });
+    expect(await H.cancelClaim(req({ token: cancelToken, draftId: s.draftId, reason: "  다시 새로 청구하겠습니다 " }, "anon-9"))).toEqual({ cancelled: true, claimNo: "2026-0001", status: "cancelled" });
     const c = (await db.doc(`claims/${claimId}`).get()).data()!;
     expect(c).toMatchObject({ status: "cancelled", linkVersion: 2, currentAssigneeIds: [], cancelled: { by: "claimant", reason: "다시 새로 청구하겠습니다" } });
     expect(fake.releaseCalls).toEqual([claimId]);
@@ -86,7 +133,7 @@ describe("cancelClaim", () => {
     expect(mail).toHaveLength(1);
     expect(mail[0].data).toMatchObject({ claimNo: "2026-0001", by: "claimant" });
     // Idempotent re-call, and old links are now invalid.
-    expect(await H.cancelClaim(req({ token: cancelToken, draftId: s.draftId }, "anon-9"))).toEqual({ cancelled: true });
+    expect(await H.cancelClaim(req({ token: cancelToken, draftId: s.draftId }, "anon-9"))).toEqual({ cancelled: true, claimNo: "2026-0001", status: "cancelled" });
     expect(fake.releaseCalls).toHaveLength(1);
     expect(await errReason(H.getMyClaim(req({ token: token("view", claimId, 1) })))).toBe("link_revoked");
     expect((await H.getMyClaim(req({ token: token("view", claimId, 2) }))).status).toBe("cancelled");
@@ -108,7 +155,7 @@ describe("requestClaimLinks", () => {
     expect(ev).toHaveLength(1);
     expect(ev[0].to).toEqual([{ kind: "claimant", email: "HONG@example.com" }]);
     expect(ev[0].data.items).toEqual([
-      { claimId: a, claimNo: "2026-0001", purposes: ["view"] },
+      { claimId: a, claimNo: "2026-0001", purposes: ["view", "edit", "cancel"] },
       { claimId: bId, claimNo: "2026-0002", purposes: ["view", "cancel"] }, // 10th round rejected: no edit link
     ]);
     for (let i = 0; i < 3; i++) expect(await H.requestClaimLinks(req({ draftId }, "anon-5", "198.51.100.9"))).toEqual({ requested: true });

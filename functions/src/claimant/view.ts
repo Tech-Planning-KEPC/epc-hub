@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { LIMITS } from "../shared/constants";
 import type { Claim, ClaimContact, ClaimEvent, ClaimFile, Payment } from "../shared/types";
-import { canRevise, nextSubmissionIsLast } from "../shared/claimRules";
+import { claimantActions } from "../shared/claimRules";
 import { bucket, db } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
 import { denied, invalid, notFound, precondition } from "../lib/errors";
@@ -11,6 +11,7 @@ import { requireAnonymous } from "../lib/session";
 import { followUpCap, loadClaimByToken, mintClaimToken } from "./tokens";
 import { draftIdSchema, loadDraft, requireVerified } from "./drafts";
 import { signedReadUrl } from "../claims/read";
+import { assertRevisionCurrent } from "./revisionState";
 
 const tokenSchema = z.string().min(10).max(4096);
 
@@ -55,8 +56,7 @@ export const getMyClaimDef = defineCallable({ schema: z.object({ token: tokenSch
   ]);
   const contact = contactSnap.data() as ClaimContact | undefined;
   const pay = paySnap?.data() as Payment | undefined;
-  const rejected = c.status === "rejected";
-  const revisable = rejected && canRevise(c.round);
+  const { canEdit, canCancel, lastChance } = claimantActions(c);
   return {
     claimId,
     claimNo: c.claimNo,
@@ -70,6 +70,7 @@ export const getMyClaimDef = defineCallable({ schema: z.object({ token: tokenSch
     payee: c.payee,
     effectivePayee: c.effectivePayee,
     effectiveAddress: contact?.effectiveAddress ?? null,
+    restored: c.restoreInfo && c.restoreInfo.fromStatus !== "rejected" ? { reason: c.restoreInfo.reason } : null,
     rejection: c.rejection ? { stage: c.rejection.stage, reason: c.rejection.reason, at: c.rejection.at.toMillis() } : null,
     cancelled: c.cancelled
       ? { byClaimant: c.cancelled.by === "claimant", reason: c.cancelled.reason ?? null, at: c.cancelled.at?.toMillis() ?? null }
@@ -93,11 +94,11 @@ export const getMyClaimDef = defineCallable({ schema: z.object({ token: tokenSch
     listExpiresAt: cap !== undefined ? cap * 1000 : null,
     actions: {
       // One rule for screens, mail, link reissue, and revision start (6.6 회차 한도 안내).
-      canRevise: revisable,
-      lastChance: revisable && nextSubmissionIsLast(c.round),
+      canRevise: canEdit,
+      lastChance,
       roundsLeft: Math.max(0, LIMITS.maxRounds - c.round),
-      editToken: revisable ? mintClaimToken(claimId, c, "edit", cap) : null,
-      cancelToken: rejected ? mintClaimToken(claimId, c, "cancel", cap) : null,
+      editToken: canEdit ? mintClaimToken(claimId, c, "edit", cap) : null,
+      cancelToken: canCancel ? mintClaimToken(claimId, c, "cancel", cap) : null,
       depositToken: c.status === "check_sent" && c.paymentId && pay?.status === "sent" ? mintClaimToken(claimId, c, "deposit", cap) : null,
     },
   };
@@ -124,10 +125,11 @@ export const getMyReceiptUrlDef = defineCallable(
       requireAnonymous(req);
       const { draft } = await loadDraft(req, draftId, ["revision"]);
       requireVerified(draft);
+      if (draft.status !== "open") precondition("draft_submitted");
       claimId = draft.claimId;
-      const snap = await db.doc(`claims/${claimId}`).get();
-      if (!snap.exists) notFound("claim_not_found");
-      claim = snap.data() as Claim;
+      const current = (await db.doc(`claims/${claimId}`).get()).data() as Claim | undefined;
+      assertRevisionCurrent(current, draft, draftId);
+      claim = current;
     } else {
       return invalid("token_required");
     }

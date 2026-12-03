@@ -334,6 +334,8 @@ export const ko = {
   "edit.aria": "반려 정보",
   "edit.rejectedRound": "지금 {n}회차가 반려되었습니다",
   "edit.reasonTitle": "{stage} 반려 사유",
+  "edit.changedRejection": "작성 중에 청구가 반려되었습니다. 반려 사유를 확인한 뒤 다시 제출해 주세요. {reason}",
+  "edit.changedApproval": "부장이 이미 승인했습니다. 다시 제출하면 승인 당시 담당자에게 알리고 부장부터 다시 결재합니다.",
   "edit.reverify": "수표 수취인이나 주소가 바뀌어 이메일을 한 번 더 확인합니다.",
   "edit.submit": "다시 제출하기",
   "edit.done": "다시 제출했습니다 ({n}회차)",
@@ -341,7 +343,7 @@ export const ko = {
 
   // ---- cancel ----
   "cancel.title": "청구 취소",
-  "cancel.noToken": "취소 링크가 없습니다. 반려 메일의 [청구 취소] 링크로 들어와 주세요.",
+  "cancel.noToken": "취소 링크가 없습니다. [내 청구 확인하기]에서 해당 청구를 열어 주세요.",
   "cancel.fail": "취소하지 못했습니다. 잠시 뒤 다시 시도해 주세요.",
   "cancel.r1": "다시 새로 청구하겠습니다",
   "cancel.r2": "청구하지 않기로 했습니다",
@@ -377,7 +379,9 @@ export const ko = {
   "det.fileFail": "영수증을 열지 못했습니다.",
   "det.list": "목록",
   "det.loading": "청구서를 불러오는 중",
+  "det.restored": "관리자가 복구함",
   "det.reason": "반려 사유",
+  "det.editPending": "수정",
   "det.noRevise": "더 수정할 수 없습니다. 취소만 할 수 있습니다.",
   "det.edit": "수정해서 다시 제출",
   "det.cancel": "청구 취소",

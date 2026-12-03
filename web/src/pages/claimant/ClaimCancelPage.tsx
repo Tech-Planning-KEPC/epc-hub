@@ -1,9 +1,9 @@
-// /claim/cancel#t=<cancel token> — 반려된 청구 취소 (design.md 6.6 취소와 방치, 8.3). Email re-check by code only
+// /claim/cancel#t=<cancel token> — 청구 취소 (design.md 6.6 취소와 방치, 8.3). Email re-check by code only
 // (never a remembered device), optional reason, and a destructive confirmation Sheet; opening the link changes nothing.
 import { useEffect, useState } from "react";
 import { PATHS } from "@shared/urls";
 import { formatCents } from "@shared/money";
-import { call } from "../../lib/api";
+import { ApiError, call } from "../../lib/api";
 import { AppHeader, BottomBar, Button, ChoiceTiles, Field, LinkButton, Notice, PageTitle, Section, Sheet, Skeleton } from "../../ui";
 import { useHashToken } from "./lib/hashToken";
 import { ensureAnonymous, StaffSessionError } from "./lib/anon";
@@ -28,6 +28,8 @@ interface Start {
 const REASON_KEYS = ["cancel.r1", "cancel.r2", "cancel.r3"] as const;
 type ReasonChoice = string; // a Korean reason text or "other"
 
+const CHANGED = new Set(["claim_changed", "link_revoked", "link_round_mismatch"]);
+
 export default function ClaimCancelPage() {
   const t = useT();
   const token = useHashToken();
@@ -38,7 +40,8 @@ export default function ClaimCancelPage() {
   const [other, setOther] = useState("");
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
+  const [changed, setChanged] = useState(false);
 
   useEffect(() => {
     if (!token) return setErr(t("cancel.noToken"));
@@ -47,6 +50,7 @@ export default function ClaimCancelPage() {
         await ensureAnonymous();
         setStart(await call<Start>("startClaimCancel", { token }));
       } catch (e) {
+        setChanged(e instanceof ApiError && CHANGED.has(e.reason));
         setErr(e instanceof StaffSessionError ? "staff" : errorMessage(t, e, "c.cantOpen"));
       }
     })();
@@ -58,9 +62,10 @@ export default function ClaimCancelPage() {
     setErr(null);
     try {
       const reason = choice === "other" ? other.trim() : choice ?? "";
-      await call("cancelClaim", { token, draftId: start.draftId, reason: reason || null });
-      setDone(true);
+      const result = await call<{ claimNo: string | null; status: "cancelled" }>("cancelClaim", { token, draftId: start.draftId, reason: reason || null });
+      setDone(result.claimNo ?? start.claimNo);
     } catch (e) {
+      setChanged(e instanceof ApiError && CHANGED.has(e.reason));
       setErr(errorMessage(t, e, "cancel.fail"));
     } finally {
       setBusy(false);
@@ -78,12 +83,13 @@ export default function ClaimCancelPage() {
         {err && err !== "staff" && (
           <>
             <Notice tone="error" live>{err}</Notice>
-            {!start && <RequestLinks title={t("c.newLinks")} />}
+            {changed && <LinkButton variant="secondary" to={PATHS.claimView}>{t("view.title")}</LinkButton>}
+            {!start && !changed && <RequestLinks title={t("c.newLinks")} />}
           </>
         )}
         {!start && !err && token && <Skeleton rows={2} />}
 
-        {start && !done && (
+        {start && !done && !changed && (
           <div className="view-detail">
             <Section>
               <div className="view-head">
@@ -138,7 +144,9 @@ export default function ClaimCancelPage() {
 
         {done && (
           <Section className="done-card" title={t("cancel.done")} role="status">
+            <p>{done}</p>
             <div className="view-action-buttons">
+              <LinkButton variant="secondary" to={PATHS.claimView}>{t("view.title")}</LinkButton>
               <LinkButton variant="secondary" to={PATHS.claimNew}>{t("cancel.newClaim")}</LinkButton>
             </div>
           </Section>

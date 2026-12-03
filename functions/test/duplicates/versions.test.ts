@@ -2,13 +2,14 @@
 // (source "upload" from the submit-time values on the stored object), search in both with per-version read
 // budgets and merged candidates, cancel/restore reflected in both, backfill of legacy files (source "resaved"),
 // reconciliation of (file, page, generation, status) sets, partial results before reconciliation, settings.
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
 import { bucket, db, Timestamp } from "../../src/lib/firebase";
 import { resetEmulators } from "../helpers";
 import { checkFileBytes, storedObjectMetadata } from "../../src/claimant/files";
 import { fpChunks } from "../../src/duplicates/keys";
 import { runDuplicateScan, syncFingerprintMembers } from "../../src/duplicates/scan";
+import * as fingerprint from "../../src/duplicates/fingerprint";
 import { fpMemberRefsOfFile, parseFpSettings, FP_SETTINGS_DEFAULTS } from "../../src/duplicates/fpVersions";
 import { backfillFingerprintVersion, reconcileFingerprintVersions } from "../../src/duplicates/fpMigrate";
 import { makeImage, seedClaim, upload, type R } from "./fixtures";
@@ -90,6 +91,30 @@ describe("dh1 + dh2 in parallel", () => {
     const refs = fpMemberRefsOfFile("N", "fN", f as any);
     expect(refs).toHaveLength(8);
     expect(new Set(refs.map((r) => r.path))).toEqual(new Set(ms.map((m) => m.path)));
+  });
+
+  it.each(["cancelled", "resubmitted"])("releases stale fingerprint members after the claim is %s mid-scan", async (change) => {
+    await legacyClaim("Q67", 53);
+    const ref = db.doc("claims/Q67");
+    const compute = fingerprint.fingerprintFile;
+    const stub = vi.spyOn(fingerprint, "fingerprintFile").mockImplementationOnce(async (...args) => {
+      if (change === "cancelled") {
+        await ref.update({ status: "cancelled" });
+      } else {
+        await ref.update({ status: "dept_review", round: 2, entries: [], duplicateScan: { round: 2, status: "pending", at: Timestamp.now() } });
+      }
+      await syncFingerprintMembers("Q67");
+      return compute(...args);
+    });
+    try {
+      await expect(runDuplicateScan("Q67", 1)).resolves.toEqual({ skipped: true });
+      const members = await fpMembersOf("Q67");
+      expect(members).toHaveLength(8);
+      expect(members.every((m) => m.status === "released")).toBe(true);
+      if (change === "resubmitted") expect((await ref.get()).get("duplicateScan")).toMatchObject({ round: 2, status: "pending" });
+    } finally {
+      stub.mockRestore();
+    }
   });
 
   it("colour-kept files fingerprint the same as greyscale ones (input = upload bytes)", async () => {

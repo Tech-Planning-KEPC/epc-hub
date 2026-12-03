@@ -76,13 +76,13 @@ describe("rejected claims timeline", () => {
     expect((await claim("c90")).linkVersion).toBe(2);
   });
 
-  it("a restore (restoreNo+1, new rejection.at) starts a new timeline; a late run of the old one does nothing", async () => {
+  it("a restore (restoreNo+1, restoredAt) starts a new timeline; a late run of the old one does nothing", async () => {
     await seedClaim("cr", { rejectedDaysAgo: 40 });
     await processRejectedClaims(ctxAt());
     expect(await mailEvents("claim_reject_reminder_30")).toHaveLength(1);
 
-    // Admin restore: rejection.at = restore time, restoreNo 1 (claims/admin.ts).
-    await db.doc("claims/cr").update({ restoreNo: 1, "rejection.at": ago(5), "rejection.rejectedAt": ago(95), linkVersion: 3 });
+    // Restore has its own timestamp while the original rejection is preserved.
+    await db.doc("claims/cr").update({ restoreNo: 1, "rejection.at": ago(95), restoreInfo: { restoredAt: ago(5), reason: "복구", fromStatus: "rejected" }, linkVersion: 3 });
     // The old timeline's auto-cancel (restoreNo 0), run late, must not cancel the restored claim.
     expect(await autoCancelClaim("cr", { round: 1, restoreNo: 0 }, ctxAt(NOW + 60 * DAY).today)).toBe(false);
     // Even with the right restoreNo it re-checks the real deadline from the new rejection.at.

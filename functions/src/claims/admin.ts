@@ -130,7 +130,9 @@ export const adminReassignDef = defineCallable(
       claimId: z.string().min(1).max(128),
       toAccountId: z.string().min(1).max(60),
       reason: z.string().max(400),
-      stage: z.enum(["dept", "chair"]).optional(),
+      stage: z.enum(["dept", "chair"]),
+      round: z.number().int().min(1),
+      fromAccountId: z.string().min(1).max(60).nullable(),
     }),
   },
   async (data, req) => {
@@ -145,7 +147,7 @@ export const adminReassignDef = defineCallable(
         precondition("not_reassignable", "재지정할 수 있는 단계가 아닙니다.");
       }
       if ((claim.status === "dept_review") !== (a.stage === "dept")) precondition("not_reassignable");
-      if (data.stage && data.stage !== a.stage) precondition("claim_changed", "청구 상태가 바뀌었습니다.");
+      if (data.stage !== a.stage || data.round !== claim.round || data.fromAccountId !== a.accountId) precondition("claim_changed", "청구 상태가 바뀌었습니다.");
       if (data.toAccountId === a.accountId) precondition("same_assignee", "이미 그 계정이 담당입니다.");
 
       // 9.14.10 C: only an account that can process right now.
@@ -235,6 +237,7 @@ async function checkTarget(tx: Transaction, claim: ClaimDoc, target: UserAccount
 export interface QueueItem {
   claimId: string;
   claimNo: string;
+  round: number;
   status: string;
   stage: string | null;
   committeeCode: string;
@@ -273,6 +276,7 @@ export const listAdminQueueDef = defineCallable(
       return {
         claimId: id,
         claimNo: c.claimNo,
+        round: c.round,
         status: c.status,
         stage: a?.stage ?? null,
         committeeCode: c.committeeCode,
@@ -319,7 +323,7 @@ export const listAdminQueueDef = defineCallable(
 // ---------- adminRejectQueued ----------
 
 export const adminRejectQueuedDef = defineCallable(
-  { schema: z.object({ claimId: z.string().min(1).max(128), reason: z.string().max(400) }) },
+  { schema: z.object({ claimId: z.string().min(1).max(128), reason: z.string().max(400), stage: z.literal("chair"), round: z.number().int().min(1) }) },
   async (data, req) => {
     const reason = cleanReason(data.reason);
     const s = await requireStaff(req, { types: ["admin"] });
@@ -329,6 +333,7 @@ export const adminRejectQueuedDef = defineCallable(
       if (claim.status !== "chair_review" || claim.assignee?.role !== "admin_queue") {
         precondition("not_in_admin_queue", "관리자 대기열에 있는 청구가 아닙니다.");
       }
+      if (claim.round !== data.round || claim.assignee.stage !== data.stage) precondition("claim_changed");
       const since = millis(claim.assignee.since) ?? Date.now();
       if (Date.now() < since + ADMIN_QUEUE_REJECT_DAYS * DAY_MS) {
         precondition("queue_too_recent", "대기열에 들어온 지 7일이 지나야 반려할 수 있습니다.");
@@ -395,20 +400,19 @@ export const adminRestoreCancelledClaimDef = defineCallable(
       prep.commit(tx);
       const actor = actorOf(s, me);
       const now = Timestamp.now();
+      const restoreNo = (claim.restoreNo ?? 0) + 1;
       tx.update(claimRef(data.claimId), {
         status: "rejected",
         assignee: null,
         currentAssigneeIds: [],
-        restoreNo: (claim.restoreNo ?? 0) + 1,
+        restoreNo,
         linkVersion: (claim.linkVersion ?? 1) + 1,
         cancelled: null,
         // The claim is live again: a stale cancel-time closedAt would make "ended N days ago" checks (deposit
         // link 180-day rule, retention) treat it as finished. It is set again when the claim really ends.
         closedAt: null,
-        // Deadlines (30/83/90 days) restart from the restore time: it becomes the new "last rejection" time.
-        rejection: claim.rejection
-          ? { ...claim.rejection, at: now, rejectedAt: claim.rejection.at }
-          : { stage: null, accountId: null, authUid: null, holderRound: null, holderName: null, reason: "", at: now, rejectedAt: null },
+        restoreInfo: { restoredAt: now, reason, fromStatus: claim.cancelled?.fromStatus ?? (claim.rejection ? "rejected" : null) },
+        approvals: { dept: null, chair: null, finance: null },
         lastRestore: { by: actor, reason, at: now, previousCancel: claim.cancelled ?? null },
         updatedAt: FieldValue.serverTimestamp(),
       });
@@ -420,13 +424,14 @@ export const adminRestoreCancelledClaimDef = defineCallable(
         reason,
         fromStatus: "cancelled",
         toStatus: "rejected",
+        details: { approvals: claim.approvals },
       });
       writeAudit(tx, {
         action: "claim.restore",
         actor: { accountId: s.accountId, authUid: s.uid },
         target: `claims/${data.claimId}`,
         reason,
-        details: { claimNo: claim.claimNo, round: claim.round, restoreNo: (claim.restoreNo ?? 0) + 1 },
+        details: { claimNo: claim.claimNo, round: claim.round, restoreNo },
       });
       enqueueMail(tx, {
         type: "claim_restored",
@@ -434,8 +439,9 @@ export const adminRestoreCancelledClaimDef = defineCallable(
         to: [{ kind: "claimant", email: claim.claimant.email }],
         cc: [{ kind: "admins" }],
         data: { claimNo: claim.claimNo, round: claim.round, reason },
-      });
-      return { status: "rejected" as const, restoreNo: (claim.restoreNo ?? 0) + 1 };
+        dedupeKey: `claim_restored:${data.claimId}:${claim.round}:${restoreNo}`,
+      }, { createOnly: true });
+      return { status: "rejected" as const, restoreNo };
     });
   },
 );

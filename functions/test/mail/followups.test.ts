@@ -137,8 +137,10 @@ describe("mail follow-ups (emulator)", () => {
   });
 
   it("deposit_links_resend: tokens minted from the current claim, purposes no longer valid are dropped", async () => {
-    // Requested as rejected (edit/cancel), but resubmitted meanwhile → view only.
-    await seedClaim("moved", { status: "dept_review", round: 2, claimNo: "2026-0001" });
+    // A claim that reached finance only gets a view link.
+    await seedClaim("moved", { status: "finance_review", round: 2, claimNo: "2026-0001" });
+    // A claim with a newer round still before finance gets current edit and cancel links.
+    await seedClaim("pending", { status: "dept_review", round: 2, linkVersion: 3, claimNo: "2026-0007" });
     // Still rejected, round and linkVersion changed since the request.
     await seedClaim("rej", { status: "rejected", round: 3, linkVersion: 9, claimNo: "2026-0002" });
     // Rejected at round 10: no edit.
@@ -161,6 +163,7 @@ describe("mail follow-ups (emulator)", () => {
           { claimId: "voided", claimNo: "2026-0004", purposes: ["view", "deposit"] },
           { claimId: "dep", claimNo: "2026-0005", purposes: ["view", "deposit"] },
           { claimId: "gone", claimNo: "2026-0006", purposes: ["view"] },
+          { claimId: "pending", claimNo: "2026-0007", purposes: ["view", "edit", "cancel"] },
         ],
       },
     });
@@ -183,6 +186,8 @@ describe("mail follow-ups (emulator)", () => {
     expect(section("2026-0004")).not.toContain(PATHS.claimDeposit);
     expect(verifyToken(tokenFrom(section("2026-0005"), PATHS.claimDeposit)!, "deposit")).toMatchObject({ p: "deposit", c: "dep", v: 4, pay: "payS" });
     expect(text).not.toContain("2026-0006");
+    expect(verifyToken(tokenFrom(section("2026-0007"), PATHS.claimEdit)!, "edit")).toMatchObject({ c: "pending", v: 3, r: 2 });
+    expect(verifyToken(tokenFrom(section("2026-0007"), PATHS.claimCancel)!, "cancel")).toMatchObject({ c: "pending", v: 3, r: 2 });
 
     // Every claim gone → cancelled.
     const id2 = await addEvent({ type: "deposit_links_resend", to: [{ kind: "claimant", email: "me@example.com" }], data: { items: [{ claimId: "gone", purposes: ["view"] }] } });

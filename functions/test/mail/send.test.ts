@@ -47,6 +47,36 @@ describe("mail sending (7.2 step 3-4)", () => {
     expect(outbox).toHaveLength(1);
   });
 
+  it("keeps a historic approver notice independent of a cancelled approval request and sends it only once", async () => {
+    await seedActiveAccount("dept-a", "dept", "10.1");
+    await addVerifiedNotifyEmail("dept-a", "leader@example.com");
+    await seedClaim("c1", { status: "dept_review", round: 3 });
+    const to = [{ kind: "account" as const, accountId: "dept-a", holderRound: 1 }];
+    const request = await eventToJobs({ type: "approval_request", claimId: "c1", to, data: { claimNo: "2026-0042", stage: "dept", round: 2 } });
+    const notice = await eventToJobs({ type: "approved_claim_resubmitted", claimId: "c1", to, data: { claimNo: "2026-0042", round: 1 } });
+    expect(await processJob(request.jobIds[0])).toBe("cancelled");
+    expect(await processJob(notice.jobIds[0])).toBe("sent");
+    expect(await processJob(notice.jobIds[0])).toBe("not_leased");
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0].text).toContain("2026-0042");
+    expect(outbox[0].text).not.toContain("#t=");
+    expect(outbox[0].text).not.toContain(PATHS.approverClaim("c1"));
+  });
+
+  it("records holder_changed if the historical approver changes between expansion and sending", async () => {
+    await seedActiveAccount("dept-a", "dept", "10.1");
+    await addVerifiedNotifyEmail("dept-a", "leader@example.com");
+    const to = [{ kind: "account" as const, accountId: "dept-a", holderRound: 1 }];
+    const notice = await eventToJobs({ type: "approved_claim_withdrawn", claimId: "c1", to, data: { claimNo: "2026-0042", round: 1 } });
+    await db.doc("users/dept-a").update({ holderRound: 2 });
+    expect(await processJob(notice.jobIds[0])).toBe("cancelled");
+    expect((await db.doc(`mailEvents/${notice.id}`).get()).data()).toMatchObject({ status: "no_recipient", reason: "holder_changed" });
+    expect(outbox).toHaveLength(0);
+    const beforeExpansion = await eventToJobs({ type: "approved_claim_withdrawn", claimId: "c2", to, data: { claimNo: "2026-0043", round: 1 } });
+    expect(beforeExpansion.jobIds).toHaveLength(0);
+    expect((await db.doc(`mailEvents/${beforeExpansion.id}`).get()).data()).toMatchObject({ status: "no_recipient", reason: "holder_changed" });
+  });
+
   it("live mode sends to the real address", async () => {
     process.env.MAIL_MODE = "live";
     const { jobIds } = await eventToJobs({ type: "notify_test", to: [{ kind: "address", email: "real@church-mail.org" }], data: { accountId: "a" } });

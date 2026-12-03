@@ -4,7 +4,7 @@
 import { z } from "zod";
 import type { Claim } from "../shared/types";
 import type { ClaimStatus } from "../shared/constants";
-import { canRevise } from "../shared/claimRules";
+import { claimantActions } from "../shared/claimRules";
 import { db } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
 import { clientIp } from "../lib/session";
@@ -17,7 +17,8 @@ const IN_PROGRESS: ClaimStatus[] = ["dept_review", "chair_review", "finance_revi
 
 /** Purposes per claim state (same rule as the view screen and mail templates via canRevise). */
 export function purposesFor(c: Pick<Claim, "status" | "round" | "paymentId">): ClaimLinkPurpose[] {
-  if (c.status === "rejected") return canRevise(c.round) ? ["view", "edit", "cancel"] : ["view", "cancel"];
+  const { canEdit, canCancel } = claimantActions(c);
+  if (canCancel) return canEdit ? ["view", "edit", "cancel"] : ["view", "cancel"];
   if (c.status === "check_sent" && c.paymentId) return ["view", "deposit"];
   return ["view"];
 }

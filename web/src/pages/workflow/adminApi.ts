@@ -9,6 +9,7 @@ export interface TargetView {
 export interface QueueItem {
   claimId: string;
   claimNo: string;
+  round: number;
   status: string;
   stage: "dept" | "chair" | "finance" | null;
   committeeCode: string;

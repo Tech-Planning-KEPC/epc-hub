@@ -8,7 +8,7 @@ import { resetEmulators } from "../helpers";
 import { bucket, db, Timestamp } from "../../src/lib/firebase";
 import { expIn, signToken } from "../../src/lib/links";
 import { fake } from "./fakes";
-import { H, errReason, form, jpeg, latestCode, receipt, req, seedOrg, upload, verifiedDraft } from "./util";
+import { H, errReason, form, jpeg, latestCode, receipt, req, seedOrg, submitSimple, upload, verifiedDraft } from "./util";
 
 beforeEach(async () => {
   await resetEmulators();
@@ -56,6 +56,62 @@ async function startVerified(claimId: string, uid: string, round = 1) {
   await H.verifyClaimantEmail(req({ draftId: s.draftId, code: await latestCode("hong@example.com") }, uid));
   return s;
 }
+
+describe("revision while awaiting approval", () => {
+  async function pendingClaim() {
+    const { res } = await submitSimple("anon-1", "hong@example.com");
+    if (!res.ok) throw new Error("Submit failed");
+    const ref = db.doc(`claims/${res.claimId}`);
+    const fileId = (await ref.get()).data()!.entries[0].fileIds[0] as string;
+    return { claimId: res.claimId, ref, fileId };
+  }
+
+  it("requires a fresh confirmation if the department approval is committed while editing", async () => {
+    const { claimId, ref, fileId } = await pendingClaim();
+    const { draftId } = await startVerified(claimId, "anon-2");
+    const approval = { accountId: "literature", authUid: "staff", holderRound: 3, holderName: "부장", via: "redirect", at: Timestamp.now() };
+    const chair = db.doc("users/evangelism-chair");
+    await chair.set({ openAssignments: 1 });
+    await ref.update({ status: "chair_review", "approvals.dept": approval, "assignee.stage": "chair", "assignee.accountId": chair.id });
+    const input = { draftId, form: form([receipt("r1", [{ fileId }])]) };
+    const ask = await H.resubmitClaim(req(input, "anon-2")).catch((error: { details: Record<string, unknown> }) => error.details);
+    expect(ask).toMatchObject({ reason: "claim_approved_meanwhile", confirmation: expect.any(String) });
+    expect((await ref.get()).data()).toMatchObject({ status: "chair_review", round: 1 });
+    expect(await errReason(H.resubmitClaim(req({ ...input, confirmation: "invalid" }, "anon-2")))).toBe("claim_approved_meanwhile");
+    const confirmed = { ...input, confirmation: (ask as { confirmation: string }).confirmation };
+    const result = await H.resubmitClaim(req(confirmed, "anon-2"));
+    expect(result).toMatchObject({ ok: true, claimId, round: 2 });
+    await expect(H.resubmitClaim(req(confirmed, "anon-2"))).resolves.toEqual(result);
+    expect((await chair.get()).data()!.openAssignments).toBe(0);
+    expect((await ref.collection("rounds").doc("1").get()).data()).toMatchObject({ approvals: { dept: approval }, assignments: expect.arrayContaining([{ stage: "dept", accountId: "literature", via: "redirect", since: approval.at }]) });
+    const notice = await db.collection("mailEvents").where("type", "==", "approved_claim_resubmitted").get();
+    expect(notice.size).toBe(1);
+    expect(notice.docs[0].data()).toMatchObject({ claimId, to: [{ kind: "account", accountId: "literature", holderRound: 3 }], data: { round: 1 } });
+  });
+
+  it("reports the current rejection reason on submit and accepts confirmation for that rejection", async () => {
+    const { claimId, ref, fileId } = await pendingClaim();
+    const { draftId } = await startVerified(claimId, "anon-2");
+    await rejectClaim(claimId, "영수증 금액을 확인해 주세요");
+    const input = { draftId, form: form([receipt("r1", [{ fileId }])]) };
+    const ask = await H.resubmitClaim(req(input, "anon-2")).catch((error: { details: Record<string, unknown> }) => error.details);
+    expect(ask).toMatchObject({ reason: "claim_rejected_meanwhile", reasonText: "영수증 금액을 확인해 주세요", confirmation: expect.any(String) });
+    expect((await ref.get()).data()).toMatchObject({ status: "rejected", round: 1 });
+    await expect(H.resubmitClaim(req({ ...input, confirmation: (ask as { confirmation: string }).confirmation }, "anon-2"))).resolves.toMatchObject({ ok: true, round: 2 });
+  });
+
+  it.each(["finance_review", "link_rotation"])("rejects edit reads and resubmission after %s", async (change) => {
+    const { claimId, ref, fileId } = await pendingClaim();
+    const { draftId } = await startVerified(claimId, "anon-2");
+    const reservationCount = fake.reserveCalls.length;
+    await ref.update(change === "finance_review" ? { status: change } : { linkVersion: 2 });
+    expect(await errReason(H.getClaimForEdit(req({ draftId }, "anon-2")))).toBe("revision_stale");
+    expect(await errReason(H.getMyReceiptUrl(req({ draftId, fileId }, "anon-2")))).toBe("revision_stale");
+    expect(await errReason(H.resubmitClaim(req({ draftId, form: form([receipt("r1", [{ fileId }])]) }, "anon-2")))).toBe("revision_stale");
+    expect(fake.reserveCalls).toHaveLength(reservationCount);
+    expect((await ref.get()).data()!.round).toBe(1);
+  });
+});
 
 describe("revision and resubmit", () => {
   it("revises a rejected claim: rounds snapshot, kept/removed/new files, new routing and viewers, round+1", async () => {

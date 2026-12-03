@@ -21,12 +21,15 @@ export const MAIL_TYPES = {
   claim_reject_reminder_30: "to: claimant. data: { claimNo, round }. Links: view+edit+cancel.",
   claim_autocancel_warning_83: "to: claimant. data: { claimNo, round }. Links: view+edit+cancel.",
   claim_cancelled: "to: claimant. data: { claimNo, by: 'claimant'|'auto', reason? }. Links: view.",
+  approved_claim_withdrawn: "to: the actual approving account and holder round. No links.",
+  approved_claim_resubmitted: "to: the actual approving account and holder round. No links.",
   claim_restored: "to: claimant; cc: admins. data: { claimNo, round, reason }. Links: view+edit+cancel.",
   check_sent: "to: claimant. data: { checkNumber, totalCents, claimNos[], delivery }. Links: view+deposit (paymentId).",
   deposit_reminder: "to: claimant. data: { checkNumber, totalCents, claimNos[], reminderNo }. Links: view+deposit. dedupeKey: deposit_reminder:{paymentId}:{n}.",
   deposit_links_resend: "to: claimant. Built by requestClaimLinks; data: { items: [{claimId, claimNo, purposes[]}] }.",
   deposited: "to: claimant. data: { checkNumber, claimNos[] }.",
   payment_void: "to: claimant. data: { checkNumber, claimNos[], reason }.",
+
 
   // approvers
   approval_request:

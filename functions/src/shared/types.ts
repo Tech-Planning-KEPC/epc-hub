@@ -231,7 +231,8 @@ export interface Claim {
   approvals: { dept: ApprovalRecord | null; chair: ApprovalRecord | null; finance: ApprovalRecord | null };
   /** `at` is the rejection time used for 30/83/90-day timers; after a restore it is the restore time and the original is in rejectedAt. */
   rejection: (StampedActor & { stage: Stage; reason: string; rejectedAt?: Ts | null }) | null;
-  cancelled: { by: "claimant" | "auto" | { accountId: string; authUid: string }; reason: string; at: Ts } | null;
+  cancelled: { by: "claimant" | "auto" | { accountId: string; authUid: string }; reason: string; at: Ts; fromStatus?: ClaimStatus } | null;
+  restoreInfo?: { restoredAt: Ts; reason: string; fromStatus: ClaimStatus | null } | null;
   paymentId: string | null;
   linkVersion: number;
   submitterUid: string;

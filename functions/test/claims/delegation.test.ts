@@ -97,7 +97,7 @@ describe("routing and the original holder (9.14.10 F)", () => {
     expect((await getClaim(fresh)).viewerIds).toContain("training-support");
     const [mail] = (await mailEventsOf("approval_request")).filter((m) => m.claimId === fresh);
     expect(mail.data.redirectKind).toBe("delegation");
-    expect(await reason(approveClaimDef.handler(as(u.training, { claimId: fresh })))).toBe("not_assignee");
+    expect(await reason(approveClaimDef.handler(as(u.training, { claimId: fresh, stage: "dept", round: 1 })))).toBe("not_assignee");
   });
 
   it("moveExisting off: claims stay on the original as 처리 대기 (위임 중), approve/reject refused at commit", async () => {
@@ -105,8 +105,8 @@ describe("routing and the original holder (9.14.10 F)", () => {
     const res = await delegate({ moveExisting: false });
     expect(res.moveId).toBeNull();
     expect((await getClaim(waiting)).assignee.accountId).toBe("training-support");
-    expect(await reason(approveClaimDef.handler(as(u.training, { claimId: waiting })))).toBe("delegated_away");
-    expect(await reason(rejectClaimDef.handler(as(u.training, { claimId: waiting, reason: "영수증 불명확" })))).toBe("delegated_away");
+    expect(await reason(approveClaimDef.handler(as(u.training, { claimId: waiting, stage: "dept", round: 1 })))).toBe("delegated_away");
+    expect(await reason(rejectClaimDef.handler(as(u.training, { claimId: waiting, stage: "dept", round: 1, reason: "영수증 불명확" })))).toBe("delegated_away");
 
     const view = await getCommitteeDepartmentsDef.handler(as(u.evChair, {}));
     const d102 = view.departments.find((d) => d.code === "10.2")!;
@@ -118,14 +118,14 @@ describe("routing and the original holder (9.14.10 F)", () => {
     // Release (return on: nothing moved, nothing to return) → the original can act again.
     await setRedirect(as(u.evChair, { deptCode: "10.2", toDeptCode: null, reason: "" }));
     expect((await getMyRedirectStatusDef.handler(as(u.training, {}))).redirect).toBeNull();
-    expect(await reason(approveClaimDef.handler(as(u.training, { claimId: waiting })))).toBe("ok");
+    expect(await reason(approveClaimDef.handler(as(u.training, { claimId: waiting, stage: "dept", round: 1 })))).toBe("ok");
   });
 
   it("an admin reassignment lifts the block", async () => {
     const waiting = await makeClaim("10.2");
     await delegate({ moveExisting: false });
-    await adminReassignDef.handler(asAdmin(u.admin, { claimId: waiting, toAccountId: "literature", reason: "위임 중 대신 처리" }));
-    expect(await reason(approveClaimDef.handler(as(u.literature, { claimId: waiting })))).toBe("ok");
+    await adminReassignDef.handler(asAdmin(u.admin, { claimId: waiting, stage: "dept", round: 1, fromAccountId: "training-support", toAccountId: "literature", reason: "위임 중 대신 처리" }));
+    expect(await reason(approveClaimDef.handler(as(u.literature, { claimId: waiting, stage: "dept", round: 1 })))).toBe("ok");
   });
 
   it("an expired delegation is not used for new claims even before the daily job, and the original may act", async () => {
@@ -133,7 +133,7 @@ describe("routing and the original holder (9.14.10 F)", () => {
     await db.doc("departments/10.2").update({ "redirect.endsAt": Timestamp.fromMillis(Date.now() - 1000), "redirect.endsOn": addDays(today(), -1) });
     const fresh = await makeClaim("10.2");
     expect((await getClaim(fresh)).assignee).toMatchObject({ accountId: "training-support", via: "normal" });
-    expect(await reason(approveClaimDef.handler(as(u.training, { claimId: fresh })))).toBe("ok");
+    expect(await reason(approveClaimDef.handler(as(u.training, { claimId: fresh, stage: "dept", round: 1 })))).toBe("ok");
   });
 });
 
@@ -149,7 +149,7 @@ describe("release and return (9.14.10 F)", () => {
   it("return on: claims moved through this redirect and still at dept_review go back; approved ones stay", async () => {
     const [a, b] = await delegatedWithMoved(2);
     const routed = await makeClaim("10.2");
-    await approveClaimDef.handler(as(u.literature, { claimId: b })); // approval first → not returned
+    await approveClaimDef.handler(as(u.literature, { claimId: b, stage: "dept", round: 1 })); // approval first → not returned
     expect(await openOf("literature")).toBe(2);
     const rel = await setRedirect(as(u.evChair, { deptCode: "10.2", toDeptCode: null, reason: "출장 끝남" }));
     expect(rel.returnId).toBe("10.2_2");
@@ -167,7 +167,7 @@ describe("release and return (9.14.10 F)", () => {
     // a: the submit-time mail + the return mail; routed: the return mail.
     expect((await mailEventsOf("approval_request")).filter((m) => m.to[0].accountId === "training-support" && [a, routed].includes(m.claimId))).toHaveLength(3);
     // Return first → the target's approval fails at commit.
-    expect(await reason(approveClaimDef.handler(as(u.literature, { claimId: a })))).toBe("not_assignee");
+    expect(await reason(approveClaimDef.handler(as(u.literature, { claimId: a, stage: "dept", round: 1 })))).toBe("not_assignee");
     // Idempotent.
     expect((await processRedirectReturn(rel.returnId!)).returned).toBe(0);
     const h = await listRedirectHistoryDef.handler(as(u.evChair, {}));
@@ -263,7 +263,7 @@ describe("9.14.10 C: can-process criterion in the claims module", () => {
     await mustChange(u.literature);
     const { item } = await listAdminQueueDef.handler(asAdmin(u.admin, { claimId: c }));
     expect(item!.targets.map((t) => t.accountId)).not.toContain("literature");
-    expect(await reason(adminReassignDef.handler(asAdmin(u.admin, { claimId: c, toAccountId: "literature", reason: "처리 위임 요청" })))).toBe(
+    expect(await reason(adminReassignDef.handler(asAdmin(u.admin, { claimId: c, stage: "dept", round: 1, fromAccountId: "training-support", toAccountId: "literature", reason: "처리 위임 요청" })))).toBe(
       "target_not_active",
     );
   });
@@ -271,7 +271,7 @@ describe("9.14.10 C: can-process criterion in the claims module", () => {
   it("chair approval mail only to a processable chair; otherwise chair_unavailable", async () => {
     const c = await makeClaim("10.2");
     await mustChange(u.evChair);
-    await approveClaimDef.handler(as(u.training, { claimId: c }));
+    await approveClaimDef.handler(as(u.training, { claimId: c, stage: "dept", round: 1 }));
     expect((await mailEventsOf("approval_request")).filter((m) => m.data.stage === "chair")).toHaveLength(0);
     expect(await mailEventsOf("chair_unavailable")).toHaveLength(1);
   });

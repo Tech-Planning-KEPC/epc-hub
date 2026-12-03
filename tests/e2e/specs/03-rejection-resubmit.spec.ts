@@ -125,3 +125,67 @@ test("edit link always asks for the email code, even on a remembered device (6.6
   const drafts = await db.collection("drafts").where("claimId", "==", claimId).get();
   expect(drafts.docs.map((d) => d.get("emailVerifiedBy"))).toContain("code");
 });
+
+
+test("editing a pending claim confirms a department approval that happened while editing", async ({ page, browser }, info) => {
+  const email = uniqueEmail(`q67-edit-${info.project.name}`);
+  const { claimNo } = await submitNewClaim(page, {
+    email,
+    committee: COMMITTEE.code,
+    dept: COMMITTEE.deptCode,
+    receipts: [{ file: await receiptJpeg("q67-edit"), date: pastDate(11), merchant: randomMerchant("Costco"), amount: randomAmount(), itemCode: COMMITTEE.itemCode, description: "영수증 확인" }],
+    claimant: { nameKo: "김테스트", nameEn: "TEST KIM", phone: "213-555-0117" },
+  });
+  const claimId = await claimIdByNo(claimNo);
+  const received = await readMail({ type: "claim_received", claimId, address: email });
+  await page.goto(linkTo(received, "/claim/view"));
+  await page.getByRole("link", { name: "수정", exact: true }).click();
+  await verifyEmail(page, email, { fixed: true });
+  await expect(receiptCard(page, 1)).toBeVisible();
+
+  const leader = await newActor(browser, info);
+  await login(leader, ACCOUNTS.leader);
+  await openFromQueue(leader, claimNo);
+  await approve(leader, claimNo);
+  await expect.poll(async () => (await getClaim(claimId)).status).toBe("chair_review");
+
+  await page.getByRole("button", { name: "확인 화면으로" }).click();
+  await page.getByRole("button", { name: "다시 제출하기" }).click();
+  await expect(page.getByText(/부장이 이미 승인했습니다/)).toBeVisible();
+  expect((await getClaim(claimId)).round).toBe(1);
+  await page.getByRole("button", { name: "다시 제출하기" }).click();
+  await expect(page.getByRole("heading", { name: "다시 제출했습니다 (2회차)" })).toBeVisible();
+  expect((await getClaim(claimId)).status).toBe("dept_review");
+
+  await leader.getByRole("link", { name: "결재 대기" }).first().click();
+  await openFromQueue(leader, claimNo);
+  await expect(leader.locator(".wf-detail-pane").getByText("수정 재제출 (2회차)")).toBeVisible();
+});
+
+test("a verified my-claims list refreshes a stale link after pending-claim cancellation", async ({ page }, info) => {
+  const email = uniqueEmail(`q67-cancel-${info.project.name}`);
+  const { claimNo } = await submitNewClaim(page, {
+    email,
+    committee: COMMITTEE.code,
+    dept: COMMITTEE.deptCode,
+    receipts: [{ file: await receiptJpeg("q67-cancel"), date: pastDate(12), merchant: randomMerchant("Vons"), amount: randomAmount(), itemCode: COMMITTEE.itemCode, description: "영수증 확인" }],
+    claimant: { nameKo: "김테스트", nameEn: "TEST KIM", phone: "213-555-0118" },
+  });
+  const claimId = await claimIdByNo(claimNo);
+  const received = await readMail({ type: "claim_received", claimId, address: email });
+  await page.goto("/claim/view");
+  await verifyEmail(page, email);
+  await expect(page.getByText(claimNo, { exact: true })).toBeVisible();
+
+  const secondTab = await page.context().newPage();
+  await secondTab.goto(linkTo(received, "/claim/view"));
+  await secondTab.getByRole("link", { name: "청구 취소", exact: true }).click();
+  await verifyEmail(secondTab, email, { fixed: true });
+  await secondTab.getByRole("button", { name: "청구 취소하기" }).click();
+  await secondTab.getByRole("dialog").getByRole("button", { name: "취소하기", exact: true }).click();
+  await expect(secondTab.getByRole("heading", { name: "청구를 취소했습니다" })).toBeVisible();
+
+  await page.getByText(claimNo, { exact: true }).click();
+  await expect(page.getByText("취소된 청구입니다.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "청구 취소", exact: true })).toHaveCount(0);
+});

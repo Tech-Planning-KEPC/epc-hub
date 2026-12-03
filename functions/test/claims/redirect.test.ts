@@ -107,7 +107,7 @@ describe("redirect set, move worker, clear", () => {
     expect(await openOf("training-support")).toBe(2);
 
     // The redirected leader approves like their own claim.
-    await approveClaimDef.handler(as(u.training, { claimId: waiting[0] }));
+    await approveClaimDef.handler(as(u.training, { claimId: waiting[0], stage: "dept", round: 1 }));
     expect((await getClaim(waiting[0])).status).toBe("chair_review");
 
     // New claims after the redirect go straight to the target.

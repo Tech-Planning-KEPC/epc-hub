@@ -36,7 +36,7 @@ export default function ClaimViewPage() {
         <KakaoNotice />
         {token ? (
           <>
-            <ClaimDetail token={token} source="mail" />
+            <ClaimDetail token={token} source="mail" errorExtra={<LinkButton variant="secondary" to={PATHS.claimView}>{t("view.title")}</LinkButton>} />
             <RequestLinks />
           </>
         ) : (
@@ -161,7 +161,7 @@ function MyClaims() {
     navigate(location.pathname, { state: { myClaim: i.claimId } satisfies ViewHistoryState });
   }
 
-  if (detailItem && list) {
+  if (detailItem && list && phase === "list") {
     return (
       <ClaimDetail
         key={detailItem.claimId + detailItem.token}
@@ -170,6 +170,7 @@ function MyClaims() {
         listExpiresAt={list.expiresAt}
         onBack={() => navigate(-1)}
         onListExpired={expire}
+        onLinkRevoked={() => { if (draftId) void loadList(draftId); }}
       />
     );
   }

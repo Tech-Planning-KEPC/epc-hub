@@ -17,7 +17,7 @@ export interface NewMailEvent {
   notBefore?: number | null;
 }
 
-export function enqueueMail(tx: Transaction, ev: NewMailEvent): string {
+export function enqueueMail(tx: Transaction, ev: NewMailEvent, options?: { createOnly: true }): string {
   const ref = ev.dedupeKey
     ? db.collection("mailEvents").doc(ev.dedupeKey.replace(/[\/]/g, "_"))
     : db.collection("mailEvents").doc();
@@ -34,7 +34,7 @@ export function enqueueMail(tx: Transaction, ev: NewMailEvent): string {
     createdAt: FieldValue.serverTimestamp(),
   };
   // With a dedupeKey, a second enqueue must be a no-op; callers in a tx should check existence first if needed.
-  if (ev.dedupeKey) tx.set(ref, doc, { merge: false });
+  if (ev.dedupeKey && !options?.createOnly) tx.set(ref, doc, { merge: false });
   else tx.create(ref, doc);
   return ref.id;
 }

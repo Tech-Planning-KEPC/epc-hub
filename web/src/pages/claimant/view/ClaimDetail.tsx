@@ -37,6 +37,7 @@ export interface MyClaim {
   claimant: { nameKo: string; nameEn: string; email: string; delivery: string };
   effectivePayee: { nameEn: string; delivery: string };
   effectiveAddress: { line1: string; line2?: string; city: string; state: string; zip: string } | null;
+  restored?: { reason: string } | null;
   rejection: { stage: string; reason: string; at: number } | null;
   cancelled: { byClaimant: boolean; reason: string | null; at: number | null } | null;
   timeline: { type: string; round: number; stage: string | null; at: number | null; name: string | null; reason: string | null }[];
@@ -53,7 +54,7 @@ export function ClaimBadge({ status }: { status: ClaimStatus }) {
 }
 
 /** Reasons that mean the list-origin token ran out (or the list was replaced). */
-const LIST_GONE = new Set(["lookup_expired", "link_invalid", "link_revoked"]);
+const LIST_GONE = new Set(["lookup_expired", "link_invalid"]);
 
 interface Props {
   token: string;
@@ -62,13 +63,14 @@ interface Props {
   onBack?: () => void;
   /** List origin: the list's time is up (the page clears everything and shows the 만료 안내). */
   onListExpired?: () => void;
+  onLinkRevoked?: () => void;
   /** List origin: the list's expiry, known before the detail loads. */
   listExpiresAt?: number;
   /** Mail origin: rendered under an error (e.g. [이메일로 링크 받기]). */
   errorExtra?: ReactNode;
 }
 
-export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresAt, errorExtra }: Props) {
+export function ClaimDetail({ token, source, onBack, onListExpired, onLinkRevoked, listExpiresAt, errorExtra }: Props) {
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
@@ -81,23 +83,30 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
   const alive = useRef(true);
   const expiredRef = useRef(onListExpired);
   expiredRef.current = onListExpired;
+  const refreshRef = useRef(onLinkRevoked);
+  refreshRef.current = onLinkRevoked;
 
   const expiry = source === "list" ? (claim?.listExpiresAt ?? listExpiresAt ?? null) : null;
 
   useEffect(() => {
     alive.current = true;
+    let active = true;
     call<MyClaim>("getMyClaim", { token })
       .then((c) => {
-        if (!alive.current) return;
+        if (!active) return;
         if (source === "list" && isExpired(c.listExpiresAt ?? listExpiresAt)) return expiredRef.current?.();
         setClaim(c);
       })
       .catch((e) => {
-        if (!alive.current) return;
-        if (source === "list" && e instanceof ApiError && LIST_GONE.has(e.reason)) return expiredRef.current?.();
+        if (!active) return;
+        if (source === "list" && e instanceof ApiError) {
+          if (LIST_GONE.has(e.reason)) return expiredRef.current?.();
+          if (e.reason === "link_revoked") return refreshRef.current?.();
+        }
         setErr(errorMessage(tRef.current, e, "det.loadFail"));
       });
     return () => {
+      active = false;
       alive.current = false;
     };
   }, [token, source, listExpiresAt]);
@@ -120,7 +129,10 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
       else window.location.href = r.url;
     } catch (e) {
       w?.close();
-      if (source === "list" && e instanceof ApiError && LIST_GONE.has(e.reason)) return expiredRef.current?.();
+      if (source === "list" && e instanceof ApiError) {
+        if (LIST_GONE.has(e.reason)) return expiredRef.current?.();
+        if (e.reason === "link_revoked") return refreshRef.current?.();
+      }
       if (alive.current) setFileErr(errorMessage(t, e, "det.fileFail"));
     }
   }
@@ -170,14 +182,14 @@ export function ClaimDetail({ token, source, onBack, onListExpired, listExpiresA
 
       {c.status === "deposited" ? <Steps status="deposited" /> : stepIdx != null && label && <Steps current={stepIdx} label={label} />}
 
-      {c.status === "rejected" && c.rejection && (
-        <Notice tone="error" title={t("det.reason")} className="view-action">
-          <p className="view-reason">{c.rejection.reason}</p>
+      {(c.actions.editToken || c.actions.cancelToken) && (
+        <Notice tone={c.rejection ? "error" : "info"} title={c.rejection ? t("det.reason") : c.restored ? t("det.restored") : undefined} className="view-action">
+          {(c.restored || c.rejection) && <p className="view-reason">{c.restored?.reason ?? c.rejection?.reason}</p>}
           {c.actions.lastChance && <p className="view-strong">{t("c.lastChance")}</p>}
           {!c.actions.canRevise && <p>{t("det.noRevise")}</p>}
           <div className="view-action-buttons">
             {c.actions.editToken && (
-              <LinkButton variant="primary" to={tokenHref(PATHS.claimEdit, c.actions.editToken)}>{t("det.edit")}</LinkButton>
+              <LinkButton variant="primary" to={tokenHref(PATHS.claimEdit, c.actions.editToken)}>{t(c.status === "rejected" ? "det.edit" : "det.editPending")}</LinkButton>
             )}
             {c.actions.cancelToken && (
               <LinkButton variant="danger" to={tokenHref(PATHS.claimCancel, c.actions.cancelToken)}>{t("det.cancel")}</LinkButton>

@@ -15,6 +15,7 @@ export interface DeptAssignmentContext {
   claimNo: string;
   round: number;
   isResubmit: boolean;
+  previousAssigneeId?: string | null;
   committeeName: string;
   departmentName: string;
   totalCents: number;
@@ -34,7 +35,7 @@ export interface DeptAssignmentPrep {
   /** How the claim will be assigned (informational; useful for tests and logs). */
   mode?: "leader" | "redirect" | "waiting";
   /**
-   * Performs writes: openAssignments +1 on the assigned account, mail events (approval request, or
+   * Updates the previous and new assignment totals, creates mail events (approval request, or
    * unregistered-leader notice / chair notice per design 6.3, 7.1), and returns claim fields.
    */
   commit(tx: Transaction, ctx: DeptAssignmentContext): DeptAssignmentResult;
@@ -131,7 +132,11 @@ export async function prepareDeptAssignment(
         redirectedFrom:
           mode === "redirect" ? { deptCode: dept.code, accountId: leaderId, redirectVersion: dept.redirectVersion ?? 0 } : null,
       });
-      incOpen(tx2, assignedTo.accountId, 1);
+      const changed = ctx.previousAssigneeId !== assignedTo.accountId;
+      if (changed) {
+        incOpen(tx2, ctx.previousAssigneeId, -1);
+        incOpen(tx2, assignedTo.accountId, 1);
+      }
       // Redirect history: claims routed through the redirect count toward its period (6.3 이력의 건수).
       if (mode === "redirect") countRedirected(tx2, dept, "routedCount");
 
@@ -146,7 +151,7 @@ export async function prepareDeptAssignment(
               departmentName: dept.name,
               deptCode: dept.code,
               // Claims now waiting on the leader account, including this one.
-              count: (leader!.openAssignments ?? 0) + 1,
+              count: (leader!.openAssignments ?? 0) + (changed ? 1 : 0),
             },
             dedupeKey: unregisteredLeaderKey(dept.code, day),
           });

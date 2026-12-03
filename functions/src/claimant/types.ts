@@ -29,6 +29,9 @@ export interface DraftDoc {
   uid: string;
   claimId: string;
   baseRound: number | null;
+  baseStatus?: import("../shared/constants").ClaimStatus;
+  linkVersion?: number;
+  resultClaimNo?: string;
   /**
    * "cleaning" (6.9.8): set by cleanupJobs once the draft expired and no submit lock is live (incl. margin). From then
    * on every claimant path rejects the draft, Storage rules refuse new uploads, and the parent doc is deleted last.

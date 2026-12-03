@@ -1,7 +1,7 @@
 // Links minted at send time (design.md 7.2 step 1, 10.3). Nothing here is stored in mailEvents or mailJobs.
 // Claimant token payload: { p, c: claimId, v: linkVersion, r: round (edit/cancel), pay: paymentId (deposit), exp }.
 import { LINK_TTL_DAYS } from "../shared/constants";
-import { canRevise } from "../shared/claimRules";
+import { claimantActions } from "../shared/claimRules";
 import type { OneTimeLinkSpec } from "../shared/mailTypes";
 import type { Claim } from "../shared/types";
 import { PATHS, withToken } from "../shared/urls";
@@ -28,8 +28,9 @@ export function mintClaimantLinks(
   paymentId?: string | null,
 ): ClaimantLinks {
   const out: ClaimantLinks = {};
+  const { canEdit, canCancel } = claimantActions(claim);
   for (const p of purposes) {
-    if (p === "edit" && !canRevise(claim.round)) continue;
+    if ((p === "edit" && !canEdit) || (p === "cancel" && !canCancel)) continue;
     if (p === "deposit" && !paymentId) continue;
     const payload: Record<string, unknown> = { p, c: claimId, v: claim.linkVersion ?? 0, exp: expIn(LINK_TTL_DAYS[p]) };
     if (p === "edit" || p === "cancel") payload.r = claim.round;
@@ -49,10 +50,9 @@ export function validClaimantPurposes(
   payment: { status?: string } | null,
 ): ClaimLinkPurpose[] {
   const out: ClaimLinkPurpose[] = ["view"];
-  if (claim.status === "rejected") {
-    if (canRevise(claim.round)) out.push("edit");
-    out.push("cancel");
-  }
+  const { canEdit, canCancel } = claimantActions(claim);
+  if (canEdit) out.push("edit");
+  if (canCancel) out.push("cancel");
   if (claim.status === "check_sent" && claim.paymentId && payment?.status === "sent") out.push("deposit");
   return out;
 }

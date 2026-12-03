@@ -37,7 +37,7 @@ const claimRef = (id: string) => db.doc(`claims/${id}`);
 /** Days since the current rejection clock, or null when the claim is not a rejected claim with a clock. */
 function rejectedDays(c: Claim | undefined, today: string): number | null {
   if (!c || c.status !== "rejected") return null;
-  const at = c.rejection?.at?.toMillis?.();
+  const at = (c.restoreInfo?.restoredAt ?? c.rejection?.at)?.toMillis?.();
   if (typeof at !== "number") return null;
   return daysSince(at, today);
 }
@@ -81,8 +81,7 @@ export async function autoCancelClaim(claimId: string, e: Expected, today: strin
     release.commit(tx);
     tx.update(ref, {
       status: "cancelled",
-      // by "auto": the system cancelled it (shared Claim.cancelled.by should gain "auto"; see jobs report).
-      cancelled: { by: "auto", reason: AUTO_CANCEL_REASON, at: now },
+      cancelled: { by: "auto", reason: AUTO_CANCEL_REASON, at: now, fromStatus: "rejected" },
       linkVersion: (claim.linkVersion ?? 0) + 1, // 이전 수정·취소 링크 무효
       assignee: null,
       currentAssigneeIds: [],
@@ -114,13 +113,15 @@ export async function autoCancelClaim(claimId: string, e: Expected, today: strin
 
 /** dailyJobs task: find rejected claims whose 30/83/90-day deadline is today or earlier and act once. */
 export async function processRejectedClaims(ctx: JobCtx) {
-  const snap = await db
-    .collection("claims")
-    .where("status", "==", "rejected")
-    .where("rejection.at", "<=", Timestamp.fromMillis(coarseCutoffMs(ctx.nowMs, REJECT_REMINDER_DAYS)))
-    .get();
-  const out = { candidates: snap.size, reminders30: 0, warnings83: 0, cancelled: 0, failed: 0 };
-  for (const d of snap.docs) {
+  const cutoff = Timestamp.fromMillis(coarseCutoffMs(ctx.nowMs, REJECT_REMINDER_DAYS));
+  const rejected = db.collection("claims").where("status", "==", "rejected");
+  const [ordinary, restored] = await Promise.all([
+    rejected.where("rejection.at", "<=", cutoff).get(),
+    rejected.where("restoreInfo.restoredAt", "<=", cutoff).get(),
+  ]);
+  const candidates = new Map([...ordinary.docs, ...restored.docs].map((d) => [d.id, d]));
+  const out = { candidates: candidates.size, reminders30: 0, warnings83: 0, cancelled: 0, failed: 0 };
+  for (const d of candidates.values()) {
     const c = d.data() as Claim;
     const days = rejectedDays(c, ctx.today);
     if (days === null || days < REJECT_REMINDER_DAYS) continue;

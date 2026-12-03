@@ -2,7 +2,7 @@
 // Not subject to the deposit block (Q26). Max 10 rounds (Q27).
 import type { Transaction } from "firebase-admin/firestore";
 import { z } from "zod";
-import type { Claim, ClaimContact, ClaimFile, ClaimRound } from "../shared/types";
+import type { Claim, ClaimContact, ClaimEvent, ClaimFile, ClaimRound } from "../shared/types";
 import { canRevise } from "../shared/claimRules";
 import { pacificDate } from "../shared/time";
 import { STAGES, type Stage } from "../shared/constants";
@@ -14,6 +14,8 @@ import { prepareReservations, type ReservationConflict } from "../duplicates/res
 import { ownDupCheckField, prepareOwnDuplicates } from "../duplicates/ownSubmit";
 import { queueScanJobInTx } from "../jobs/scanJobs";
 import { prepareDeptAssignment } from "../claims/routing";
+import { signToken, verifyToken } from "../lib/links";
+import { notifyPreviousApprover } from "./changeNotice";
 import { draftIdSchema, draftRef, loadDraft, loadDraftInTx, requireVerified } from "./drafts";
 import { claimFormSchema, validateForm, type NormalizedForm } from "./form";
 import { acquireLock, assertLockOwned, releaseLock, releaseLockInTx } from "./lock";
@@ -35,7 +37,7 @@ import { commitWithRecovery, optionalParts, type CommitMode, type CommitOutcome 
 import { prepareOcrStats, type StatReceipt } from "../ocr/stats";
 import { bindTxn } from "./txnBind";
 import { decisionRef, isExempt, overLimit, readRejectLimits, readSubmitQuota, submissionSignatures, writeRejection } from "./decisions";
-import { assertRevisionCurrent } from "./revision";
+import { assertRevisionCurrent } from "./revisionState";
 import { deleteUploads, finishOutcome, SUBMIT_OPTIONS, type SubmitResult } from "./submit";
 import type { DraftDoc } from "./types";
 
@@ -59,20 +61,41 @@ function existingRefs(form: NormalizedForm): string[] {
 }
 
 /** Snapshot of the round being closed (5.6.2). */
-export function roundSnapshot(c: Claim): ClaimRound {
-  const stored = (c as Claim & { roundAssignments?: ClaimRound["assignments"] }).roundAssignments;
-  const derived: ClaimRound["assignments"] = [];
-  for (const stage of STAGES as readonly Stage[]) {
-    const a = c.approvals[stage];
-    if (a) derived.push({ stage, accountId: stage === "finance" ? null : a.accountId, via: "normal", since: a.at });
+export function roundSnapshot(c: Claim, movement: ClaimEvent[]): ClaimRound {
+  type Assignment = ClaimRound["assignments"][number];
+  const stored = (c as Claim & { roundAssignments?: Assignment[] }).roundAssignments;
+  const assignments = [...(stored ?? [])];
+  const include = (assignment: Assignment) => {
+    if (!assignments.some((a) => a.stage === assignment.stage && a.accountId === assignment.accountId && a.via === assignment.via)) {
+      assignments.push(assignment);
+    }
+  };
+  for (const event of movement.sort((a, b) => a.at.toMillis() - b.at.toMillis())) {
+    if (!event.stage || !event.details || (event.type !== "redirected" && event.type !== "reassigned")) continue;
+    const { from, to, kind, fromAdminQueue } = event.details;
+    const stage = event.stage;
+    if ((typeof from === "string" || fromAdminQueue === true) && !assignments.some((a) => a.stage === stage && a.accountId === from)) {
+      include({ stage, accountId: typeof from === "string" ? from : null, via: kind === "returned" ? "redirect" : "normal",
+        since: stage === "chair" ? c.approvals.dept?.at ?? event.at : c.submittedAt });
+    }
+    if (typeof to === "string") {
+      include({ stage, accountId: to, via: event.type === "reassigned" ? "reassign" : kind === "returned" ? "normal" : "redirect", since: event.at });
+    }
   }
-  if (c.rejection) {
-    derived.push({
-      stage: c.rejection.stage,
-      accountId: c.rejection.stage === "finance" ? null : c.rejection.accountId,
-      via: "normal",
-      since: c.rejection.at,
-    });
+  for (const stage of STAGES as readonly Stage[]) {
+    const approval = c.approvals[stage];
+    if (approval) include({ stage, accountId: stage === "finance" ? null : approval.accountId, via: approval.via ?? "normal", since: approval.at });
+  }
+  const rejection = c.rejection;
+  if (rejection) {
+    const accountId = rejection.stage === "finance" ? null : rejection.accountId;
+    if (!assignments.some((a) => a.stage === rejection.stage && a.accountId === accountId)) {
+      include({ stage: rejection.stage, accountId, via: "normal", since: rejection.at });
+    }
+  }
+  if (c.assignee) {
+    const { stage, accountId, via, since } = c.assignee;
+    include({ stage, accountId, via, since });
   }
   return {
     round: c.round,
@@ -82,16 +105,31 @@ export function roundSnapshot(c: Claim): ClaimRound {
     entries: c.entries,
     totalCents: c.totalCents,
     effectivePayee: c.effectivePayee,
-    assignments: stored ?? derived,
+    assignments,
     viewerIds: c.viewerIds,
     approvals: c.approvals,
     rejection: c.rejection,
   };
 }
 
+function requireChangeConfirmation(draftId: string, d: DraftDoc, claim: Claim, confirmation?: string) {
+  const startingStatus = d.baseStatus ?? "rejected";
+  if (startingStatus === claim.status) return;
+  const rejection = claim.status === "rejected" ? claim.rejection : null;
+  const approval = startingStatus === "dept_review" && claim.status === "chair_review" ? claim.approvals.dept : null;
+  const event = rejection?.at ?? approval?.at;
+  if (!event) return;
+  const source = JSON.stringify([draftId, claim.round, claim.linkVersion, claim.status, event.toMillis()]);
+  if (confirmation && verifyToken(confirmation, "revision_confirmation")?.source === source) return;
+  precondition(rejection ? "claim_rejected_meanwhile" : "claim_approved_meanwhile", undefined, {
+    confirmation: signToken({ p: "revision_confirmation", source, exp: Math.floor(Date.now() / 1000) + 600 }),
+    ...(rejection ? { reasonText: rejection.reason } : {}),
+  });
+}
+
 export const resubmitClaimDef = defineCallable(
-  { schema: z.object({ draftId: draftIdSchema, form: claimFormSchema }), options: SUBMIT_OPTIONS },
-  async ({ draftId, form: input }, req): Promise<SubmitResult> => {
+  { schema: z.object({ draftId: draftIdSchema, form: claimFormSchema: z.number().int().nonnegative().optional(), confirmation: z.string().max(4096).optional() }), options: SUBMIT_OPTIONS },
+  async ({ draftId, form: input, confirmation }, req): Promise<SubmitResult> => {
     const { uid } = requireAnonymous(req);
     const ip = clientIp(req);
     const pre = (await loadDraft(req, draftId, ["revision"])).draft;
@@ -108,6 +146,8 @@ export const resubmitClaimDef = defineCallable(
     ]);
     const claim0 = claimSnap.data() as Claim | undefined;
     assertRevisionCurrent(claim0, pre, draftId);
+    if (!canRevise(claim0.round)) precondition("revision_limit_reached");
+    requireChangeConfirmation(draftId, pre, claim0, confirmation);
     if (pre.emailVerifiedBy !== "code" && changesPayeeOrAddress(form, claim0, contactSnap.data() as ClaimContact | undefined)) {
       precondition("reverify_required");
     }
@@ -128,7 +168,7 @@ export const resubmitClaimDef = defineCallable(
       // 6.9.7 복구 순서 (same as submitClaim): decision record first, then only with the lock intact commit again.
       out = await commitWithRecovery(
         { uid, draftId, kinds: ["revision"], key: sigs.key, lockId: lock.lockId, version: lock.version },
-        (tx, mode) => resubmitTx(tx, { uid, ip, draftId, claimId, lockId: lock.lockId, version: lock.version, form, newFiles, sigs, stats, mode }),
+        (tx, mode) => resubmitTx(tx, { uid, ip, draftId, claimId, lockId: lock.lockId, version: lock.version, form, newFiles, sigs, stats, mode, confirmation }),
       );
     } catch (e) {
       await releaseLock(draftId, lock.lockId);
@@ -178,6 +218,7 @@ async function resubmitTx(
     stats: StatReceipt[];
     /** "required" = recovery re-commit (6.9.7): the optional parts (statistics 6.9.7, own-claim comparison 6.10) are left out. */
     mode: CommitMode;
+    confirmation?: string;
   },
 ): Promise<TxOutcome> {
   const { form, draftId, claimId } = a;
@@ -195,9 +236,10 @@ async function resubmitTx(
   const { emailKey } = requireVerified(d);
   const [claimSnap, contactSnap] = await Promise.all([tx.get(claimRef), tx.get(contactRef)]);
   const claim = claimSnap.data() as Claim | undefined;
-  // 아직 rejected이고 회차가 기준 회차와 같은지, 수정 초안이 현재 유효한지 (자동 취소와 겹치면 먼저 커밋된 쪽이 이긴다).
+  // Recheck the current status and round in the same transaction that changes the claim.
   assertRevisionCurrent(claim, d, draftId);
   if (!canRevise(claim.round)) precondition("revision_limit_reached");
+  requireChangeConfirmation(draftId, d, claim, a.confirmation);
   const contact = contactSnap.data() as ClaimContact | undefined;
   const kept = new Set(d.keptFiles.map((f) => f.fileId));
   const current = new Set(claim.entries.flatMap((e) => e.fileIds));
@@ -253,6 +295,9 @@ async function resubmitTx(
     return { kind: "error", reason: "submit_rate_limited" };
   }
 
+  const movement = await tx.get(claimRef.collection("events").where("round", "==", claim.round));
+  const oldRound = roundSnapshot(claim, movement.docs.map((doc) => doc.data() as ClaimEvent));
+
   // ---- WRITES ----
   const now = Timestamp.now();
   quota.commit();
@@ -262,15 +307,17 @@ async function resubmitTx(
   ocrStats?.commit(tx, { claimId, round: newRound, now });
   // 직전 회차를 rounds/{n}에 남긴다 (private/contact 사본 포함).
   const roundRef = claimRef.collection("rounds").doc(String(claim.round));
-  tx.set(roundRef, roundSnapshot(claim));
+  tx.set(roundRef, oldRound);
   if (contact) tx.set(roundRef.collection("private").doc("contact"), contact);
 
   const entries = buildEntries(draftId, form, org);
+  notifyPreviousApprover(tx, claimId, claim, "resubmitted");
   const routed = routing.commit(tx, {
     claimId,
     claimNo: claim.claimNo,
     round: newRound,
     isResubmit: true,
+    previousAssigneeId: claim.assignee?.accountId,
     committeeName: org.committee!.name,
     departmentName: org.dept!.name,
     totalCents: form.totalCents,
@@ -302,6 +349,7 @@ async function resubmitTx(
     roundAssignments: FieldValue.delete(),
     approvals: { dept: null, chair: null, finance: null },
     rejection: null,
+    restoreInfo: null,
     revisionDraftId: null,
     submittedAt: now,
     updatedAt: now,
@@ -316,7 +364,7 @@ async function resubmitTx(
     stage: "dept",
     actor: "claimant",
     reason: null,
-    fromStatus: "rejected",
+    fromStatus: claim.status,
     toStatus: "dept_review",
     at: now,
   });

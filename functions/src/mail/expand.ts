@@ -81,6 +81,9 @@ export async function expandEvent(eventId: string): Promise<ExpandOutcome> {
     toAddrs = (await resolveRecipients(FALLBACK[ev.type])).addresses;
     usedFallback = toAddrs.length > 0;
   }
+  const approver = ev.type === "approved_claim_withdrawn" || ev.type === "approved_claim_resubmitted" ? ev.to[0] : null;
+  const holderChanged = !toAddrs.length && approver?.kind === "account" &&
+    (await db.doc("users/" + approver.accountId).get()).get("holderRound") !== approver.holderRound;
   const cc = await resolveRecipients(ev.cc ?? [], { ignoreHolderRound: true });
   const ccAddrs = cc.addresses.filter((c) => !toAddrs.some((t) => t.address === c.address));
 
@@ -112,7 +115,8 @@ export async function expandEvent(eventId: string): Promise<ExpandOutcome> {
       if (planned.length === 0 && !cur.expansionStartedAt) {
         tx.update(ref, {
           status: "no_recipient",
-          noRecipientAccountIds: to.missingAccountIds,
+          noRecipientAccountIds: holderChanged ? [] : to.missingAccountIds,
+          ...(holderChanged ? { reason: "holder_changed" } : {}),
           expandedAt: FieldValue.serverTimestamp(),
           expansionStartedAt: FieldValue.delete(),
           // A code mail that cannot be delivered is finished: do not keep the code.

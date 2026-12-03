@@ -334,6 +334,8 @@ export const en: Record<MsgKey, string> = {
   "edit.aria": "Rejection details",
   "edit.rejectedRound": "Round {n} was rejected",
   "edit.reasonTitle": "Reason for rejection ({stage})",
+  "edit.changedRejection": "The claim was returned while you were editing. Read the reason before resubmitting. {reason}",
+  "edit.changedApproval": "The department approver already approved this claim. Resubmitting notifies that approver and restarts approval.",
   "edit.reverify": "The check payee or address changed, so please verify your email once more.",
   "edit.submit": "Resubmit",
   "edit.done": "Resubmitted (round {n})",
@@ -341,7 +343,7 @@ export const en: Record<MsgKey, string> = {
 
   // ---- cancel ----
   "cancel.title": "Cancel claim",
-  "cancel.noToken": "The cancel link is missing. Open it from the [Cancel claim] link in the rejection email.",
+  "cancel.noToken": "The cancel link is missing. Open the claim from My claims.",
   "cancel.fail": "Couldn't cancel. Please try again shortly.",
   "cancel.r1": "I'll submit a new claim",
   "cancel.r2": "I decided not to claim",
@@ -377,7 +379,9 @@ export const en: Record<MsgKey, string> = {
   "det.fileFail": "Couldn't open the receipt.",
   "det.list": "List",
   "det.loading": "Loading the claim",
+  "det.restored": "Restored by an administrator",
   "det.reason": "Reason for rejection",
+  "det.editPending": "Edit",
   "det.noRevise": "It can't be edited any more. You can only cancel it.",
   "det.edit": "Edit and resubmit",
   "det.cancel": "Cancel claim",

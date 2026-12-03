@@ -39,7 +39,7 @@ const entry = (receiptId: string, fileId: string, amount: number, desc = "다과
  */
 async function resubmittedClaim() {
   const id = await makeClaim("10.2", { entries: [entry("r1", "f1", 1000), entry("r2", "f2", 2000)] });
-  await rejectClaimDef.handler(as(u.training, { claimId: id, reason: "항목이 틀렸습니다" }));
+  await rejectClaimDef.handler(as(u.training, { claimId: id, stage: "dept", round: 1, reason: "항목이 틀렸습니다" }));
   const c1 = await getClaim(id);
   await db.doc(`claims/${id}/rounds/1`).set({
     round: 1,

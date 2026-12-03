@@ -1,5 +1,6 @@
 {
   "indexes": [
+    { "collectionGroup": "claims", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "restoreInfo.restoredAt", "order": "ASCENDING" }] },
     {
       "collectionGroup": "ocr",
       "queryScope": "COLLECTION",

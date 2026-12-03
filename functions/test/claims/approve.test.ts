@@ -116,7 +116,7 @@ describe("approval chain", () => {
     expect(await openOf("training-support")).toBe(0);
     expect(await openOf("evangelism-chair")).toBe(1);
 
-    await approve(as(u.evChair, { claimId: id }));
+    await approve(as(u.evChair, { claimId: id, stage: "chair", round: 1 }));
     c = await getClaim(id);
     expect(c.status).toBe("finance_review");
     expect(c.assignee).toMatchObject({ stage: "finance", accountId: null, role: "finance" });
@@ -125,7 +125,7 @@ describe("approval chain", () => {
     expect(await openWork()).toBe(1);
     expect((await mailEventsOf("finance_review_request"))[0].to).toEqual([{ kind: "role", role: "finance" }]);
 
-    await approve(as(u.finance, { claimId: id }));
+    await approve(as(u.finance, { claimId: id, stage: "finance", round: 1 }));
     c = await getClaim(id);
     expect(c.status).toBe("check_pending");
     expect(c.approvals.finance.accountId).toBe("finance");
@@ -137,23 +137,25 @@ describe("approval chain", () => {
 
   it("refuses non-assignees, admins, stale screens and finance approval without duplicate checks", async () => {
     const id = await makeClaim("10.2");
-    expect(await reason(approve(as(u.literature, { claimId: id })))).toBe("not_assignee");
-    expect(await reason(approve(as(u.evChair, { claimId: id })))).toBe("not_assignee");
-    expect(await reason(approve(asAdmin(u.admin, { claimId: id })))).toBe("wrong_account_type");
-    expect(await reason(approve(as(u.training, { claimId: id, stage: "chair" })))).toBe("claim_changed");
-    await approve(as(u.training, { claimId: id }));
-    await approve(as(u.evChair, { claimId: id }));
+    expect(await reason(approve(as(u.literature, { claimId: id, stage: "dept", round: 1 })))).toBe("not_assignee");
+    expect(await reason(approve(as(u.evChair, { claimId: id, stage: "dept", round: 1 })))).toBe("not_assignee");
+    expect(await reason(approve(asAdmin(u.admin, { claimId: id, stage: "dept", round: 1 })))).toBe("wrong_account_type");
+    expect(await reason(approve(as(u.training, { claimId: id, stage: "chair", round: 1 })))).toBe("claim_changed");
+    expect(await reason(approve(as(u.training, { claimId: id, stage: "dept" })))).toBe("invalid_input");
+    expect(await reason(approve(as(u.training, { claimId: id, stage: "dept", round: 2 })))).toBe("claim_changed");
+    await approve(as(u.training, { claimId: id, stage: "dept", round: 1 }));
+    await approve(as(u.evChair, { claimId: id, stage: "chair", round: 1 }));
     vi.mocked(checkFinanceApprovable).mockResolvedValueOnce({ ok: false, reason: "duplicate_unconfirmed" });
-    expect(await reason(approve(as(u.finance, { claimId: id })))).toBe("duplicate_unconfirmed");
+    expect(await reason(approve(as(u.finance, { claimId: id, stage: "finance", round: 1 })))).toBe("duplicate_unconfirmed");
     expect((await getClaim(id)).status).toBe("finance_review");
   });
 
   it("processes simultaneous approvals only once", async () => {
     const id = await makeClaim("10.2");
     const results = await Promise.allSettled([
-      approve(as(u.training, { claimId: id })),
-      approve(as(u.training, { claimId: id })),
-      approve(as(u.training, { claimId: id })),
+      approve(as(u.training, { claimId: id, stage: "dept", round: 1 })),
+      approve(as(u.training, { claimId: id, stage: "dept", round: 1 })),
+      approve(as(u.training, { claimId: id, stage: "dept", round: 1 })),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect(await openOf("training-support")).toBe(0);
@@ -164,17 +166,17 @@ describe("approval chain", () => {
   it("re-checks the login link inside the transaction (9.12)", async () => {
     const id = await makeClaim("10.2");
     await db.doc(`authAccounts/${u.training}`).update({ status: "retired" });
-    expect(await reason(approve(as(u.training, { claimId: id })))).toBe("login_not_active");
+    expect(await reason(approve(as(u.training, { claimId: id, stage: "dept", round: 1 })))).toBe("login_not_active");
     await db.doc(`authAccounts/${u.training}`).update({ status: "active" });
     await db.doc("users/training-support").update({ authUid: "someone-else" });
-    expect(await reason(approve(as(u.training, { claimId: id })))).toBe("login_not_active");
+    expect(await reason(approve(as(u.training, { claimId: id, stage: "dept", round: 1 })))).toBe("login_not_active");
     expect((await getClaim(id)).status).toBe("dept_review");
   });
 
   it("notifies admins when the chair account is not active", async () => {
     await db.doc("users/evangelism-chair").update({ status: "unregistered", authUid: null });
     const id = await makeClaim("10.2");
-    await approve(as(u.training, { claimId: id }));
+    await approve(as(u.training, { claimId: id, stage: "dept", round: 1 }));
     expect((await getClaim(id)).assignee.accountId).toBe("evangelism-chair");
     expect(await openOf("evangelism-chair")).toBe(1);
     const [m] = await mailEventsOf("chair_unavailable");
@@ -185,12 +187,12 @@ describe("approval chain", () => {
 describe("rejection", () => {
   it("requires a reason of 5+ characters", async () => {
     const id = await makeClaim("10.2");
-    expect(await reason(reject(as(u.training, { claimId: id, reason: "  짧음  " })))).toBe("reason_too_short");
+    expect(await reason(reject(as(u.training, { claimId: id, stage: "dept", round: 1, reason: "  짧음  " })))).toBe("reason_too_short");
   });
 
   it("dept rejection: assignee cleared, counter −1, claimant mailed without cc", async () => {
     const id = await makeClaim("10.2");
-    await reject(as(u.training, { claimId: id, reason: "영수증이 흐립니다" }));
+    await reject(as(u.training, { claimId: id, stage: "dept", round: 1, reason: "영수증이 흐립니다" }));
     const c = await getClaim(id);
     expect(c.status).toBe("rejected");
     expect(c.assignee).toBeNull();
@@ -204,9 +206,9 @@ describe("rejection", () => {
 
   it("chair rejection cc's the dept approver's current holder", async () => {
     const id = await makeClaim("10.2");
-    await approve(as(u.training, { claimId: id }));
+    await approve(as(u.training, { claimId: id, stage: "dept", round: 1 }));
     await db.doc("users/training-support").update({ holderRound: 2 }); // handed over in between (Q21)
-    await reject(as(u.evChair, { claimId: id, reason: "예산 초과입니다" }));
+    await reject(as(u.evChair, { claimId: id, stage: "chair", round: 1, reason: "예산 초과입니다" }));
     expect(await openOf("evangelism-chair")).toBe(0);
     const [m] = await mailEventsOf("claim_rejected");
     expect(m.cc).toEqual([{ kind: "account", accountId: "training-support", holderRound: 2 }]);
@@ -214,17 +216,17 @@ describe("rejection", () => {
 
   it("finance rejection: openWork −1, cc dept and chair, duplicate review discarded for the round", async () => {
     const id = await makeClaim("10.2");
-    await approve(as(u.training, { claimId: id }));
-    await approve(as(u.evChair, { claimId: id }));
+    await approve(as(u.training, { claimId: id, stage: "dept", round: 1 }));
+    await approve(as(u.evChair, { claimId: id, stage: "chair", round: 1 }));
     await db.doc(`claims/${id}/finance/duplicateReview`).set({ confirmations: [{ round: 1, receiptId: "r1" }] });
     expect(await openWork()).toBe(1);
-    await reject(as(u.finance, { claimId: id, reason: "중복 영수증입니다" }));
+    await reject(as(u.finance, { claimId: id, stage: "finance", round: 1, reason: "중복 영수증입니다" }));
     expect(await openWork()).toBe(0);
     const [m] = await mailEventsOf("claim_rejected");
     expect(m.cc.map((r: any) => r.accountId).sort()).toEqual(["evangelism-chair", "training-support"]);
     const review = (await db.doc(`claims/${id}/finance/duplicateReview`).get()).data()!;
     expect(review.discardedRounds).toEqual([1]);
     // Cannot act on a rejected claim.
-    expect(await reason(approve(as(u.finance, { claimId: id })))).toBe("not_pending");
+    expect(await reason(approve(as(u.finance, { claimId: id, stage: "finance", round: 1 })))).toBe("not_pending");
   });
 });

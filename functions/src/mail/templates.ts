@@ -137,6 +137,14 @@ const T: Record<MailType, Template> = {
       ...(c.cc ? [] : link("청구 내용 보기", c.links.view)),
     ],
   }),
+  approved_claim_withdrawn: (c) => ({
+    subject: "승인한 지출 청구 취소 안내",
+    blocks: [{ p: "승인한 지출 청구 " + str(c.data.claimNo) + "이(가) 청구자에 의해 취소되었습니다." }],
+  }),
+  approved_claim_resubmitted: (c) => ({
+    subject: "승인한 지출 청구 수정 재제출 안내",
+    blocks: [{ p: "승인한 지출 청구 " + str(c.data.claimNo) + "이(가) 수정되어 다시 제출되었습니다." }],
+  }),
   claim_restored: (c) => ({
     subject: `청구 ${str(c.data.claimNo)} 복구 안내`,
     blocks: [

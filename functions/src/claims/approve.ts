@@ -30,16 +30,16 @@ import {
 const turnFields = {
   claimId: z.string().min(1).max(128),
   /** The stage/round the caller was looking at. If the claim moved on, the action is refused (stale screen). */
-  stage: z.enum(["dept", "chair", "finance"]).optional(),
-  round: z.number().int().min(1).optional(),
+  stage: z.enum(["dept", "chair", "finance"]),
+  round: z.number().int().min(1),
 };
 
 /** Common stage checks inside the transaction (6 규칙): status matches stage, caller is the assignee. */
-function checkTurn(claim: ClaimDoc, s: StaffSession, exp: { stage?: Stage; round?: number }): Stage {
+function checkTurn(claim: ClaimDoc, s: StaffSession, exp: { stage: Stage; round: number }): Stage {
   const a = claim.assignee;
   if (!a || STAGE_STATUS[a.stage] !== claim.status) precondition("not_pending", "결재할 차례인 청구가 아닙니다.");
-  if (exp.stage && exp.stage !== a.stage) precondition("claim_changed", "청구 상태가 바뀌었습니다.");
-  if (exp.round && exp.round !== claim.round) precondition("claim_changed", "청구 상태가 바뀌었습니다.");
+  if (exp.stage !== a.stage) precondition("claim_changed", "청구 상태가 바뀌었습니다.");
+  if (exp.round !== claim.round) precondition("claim_changed", "청구 상태가 바뀌었습니다.");
   if (a.role === "admin_queue") denied("admin_queue", "관리자 재지정을 기다리는 청구입니다.");
   if (a.stage === "finance") {
     if (s.accountType !== "finance") denied("not_assignee");

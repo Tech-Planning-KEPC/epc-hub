@@ -123,6 +123,8 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
   }, [claim.id, claim.round]);
 
   const redirect = redirectBadge(claim);
+  const resubmission = events?.find((event) => event.type === "resubmitted" && event.round === claim.round);
+  const voluntaryRevision = resubmission?.fromStatus === "dept_review" || resubmission?.fromStatus === "chair_review";
   // 8.2 본인 중복 의심 알림: receipts of this round that matched the same claimant's earlier claims.
   const ownDupCount = new Set(
     (claim.duplicateWarnings ?? []).filter((w) => w.kind === "own_strong" || w.kind === "own_weak").map((w) => w.receiptId),
@@ -170,7 +172,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
         <div className="wf-head">
           <h1 className="wf-claimno">{claim.claimNo}</h1>
           <StatusBadge status={claim.status} />
-          {claim.round > 1 && <Badge tone="wait">재제출 ({claim.round}회차)</Badge>}
+          {claim.round > 1 && <Badge tone="wait">{voluntaryRevision ? "수정 재제출" : "재제출"} ({claim.round}회차)</Badge>}
           {redirect && <Badge tone="info">{redirect}</Badge>}
           {/* Scan state + exception count for everyone; confirmation counts and the compare link for finance (6.8, 10.2). */}
           <DuplicateStatusBadge claimId={claim.id} claim={claim} />
@@ -325,7 +327,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
 
       {me.accountType === "admin" && <AdminClaimTools claim={claim} />}
 
-      {myTurn && <ClaimActions claim={claim} me={me} />}
+      {myTurn && <ClaimActions key={`${claim.id}:${claim.round}:${claim.assignee?.stage}`} claim={claim} me={me} />}
     </div>
   );
 }

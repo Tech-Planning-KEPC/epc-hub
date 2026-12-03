@@ -1,7 +1,9 @@
 // Admin tools on the claim detail: reassign the current approver (6.1), restore a cancelled claim (6.6), and
 // invalidate the claimant's links when a leak is suspected (10.3 linkVersion bump).
 import { useEffect, useState } from "react";
+import { doc, getDocFromServer, type DocumentData } from "firebase/firestore";
 import { call } from "../../lib/api";
+import { firestore } from "../../lib/firebase";
 import { LIMITS } from "@shared/constants";
 import { Modal } from "./Modal";
 import type { AdminQueueResult, QueueItem, TargetView } from "./adminApi";
@@ -19,7 +21,7 @@ export function ReassignForm({ item, onDone }: { item: QueueItem; onDone: (msg: 
     setBusy(true);
     setErr(null);
     try {
-      await call("adminReassign", { claimId: item.claimId, toAccountId: to, reason: reason.trim(), stage: item.stage });
+      await call("adminReassign", { claimId: item.claimId, toAccountId: to, reason: reason.trim(), stage: item.stage, round: item.round, fromAccountId: item.assignee?.accountId ?? null });
       onDone(`${item.claimNo} 담당을 ${to}(으)로 재지정했습니다.`);
     } catch (e: any) {
       setErr(e.message);
@@ -52,6 +54,10 @@ export function ReassignForm({ item, onDone }: { item: QueueItem; onDone: (msg: 
   );
 }
 
+function isOpenForClaims(org: DocumentData | undefined): boolean {
+  return org?.active === true && org.claimable === true && (org.status ?? "active") === "active";
+}
+
 export function AdminClaimTools({ claim }: { claim: WorkflowClaim }) {
   const [item, setItem] = useState<QueueItem | null>(null);
   const [open, setOpen] = useState<"reassign" | "restore" | "rotate" | null>(null);
@@ -62,11 +68,34 @@ export function AdminClaimTools({ claim }: { claim: WorkflowClaim }) {
     call<AdminQueueResult>("listAdminQueue", { claimId: claim.id })
       .then((r) => setItem(r.item ?? null))
       .catch(() => setItem(null));
-  }, [claim.id, claim.assignee?.accountId, reassignable]);
+  }, [claim.id, claim.round, claim.assignee?.accountId, reassignable]);
 
   const cancelledAt = claim.cancelled?.at?.toMillis?.() ?? 0;
   const restoreUntil = cancelledAt + 30 * 86_400_000;
-  const canRestore = claim.status === "cancelled" && Date.now() <= restoreUntil && (claim.restoreNo ?? 0) < 1;
+  const withinRestoreLimit = claim.status === "cancelled" && Date.now() <= restoreUntil && (claim.restoreNo ?? 0) < 1;
+  const restoreKey = `${claim.id}:${claim.committeeCode}:${claim.departmentCode}`;
+  const [orgCheck, setOrgCheck] = useState<{ key: string; status: "open" | "closed" | "error" } | null>(null);
+  useEffect(() => {
+    if (!withinRestoreLimit) return;
+    let active = true;
+    Promise.all([
+      getDocFromServer(doc(firestore, "committees", claim.committeeCode)),
+      getDocFromServer(doc(firestore, "departments", claim.departmentCode)),
+    ]).then(([committee, department]) => {
+      const dept = department.data();
+      const open = isOpenForClaims(committee.data()) && isOpenForClaims(dept) && dept?.committeeCode === claim.committeeCode;
+      if (active) setOrgCheck({ key: restoreKey, status: open ? "open" : "closed" });
+    }).catch(() => {
+      if (active) setOrgCheck({ key: restoreKey, status: "error" });
+    });
+    return () => { active = false; };
+  }, [withinRestoreLimit, restoreKey, claim.committeeCode, claim.departmentCode]);
+  const orgStatus = orgCheck?.key === restoreKey ? orgCheck.status : null;
+  const restoreBlocked = (claim.restoreNo ?? 0) >= 1 ? "이미 한 번 복구한 청구입니다."
+    : !withinRestoreLimit ? "취소 후 30일이 지나 복구할 수 없습니다."
+    : orgStatus === "closed" ? "부서나 위원회가 사용 중지되어 복구할 수 없습니다."
+    : orgStatus === "error" ? "부서와 위원회의 상태를 확인하지 못했습니다. 화면을 다시 열어 주세요."
+    : orgStatus === null ? "부서와 위원회의 상태를 확인하고 있습니다." : null;
 
   return (
     <div className="card">
@@ -76,17 +105,17 @@ export function AdminClaimTools({ claim }: { claim: WorkflowClaim }) {
         <button className="btn" onClick={() => setOpen("reassign")} disabled={!item}>결재자 재지정</button>
       )}
       {claim.status === "cancelled" &&
-        (canRestore ? (
+        (!restoreBlocked ? (
           <div className="stack">
             <p className="muted">
-              {fmtDateTime(restoreUntil)}까지 한 번 복구할 수 있습니다. 복구하면 반려 상태로 돌아가고 청구인에게 새 수정·취소 링크가 갑니다.
-              {claim.round >= LIMITS.maxRounds && " 10회차까지 반려된 청구라 복구해도 취소만 할 수 있습니다."}
+              {fmtDateTime(restoreUntil)}까지 한 번 복구할 수 있습니다.
+              {claim.round >= LIMITS.maxRounds ? " 전체 10회차를 사용해 복구 후 청구인은 취소만 할 수 있습니다." : " 복구하면 청구인에게 새 수정·취소 링크가 갑니다."}
             </p>
             <button className="btn" onClick={() => setOpen("restore")}>취소 복구</button>
           </div>
         ) : (
           <p className="muted">
-            {(claim.restoreNo ?? 0) >= 1 ? "이미 한 번 복구한 청구입니다." : "취소 후 30일이 지나 복구할 수 없습니다."}
+            {restoreBlocked}
           </p>
         ))}
       <div className="stack" style={{ marginTop: "0.75rem" }}>
@@ -107,7 +136,7 @@ export function AdminClaimTools({ claim }: { claim: WorkflowClaim }) {
           <RotateLinksForm claimId={claim.id} onDone={(m) => { setMsg(m); setOpen(null); }} />
         </Modal>
       )}
-      {open === "restore" && (
+      {open === "restore" && !restoreBlocked && (
         <Modal title="취소 복구" onClose={() => setOpen(null)}>
           <RestoreForm claimId={claim.id} onDone={(m) => { setMsg(m); setOpen(null); }} />
         </Modal>

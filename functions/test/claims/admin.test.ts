@@ -41,14 +41,14 @@ describe("adminReassign targets (6.1)", () => {
     const q = await listQueue(asAdmin(u.admin, {}));
     const item = q.noHandler!.find((i) => i.claimId === id)!;
     expect(item.targets.map((t) => t.accountId).sort()).toEqual(["literature", "training-support"]);
-    expect(await reason(reassign(asAdmin(u.admin, { claimId: id, toAccountId: "facility", reason: "부장 부재로 재지정" })))).toBe(
+    expect(await reason(reassign(asAdmin(u.admin, { claimId: id, stage: "dept", round: 1, fromAccountId: "new-life-evangelism", toAccountId: "facility", reason: "부장 부재로 재지정" })))).toBe(
       "target_out_of_scope",
     );
-    expect(await reason(reassign(asAdmin(u.admin, { claimId: id, toAccountId: "evangelism-chair", reason: "부장 부재로 재지정" })))).toBe(
+    expect(await reason(reassign(asAdmin(u.admin, { claimId: id, stage: "dept", round: 1, fromAccountId: "new-life-evangelism", toAccountId: "evangelism-chair", reason: "부장 부재로 재지정" })))).toBe(
       "other_leader_available",
     );
-    expect(await reason(reassign(asAdmin(u.admin, { claimId: id, toAccountId: "literature", reason: "짧다" })))).toBe("reason_too_short");
-    await reassign(asAdmin(u.admin, { claimId: id, toAccountId: "literature", reason: "부장 부재로 재지정" }));
+    expect(await reason(reassign(asAdmin(u.admin, { claimId: id, stage: "dept", round: 1, fromAccountId: "new-life-evangelism", toAccountId: "literature", reason: "짧다" })))).toBe("reason_too_short");
+    await reassign(asAdmin(u.admin, { claimId: id, stage: "dept", round: 1, fromAccountId: "new-life-evangelism", toAccountId: "literature", reason: "부장 부재로 재지정" }));
     const c = await getClaim(id);
     expect(c.assignee).toMatchObject({ stage: "dept", accountId: "literature", via: "reassign" });
     expect(c.currentAssigneeIds).toEqual(["literature"]);
@@ -63,10 +63,10 @@ describe("adminReassign targets (6.1)", () => {
 
   it("refuses non-admins and finance-stage claims", async () => {
     const id = await makeClaim("10.2");
-    expect(await reason(reassign(as(u.evChair, { claimId: id, toAccountId: "literature", reason: "재지정합니다" })))).toBe("wrong_account_type");
-    await approve(as(u.training, { claimId: id }));
-    await approve(as(u.evChair, { claimId: id }));
-    expect(await reason(reassign(asAdmin(u.admin, { claimId: id, toAccountId: "facility-chair", reason: "재지정합니다" })))).toBe(
+    expect(await reason(reassign(as(u.evChair, { claimId: id, stage: "dept", round: 1, fromAccountId: "training-support", toAccountId: "literature", reason: "재지정합니다" })))).toBe("wrong_account_type");
+    await approve(as(u.training, { claimId: id, stage: "dept", round: 1 }));
+    await approve(as(u.evChair, { claimId: id, stage: "chair", round: 1 }));
+    expect(await reason(reassign(asAdmin(u.admin, { claimId: id, stage: "dept", round: 1, fromAccountId: "training-support", toAccountId: "facility-chair", reason: "재지정합니다" })))).toBe(
       "not_reassignable",
     );
   });
@@ -78,11 +78,11 @@ describe("admin queue (Q25)", () => {
     const id = await makeClaim("15.1");
     const q0 = await listQueue(asAdmin(u.admin, { claimId: id }));
     expect(q0.item!.targets.map((t) => t.accountId)).toEqual(["vision-chair"]);
-    await reassign(asAdmin(u.admin, { claimId: id, toAccountId: "vision-chair", reason: "부장 없는 위원회" }));
+    await reassign(asAdmin(u.admin, { claimId: id, stage: "dept", round: 1, fromAccountId: "youth", toAccountId: "vision-chair", reason: "부장 없는 위원회" }));
     expect(await openOf("youth")).toBe(0);
     expect(await openOf("vision-chair")).toBe(1);
 
-    await approve(as(u.visionChair, { claimId: id }));
+    await approve(as(u.visionChair, { claimId: id, stage: "dept", round: 1 }));
     let c = await getClaim(id);
     expect(c.status).toBe("chair_review");
     expect(c.assignee).toMatchObject({ stage: "chair", accountId: null, role: "admin_queue" });
@@ -90,34 +90,34 @@ describe("admin queue (Q25)", () => {
     expect(await openOf("vision-chair")).toBe(0);
     expect((await mailEventsOf("admin_queue_entered")).length).toBe(1);
     // Nobody can approve while queued.
-    expect(await reason(approve(as(u.visionChair, { claimId: id })))).toBe("admin_queue");
+    expect(await reason(approve(as(u.visionChair, { claimId: id, stage: "chair", round: 1 })))).toBe("admin_queue");
 
     const q = await listQueue(asAdmin(u.admin, {}));
     const item = q.queue!.find((i) => i.claimId === id)!;
     expect(item.canReject).toBe(false);
     // Other committees' chairs only; never the chair that approved the dept stage.
     expect(item.targets.map((t) => t.accountId).sort()).toEqual(["evangelism-chair", "facility-chair"]);
-    expect(await reason(reassign(asAdmin(u.admin, { claimId: id, toAccountId: "vision-chair", reason: "다른 위원장에게" })))).toBe(
+    expect(await reason(reassign(asAdmin(u.admin, { claimId: id, stage: "chair", round: 1, fromAccountId: null, toAccountId: "vision-chair", reason: "다른 위원장에게" })))).toBe(
       "target_out_of_scope",
     );
-    expect(await reason(rejectQueued(asAdmin(u.admin, { claimId: id, reason: "처리자 없음" })))).toBe("queue_too_recent");
+    expect(await reason(rejectQueued(asAdmin(u.admin, { claimId: id, stage: "chair", round: 1, reason: "처리자 없음" })))).toBe("queue_too_recent");
 
-    await reassign(asAdmin(u.admin, { claimId: id, toAccountId: "facility-chair", reason: "다른 위원장에게" }));
+    await reassign(asAdmin(u.admin, { claimId: id, stage: "chair", round: 1, fromAccountId: null, toAccountId: "facility-chair", reason: "다른 위원장에게" }));
     c = await getClaim(id);
     expect(c.assignee).toMatchObject({ stage: "chair", accountId: "facility-chair", role: null, via: "reassign" });
     expect(await openOf("facility-chair")).toBe(1);
-    await approve(as(u.facChair, { claimId: id }));
+    await approve(as(u.facChair, { claimId: id, stage: "chair", round: 1 }));
     expect((await getClaim(id)).status).toBe("finance_review");
     expect(await openOf("facility-chair")).toBe(0);
   });
 
   it("admin rejects a queued claim after 7 days; counters unchanged; dept approver cc'd", async () => {
     const id = await makeClaim("15.1");
-    await reassign(asAdmin(u.admin, { claimId: id, toAccountId: "vision-chair", reason: "부장 없는 위원회" }));
-    await approve(as(u.visionChair, { claimId: id }));
+    await reassign(asAdmin(u.admin, { claimId: id, stage: "dept", round: 1, fromAccountId: "youth", toAccountId: "vision-chair", reason: "부장 없는 위원회" }));
+    await approve(as(u.visionChair, { claimId: id, stage: "dept", round: 1 }));
     await db.doc(`claims/${id}`).update({ "assignee.since": Timestamp.fromMillis(Date.now() - 8 * 86_400_000) });
-    expect(await reason(rejectClaimDef.handler(asAdmin(u.admin, { claimId: id, reason: "처리자 없음 반려" })))).toBe("wrong_account_type");
-    await rejectQueued(asAdmin(u.admin, { claimId: id, reason: "처리할 위원장 없음" }));
+    expect(await reason(rejectClaimDef.handler(asAdmin(u.admin, { claimId: id, stage: "chair", round: 1, reason: "처리자 없음 반려" })))).toBe("wrong_account_type");
+    await rejectQueued(asAdmin(u.admin, { claimId: id, stage: "chair", round: 1, reason: "처리할 위원장 없음" }));
     const c = await getClaim(id);
     expect(c.status).toBe("rejected");
     expect(c.rejection).toMatchObject({ stage: "chair", accountId: "admin" });
@@ -131,7 +131,7 @@ describe("admin queue (Q25)", () => {
 describe("adminRestoreCancelledClaim (6.6, 6.7)", () => {
   async function cancelledClaim(daysAgo = 1) {
     const id = await makeClaim("10.2");
-    await rejectClaimDef.handler(as(u.training, { claimId: id, reason: "영수증이 흐립니다" }));
+    await rejectClaimDef.handler(as(u.training, { claimId: id, stage: "dept", round: 1, reason: "영수증이 흐립니다" }));
     await db.doc(`claims/${id}`).update({
       status: "cancelled",
       cancelled: { by: "claimant", reason: "", at: Timestamp.fromMillis(Date.now() - daysAgo * 86_400_000) },
@@ -152,7 +152,8 @@ describe("adminRestoreCancelledClaim (6.6, 6.7)", () => {
     expect(c.cancelled).toBeNull();
     // The cancel-time closedAt must not survive (deposit link 180-day rule would treat the live claim as ended).
     expect(c.closedAt).toBeNull();
-    expect(c.rejection.at.toMillis()).toBeGreaterThan(before.rejection.at.toMillis());
+    expect(c.rejection.at.toMillis()).toBe(before.rejection.at.toMillis());
+    expect(c.restoreInfo.restoredAt.toMillis()).toBeGreaterThan(before.rejection.at.toMillis());
     expect(c.rejection.reason).toBe("영수증이 흐립니다");
     const call = vi.mocked(prepareReservations).mock.calls[0][1];
     expect(call.mode).toBe("restore");
@@ -206,7 +207,7 @@ describe("adminRotateClaimLinks (10.3 유출 의심 시 관리자 요청)", () =
     expect(audit.docs[0].get("reason")).toBe("링크가 전달된 것 같음");
     const [m] = await mailEventsOf("deposit_links_resend");
     expect(m.to).toEqual([{ kind: "claimant", email: "hong@example.com" }]);
-    expect(m.data.items).toEqual([{ claimId: id, claimNo: expect.any(String), purposes: ["view"] }]);
+    expect(m.data.items).toEqual([{ claimId: id, claimNo: expect.any(String), purposes: ["view", "edit", "cancel"] }]);
     const ev = (await eventsOf(id)).find((e) => e.type === "note");
     expect(ev.details).toMatchObject({ kind: "links_rotated", fromLinkVersion: 1, toLinkVersion: 2 });
 
@@ -218,7 +219,7 @@ describe("adminRotateClaimLinks (10.3 유출 의심 시 관리자 요청)", () =
 
   it("rejected claims get edit/cancel links too; admin only; reason required", async () => {
     const id = await makeClaim("10.2");
-    await rejectClaimDef.handler(as(u.training, { claimId: id, reason: "영수증이 흐립니다" }));
+    await rejectClaimDef.handler(as(u.training, { claimId: id, stage: "dept", round: 1, reason: "영수증이 흐립니다" }));
     await rotate(asAdmin(u.admin, { claimId: id, reason: "링크 유출 의심" }));
     const [m] = await mailEventsOf("deposit_links_resend");
     expect(m.data.items[0].purposes).toEqual(["view", "edit", "cancel"]);

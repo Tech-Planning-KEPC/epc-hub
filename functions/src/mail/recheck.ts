@@ -67,7 +67,13 @@ export async function cancelReason(job: JobDoc, ctx: SendContext): Promise<strin
   // Any address that came from an account must still be a verified address of that account (same holder round).
   if (job.source.accountId) {
     const ok = await stillVerified(job.source.accountId, job.source.holderRound, job.address);
-    if (!ok) return "address_no_longer_verified";
+    if (!ok) {
+      if (event.type === "approved_claim_withdrawn" || event.type === "approved_claim_resubmitted") {
+        const account = await db.doc("users/" + job.source.accountId).get();
+        if (account.get("holderRound") !== job.source.holderRound) return "holder_changed";
+      }
+      return "address_no_longer_verified";
+    }
   }
 
   switch (event.type) {

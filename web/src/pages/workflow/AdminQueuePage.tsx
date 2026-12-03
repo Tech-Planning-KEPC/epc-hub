@@ -151,7 +151,7 @@ function RejectQueuedForm({ item, onDone }: { item: QueueItem; onDone: (m: strin
           setBusy(true);
           setErr(null);
           try {
-            await call("adminRejectQueued", { claimId: item.claimId, reason: reason.trim() });
+            await call("adminRejectQueued", { claimId: item.claimId, stage: "chair", round: item.round, reason: reason.trim() });
             onDone(`${item.claimNo} 반려했습니다.`);
           } catch (e: any) {
             setErr(e.message);

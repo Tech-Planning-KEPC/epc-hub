@@ -113,6 +113,9 @@ async function finish(jobId: string, leaseId: string, job: JobDoc, r: Result): P
       tx.update(jobRef(jobId), { ...base, ...ni, status: "retry", nextAttemptAt: Timestamp.fromDate(r.at), lastError: r.code });
     }
 
+    if (r.status === "cancelled" && r.reason === "holder_changed") {
+      tx.update(db.doc("mailEvents/" + job.eventId), { status: "no_recipient", reason: "holder_changed", noRecipientAccountIds: [] });
+    }
     // Test mail of a pending sender change: record its outcome on the pending change (same change id only).
     if (isTest && mailSnap && (r.status === "sent" || r.status === "failed")) {
       const changeId = (eventSnap?.get("data.link.payload") ?? {}).changeId;
