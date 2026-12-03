@@ -18,6 +18,18 @@ beforeEach(async () => {
 afterEach(() => setTaskEnqueuer(null));
 
 describe("cleanupJobs runner (7.5.1 E)", () => {
+  it("removes a report only after its 90-day expiry", async () => {
+    const nowMs = Date.now();
+    const old = db.doc("problemReports/expired-fixture");
+    const current = db.doc("problemReports/current-fixture");
+    await Promise.all([old.set({ expiresAt: Timestamp.fromMillis(nowMs) }), current.set({ expiresAt: Timestamp.fromMillis(nowMs + 60_000) })]);
+    const steps = CLEANUP_STEPS.filter((s) => s.name === "problemReports");
+    expect(steps).toHaveLength(1);
+    expect((await runCleanup({ steps, nowMs })).status).toBe("done");
+    expect((await old.get()).exists).toBe(false);
+    expect((await current.get()).exists).toBe(true);
+  });
+
   it("runs every step (incl. the folded-in auth, anonymous and admin-set password steps) and marks the day done once", async () => {
     const r = await runCleanup();
     expect(r.status).toBe("done");

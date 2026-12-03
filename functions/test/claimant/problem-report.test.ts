@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { db, Timestamp } from "../../src/lib/firebase";
 import { checkOwnDuplicatesDef } from "../../src/duplicates/ownCheck";
+import { sha256Hex } from "../../src/lib/links";
+import { pacificDate } from "../../src/shared/time";
 import { resetEmulators } from "../helpers";
 import { errReason, H, latestCode, req } from "./util";
 
@@ -65,5 +67,33 @@ describe("Q68 problem report", () => {
     await expect(reset()).resolves.toEqual({ reset: true });
     expect(await errReason(H.submitProblemReport(req({ draftId, text: "Synthetic report example" })))).toBe("draft_replaced");
     expect((await db.doc("drafts/" + draftId).get()).get("email")).toBeNull();
+  });
+
+  it("counts a replay once and alerts only once when the project reaches 50 reports", async () => {
+    const day = pacificDate(new Date());
+    const daily = db.doc(`counters/problem-report-${day}`);
+    await daily.set({ count: 49 });
+    const draftId = await reportDraft();
+    await verifyReport(draftId);
+    const submit = (id: string) => H.submitProblemReport(req({ draftId: id, text: "Synthetic report example" }));
+    expect(await submit(draftId)).toEqual(await submit(draftId));
+    const second = await reportDraft();
+    await H.sendClaimantEmailCode(req({ draftId: second, email: "other@example.test", requestId: firstRequest }));
+    await H.verifyClaimantEmail(req({ draftId: second, code: await latestCode("other@example.test") }));
+    expect(await errReason(submit(second))).toBe("problem_report_rate_limited");
+    expect(await errReason(submit(second))).toBe("problem_report_rate_limited");
+    expect((await daily.get()).data()).toMatchObject({ count: 50, limitAlerted: true });
+    expect((await db.collection("problemReports").get()).size).toBe(1);
+    expect((await db.collection("mailEvents").where("type", "==", "job_failed").get()).size).toBe(1);
+  });
+
+  it("stops issuing report codes at the independent daily ceiling", async () => {
+    const day = pacificDate(new Date());
+    const limit = sha256Hex(`reportCode:all:${day}`).slice(0, 40);
+    await db.doc(`rateLimits/${limit}`).set({ count: 100, windowStart: 0 });
+    const draftId = await reportDraft();
+    const input = { draftId, email: testEmail, requestId: firstRequest };
+    expect(await errReason(H.sendClaimantEmailCode(req(input)))).toBe("email_code_rate_limited");
+    expect((await db.collection("mailEvents").where("type", "==", "claimant_email_code").get()).empty).toBe(true);
   });
 });

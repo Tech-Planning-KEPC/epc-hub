@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { db, Timestamp } from "../../src/lib/firebase";
 import { expandEvent } from "../../src/mail/expand";
 import { processJob } from "../../src/mail/send";
-import { resetEmulators } from "../helpers";
+import { adminListMailJobsDef, adminRetryMailJobDef } from "../../src/mail/jobsAdmin";
+import { fakeRequest, resetEmulators, seedActiveAccount, staffToken } from "../helpers";
 import { addEvent, outbox, seedSettings, useJsonTransport } from "./setup";
 
 const reportId = "d_reportfixture1";
@@ -49,5 +50,22 @@ describe("problem report delivery", () => {
     expect(await processJob(second.jobIds[0])).toBe("failed");
     expect((await db.doc(`mailEvents/${active}`).get()).get("status")).toBe("config_error");
     expect(outbox).toHaveLength(0);
+  });
+
+  it("exposes failed configuration without the report body and lets an admin resume it after repair", async () => {
+    const admin = await seedActiveAccount("admin", "admin", null);
+    const asAdmin = (data: unknown) => fakeRequest(data, staffToken(admin, { totp: true }));
+    const eventId = await reportEvent(Date.now() + 60_000);
+    await db.doc(`mailEvents/${eventId}`).update({ to: [], "data.destinationVersion": null });
+    await expandEvent(eventId);
+    const { items } = await adminListMailJobsDef.handler(asAdmin({ status: "failed" }));
+    const id = `report-event:${eventId}`;
+    expect(items.find((row) => row.id === id)).toMatchObject({ status: "failed", lastError: "report_config_error" });
+    expect(JSON.stringify(items)).not.toContain("Example <b>text</b>");
+    const outcome = (await adminRetryMailJobDef.handler(asAdmin({ jobId: id }))).outcome;
+    if (typeof outcome === "string" || !("jobIds" in outcome)) throw new Error("No report mail job created");
+    expect(outcome.jobIds).toHaveLength(1);
+    expect(await processJob(outcome.jobIds[0])).toBe("sent");
+    expect(outbox).toHaveLength(1);
   });
 });
