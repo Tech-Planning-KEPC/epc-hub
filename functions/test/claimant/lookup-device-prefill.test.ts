@@ -277,6 +277,18 @@ describe("getClaimantPrefill (10.3, Q52)", () => {
     expect(JSON.stringify(r)).not.toMatch(/2026-0001|12345|cancelled|c_latest/);
   });
 
+  it("one person in several departments: the most recently submitted claim's department is used (resubmission counts)", async () => {
+    await seedClaim("c_first00000001", { submittedAt: ago(30), departmentCode: "10.1" });
+    await seedClaim("c_second0000001", { submittedAt: ago(5), departmentCode: "10.2" });
+    const { draftId } = await verifiedDraft("anon-1", "hong@example.com");
+    const r: any = await H.getClaimantPrefill(req({ draftId }, "anon-1"));
+    expect(r.prefill).toMatchObject({ committeeCode: "10", departmentCode: "10.2" });
+    // A resubmitted older claim (submittedAt moves to the resubmission time) becomes the latest use.
+    await db.doc("claims/c_first00000001").update({ submittedAt: ago(1) });
+    const r2: any = await H.getClaimantPrefill(req({ draftId }, "anon-1"));
+    expect(r2.prefill).toMatchObject({ committeeCode: "10", departmentCode: "10.1" });
+  });
+
   it("none / no contact / closed department / closed committee / 1-year boundary", async () => {
     const { draftId } = await verifiedDraft("anon-1", "hong@example.com");
     expect(await H.getClaimantPrefill(req({ draftId }, "anon-1"))).toEqual({ prefill: null });
