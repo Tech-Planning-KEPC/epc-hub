@@ -7,6 +7,9 @@ import { formatCents } from "@shared/money";
 import { PATHS } from "@shared/urls";
 import { StaffLayout } from "../../components/StaffLayout";
 import { call, ApiError } from "../../lib/api";
+import { useSession } from "../../lib/session";
+import { useClaim } from "../workflow/useClaims";
+import { OwnDuplicateComparisons } from "../workflow/OwnDuplicateComparisons";
 import { REASON_TEXT, SCAN_TEXT, STATUS_TEXT, TXN_TEXT, type CandidateView, type MemberPage, type Overview, type ReceiptReview } from "./types";
 import "./duplicates.css";
 import { PageTitle } from "../../ui";
@@ -294,6 +297,8 @@ function ScanPanel({ ov, onChanged }: { ov: Overview; onChanged: () => void }) {
 
 export default function DuplicatesPage() {
   const { claimId = "" } = useParams();
+  const { account } = useSession();
+  const { claim, state } = useClaim(account?.accountType === "finance" ? claimId : undefined);
   const [ov, setOv] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
@@ -337,6 +342,9 @@ export default function DuplicatesPage() {
               <span className="spacer" />
               <span>합계 {formatCents(ov.claim.totalCents)}</span>
             </div>
+            {state === "ok" && claim?.id === claimId && claim.round === ov.claim.round && (
+              <OwnDuplicateComparisons key={`${claim.id}:${claim.round}`} claim={claim} />
+            )}
             <ScanPanel ov={ov} onChanged={() => void reload()} />
             {ov.receipts.map((r) => (
               <ReceiptSection key={r.receiptId} claimId={claimId} r={r} onZoom={setZoom} onChanged={() => void reload()} />

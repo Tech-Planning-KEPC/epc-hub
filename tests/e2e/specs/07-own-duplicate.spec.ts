@@ -1,8 +1,8 @@
 // Scenario 7: own-claim duplicate check and side-by-side comparison (design.md 6.10, 8.2, 14 "본인 중복 확인·나란히
 // 비교"). The same e-mail submits claim A, then starts claim B with the same date / amount / merchant (another
 // picture): the card names A, the claimant picks [계속 청구] with a reason and submits; the dept leader sees the
-// 본인 중복 의심 banner, opens [나란히 비교] (two images) and rejects from there with the prefilled reason. When A
-// is cancelled the comparison says it is no longer available. settings/features.ownDuplicateCheck is switched on
+// 본인 중복 의심 banner, opens [나란히 비교] from [중복 비교], then closes it and rejects from the claim details.
+// When A is cancelled the comparison says it is no longer available. settings/features.ownDuplicateCheck is switched on
 // for this file only (restored afterwards).
 import { expect, test, type Page } from "@playwright/test";
 import { claimIdByNo, clearRateLimits, db, getClaim } from "../helpers/admin";
@@ -78,7 +78,7 @@ async function expectOwnDupMarks(leader: Page, claimNoA: string) {
   await expect(line).toContainText("같은 청구자의 이전 청구와 날짜·상호·금액이 같습니다.");
   await expect(line).toContainText(`이전 청구 ${claimNoA}`);
   await expect(line).toContainText(CONTINUE_REASON);
-  return line;
+  await expect(line.getByRole("button", { name: "나란히 비교" })).toHaveCount(0);
 }
 
 test("own duplicate: notice, continue with reason, leader compares side by side and rejects", async ({ page, browser }, info) => {
@@ -88,8 +88,12 @@ test("own duplicate: notice, continue with reason, leader compares side by side 
   const leader = await newActor(browser, info);
   await login(leader, ACCOUNTS.leader);
   await openFromQueue(leader, claimNoB);
-  const line = await expectOwnDupMarks(leader, claimNoA);
-  await line.getByRole("button", { name: "나란히 비교" }).click();
+  await expectOwnDupMarks(leader, claimNoA);
+  const openComparison = leader.getByRole("button", { name: "중복 비교", exact: true });
+  const compareReceipt = leader.getByRole("region", { name: "본인 중복 의심 영수증" })
+    .getByRole("button", { name: "나란히 비교", exact: true });
+  if (await openComparison.getAttribute("aria-expanded") === "false") await openComparison.click();
+  await compareReceipt.click();
 
   const cmp = leader.getByRole("dialog", { name: "나란히 비교" });
   await expect(cmp).toBeVisible();
@@ -101,12 +105,26 @@ test("own duplicate: notice, continue with reason, leader compares side by side 
     await expect.poll(() => imgs.nth(i).evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   }
 
-  // [반려] from the comparison (the leader is the current assignee): reason prefilled with A's number.
-  await cmp.getByRole("button", { name: "반려" }).click();
-  const reason = leader.locator("#wf-reason");
-  await expect(reason).toHaveValue(`같은 영수증의 중복 청구로 보입니다(이전 청구 ${claimNoA})`);
-  await leader.getByRole("button", { name: "반려하기" }).click();
-  await expect(leader.getByText(`${claimNoB} 반려했습니다.`)).toBeVisible();
+  await expect(cmp.getByRole("button", { name: "반려", exact: true })).toHaveCount(0);
+  const close = cmp.getByRole("button", { name: "닫기", exact: true });
+  await expect(close).toBeInViewport();
+  await close.click();
+  await expect(cmp).toBeHidden();
+  await expect(compareReceipt).toBeFocused();
+
+  const finance = await newActor(browser, info);
+  await login(finance, ACCOUNTS.finance);
+  await finance.goto(`/app/claims/${claimIdB}`);
+  await expect(finance.getByRole("button", { name: "나란히 비교", exact: true })).toHaveCount(0);
+  await finance.getByRole("link", { name: "중복 비교", exact: true }).click();
+  await finance.getByRole("region", { name: "본인 중복 의심 영수증" })
+    .getByRole("button", { name: "나란히 비교", exact: true }).click();
+  const financeCompare = finance.getByRole("dialog", { name: "나란히 비교" });
+  await expect(financeCompare.getByLabel(`이전 청구 ${claimNoA}`)).toBeVisible();
+  await financeCompare.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(financeCompare).toBeHidden();
+
+  await reject(leader, claimNoB, `같은 영수증의 중복 청구로 보입니다(이전 청구 ${claimNoA})`);
   await expect.poll(async () => (await getClaim(claimIdB)).status).toBe("rejected");
   expect((await getClaim(claimIdB)).rejection?.reason).toContain(claimNoA);
 });
@@ -131,10 +149,16 @@ test("own duplicate: comparison is unavailable once the earlier claim is cancell
 
   // B still carries the mark, but the comparison can no longer show A's receipt.
   await openFromQueue(leader, claimNoB);
-  const line = await expectOwnDupMarks(leader, claimNoA);
-  await line.getByRole("button", { name: "나란히 비교" }).click();
+  await expectOwnDupMarks(leader, claimNoA);
+  const openComparison = leader.getByRole("button", { name: "중복 비교", exact: true });
+  const compareReceipt = leader.getByRole("region", { name: "본인 중복 의심 영수증" })
+    .getByRole("button", { name: "나란히 비교", exact: true });
+  if (await openComparison.getAttribute("aria-expanded") === "false") await openComparison.click();
+  await compareReceipt.click();
   const cmp = leader.getByRole("dialog", { name: "나란히 비교" });
   await expect(cmp.getByText("이전 영수증을 더 이상 비교할 수 없습니다.")).toBeVisible();
   await expect(cmp.locator(".wf-compare-side img")).toHaveCount(0);
   await expect(cmp.getByRole("button", { name: "반려" })).toHaveCount(0);
+  await cmp.getByRole("button", { name: "닫기", exact: true }).click();
+  await expect(cmp).toBeHidden();
 });

@@ -9,7 +9,7 @@ import { ClaimActions, isMyTurn } from "./ClaimActions";
 import { myRedirectText, useMyRedirect } from "./useMyRedirect";
 import { AdminClaimTools } from "./AdminClaimTools";
 import { ReceiptCards } from "./receipts";
-import { DuplicateCompare } from "./DuplicateCompare";
+import { OwnDuplicateComparisons } from "./OwnDuplicateComparisons";
 import { DuplicateStatusBadge } from "../duplicates/DuplicateStatusBadge";
 import { useTxnMatch } from "../duplicates/useTxnMatch";
 import { Badge, Button, LinkButton, Notice, Section, Skeleton, StatusBadge } from "../../ui";
@@ -105,7 +105,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
   const [contact, setContact] = useState<Contact | null>(null);
   const [diff, setDiff] = useState<RoundDiff | null>(null);
   const [showRemoved, setShowRemoved] = useState(false);
-  const [compare, setCompare] = useState<string | null>(null);
+  const [showComparison, setShowComparison] = useState(false);
 
   useEffect(() => {
     call<{ events: ClaimEventView[] }>("listClaimEvents", { claimId: claim.id })
@@ -129,6 +129,8 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
   const ownDupCount = new Set(
     (claim.duplicateWarnings ?? []).filter((w) => w.kind === "own_strong" || w.kind === "own_weak").map((w) => w.receiptId),
   ).size;
+  const canOpenOwnComparison = me.accountType !== "finance" && claim.status !== "cancelled" &&
+    (claim.duplicateWarnings ?? []).some((warning) => warning.kind === "own_strong");
   // 9.14.10 F: while my department is redirected, claims left on me are "처리 대기 (위임 중)" (server refuses too).
   const myRedirect = useMyRedirect(me);
   const delegatedAway = !!myRedirect && claim.assignee?.stage === "dept" && claim.assignee.via === "normal" && claim.assignee.accountId === me.accountId;
@@ -208,10 +210,11 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
             </>
           )}
         </p>
-        {me.accountType === "finance" && claim.status === "finance_review" && (
-          <LinkButton to={PATHS.financeDuplicates(claim.id)}>중복 비교 화면</LinkButton>
+        {canOpenOwnComparison && (
+          <Button onClick={() => setShowComparison((open) => !open)} aria-expanded={showComparison}>중복 비교</Button>
         )}
       </Section>
+      {showComparison && canOpenOwnComparison && <OwnDuplicateComparisons key={`${claim.id}:${claim.round}`} claim={claim} />}
 
       {claim.rejection && claim.status === "rejected" && (
         <Notice tone="error" className="wf-block" title={<>반려 사유 ({STAGE_LABEL[claim.rejection.stage] ?? ""} · {claim.rejection.holderName ?? claim.rejection.accountId})</>}>
@@ -262,7 +265,6 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
           round={claim.round}
           entries={claim.entries}
           warnings={claim.duplicateWarnings}
-          onCompare={claim.status !== "cancelled" ? setCompare : undefined}
           txn={txn}
         />
         <div className="wf-claim-total">
@@ -279,16 +281,6 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
           </div>
         )}
       </Section>
-      {compare && (
-        <DuplicateCompare
-          claim={claim}
-          round={claim.round}
-          receiptId={compare}
-          // Viewing and rejecting differ (8.2): only the current stage's assignee gets [반려].
-          canReject={myTurn}
-          onClose={() => setCompare(null)}
-        />
-      )}
 
       {/* Check information (payee box). */}
       <Section className="wf-payee">

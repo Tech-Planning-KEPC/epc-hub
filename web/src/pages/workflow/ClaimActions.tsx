@@ -64,12 +64,9 @@ export function ClaimActions({ claim, me }: { claim: WorkflowClaim; me: MyAccoun
   );
 }
 
-/**
- * Reject dialog (existing rejectClaim; reason 5+ chars). Also opened from the side-by-side comparison with a
- * prefilled reason (8.2): only the current stage's assignee ever gets here (isMyTurn).
- */
-export function RejectDialog({ claim, initialReason = "", onClose }: { claim: WorkflowClaim; initialReason?: string; onClose: () => void }) {
-  const [reason, setReason] = useState(initialReason);
+/** Reject dialog opened from the claim's approval actions. */
+function RejectDialog({ claim, onClose }: { claim: WorkflowClaim; onClose: () => void }) {
+  const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const nav = useNavigate();

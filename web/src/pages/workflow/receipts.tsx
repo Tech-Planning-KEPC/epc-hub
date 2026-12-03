@@ -44,7 +44,6 @@ export function ReceiptCards({
   round,
   entries,
   warnings,
-  onCompare,
   txn,
 }: {
   claimId: string;
@@ -53,8 +52,6 @@ export function ReceiptCards({
   warnings?: Claim["duplicateWarnings"];
   /** 1.17 ② 보조 판정 display per receipt (finance only; the caller passes nothing for other roles). */
   txn?: Record<string, { sameReceipt: boolean; lowPassed: boolean }>;
-  /** [나란히 비교] for receipts with an own STRONG match (8.2); absent where comparison does not apply. */
-  onCompare?: (receiptId: string) => void;
 }) {
   const allFiles = useMemo(() => entries.flatMap((e) => e.fileIds ?? []), [entries]);
   const urls = useReceiptUrls(claimId, round, allFiles);
@@ -129,9 +126,6 @@ export function ReceiptCards({
                     : "본인 청구와 날짜·금액이 같음(상호 없음)."}
                   {x.prevClaimNo && ` 이전 청구 ${x.prevClaimNo}${x.prevSubmittedAt ? `(${fmtDate(x.prevSubmittedAt)} 제출)` : ""}.`}
                   {x.reason && <> 신청자가 계속을 고른 이유: {x.reason}</>}
-                  {x.kind === "own_strong" && onCompare && (
-                    <button className="btn" style={{ marginLeft: 8 }} onClick={() => onCompare(e.receiptId)}>나란히 비교</button>
-                  )}
                   {x.kind === "own_weak" && <span className="muted"> 사진 비교는 재정부 비교 화면에서 합니다.</span>}
                 </div>
               ))}
