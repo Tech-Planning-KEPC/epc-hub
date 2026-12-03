@@ -84,6 +84,17 @@ export const CLEANUP_STEPS: CleanupStep[] = [
   whole("draftOrphans", cleanupDraftOrphansMonthly),
   whole("expiredRecords", cleanupExpiredRecords),
   whole("oldMail", cleanupOldMail),
+  {
+    name: "problemReports",
+    async run(b) {
+      const rows = await db.collection("problemReports").where("expiresAt", "<=", Timestamp.fromMillis(b.ctx.nowMs))
+        .orderBy("expiresAt").limit(b.cap).get();
+      const batch = db.batch();
+      rows.docs.forEach((doc) => batch.delete(doc.ref));
+      if (!rows.empty) await batch.commit();
+      return { done: rows.size < b.cap, counts: { deleted: rows.size } };
+    },
+  },
   whole("cancelledDuplicates", cleanupCancelledDuplicates),
   whole("retentionCandidates", retentionCandidates),
   whole("ocrStatEvents", purgeProcessedOcrStatEvents),

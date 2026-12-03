@@ -1,4 +1,5 @@
 import { createBrowserRouter, Link, RouterProvider, type RouteObject } from "react-router-dom";
+import { PATHS } from "@shared/urls";
 import { routes as claimantRoutes } from "./pages/claimant/routes";
 import { routes as accountsRoutes } from "./pages/accounts/routes";
 import { routes as codesRoutes } from "./pages/codes/routes";
@@ -12,7 +13,7 @@ import { ClaimantLang, LangProvider, useT } from "./i18n";
 
 // URL map: see functions/src/shared/urls.ts (PATHS). Each module adds its own routes in pages/<module>/routes.tsx.
 
-/** Home `/` (design 8.3.4 ①): centered logo, title, the two claimant actions, staff login link. Nothing else. */
+/** Home `/` (design 8.3.4 ① and 8.4). */
 function Home() {
   const t = useT();
   return (
@@ -25,7 +26,10 @@ function Home() {
           <LinkButton variant="secondary" block to="/claim/view">{t("home.view")}</LinkButton>
         </div>
       </main>
-      <Link className="home-staff-link" to="/login">{t("home.staff")} <span aria-hidden="true">›</span></Link>
+      <footer className="home-footer">
+        <Link className="home-staff-link" to={PATHS.login}>{t("home.staff")} <span aria-hidden="true">›</span></Link>
+        <Link className="home-staff-link" to={PATHS.problemReport} state={{ fromHome: true }}>{t("report.title")}</Link>
+      </footer>
     </div>
   );
 }

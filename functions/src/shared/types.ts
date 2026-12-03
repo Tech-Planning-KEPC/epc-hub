@@ -382,7 +382,7 @@ export interface MailEvent {
   cc: MailRecipient[];
   data: Record<string, unknown>; // template data. Never contains link tokens (built at send time).
   dedupeKey: string | null;
-  status: "pending" | "expanded" | "no_recipient" | "done" | "error";
+  status: "pending" | "expanded" | "no_recipient" | "done" | "error" | "config_error";
   createdAt: Ts;
   /** 7.5.1 D: jobs are not sent before this instant. */
   notBefore?: Ts | null;

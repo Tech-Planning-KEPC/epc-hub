@@ -37,6 +37,16 @@ const WATCHED_TYPES = new Set(["approval_request", "deposit_reminder"]);
  * from max(createdAt, notBefore). Uses the (status, createdAt) index.
  */
 export async function mailWaitingCheck(ctx: JobCtx) {
+  const reportDeadline = Timestamp.fromMillis(ctx.nowMs - 3600_000);
+  const [unexpandedReports, unsentReports] = await Promise.all([
+    db.collection("mailEvents").where("type", "==", "problem_report").where("status", "==", "pending")
+      .where("createdAt", "<", reportDeadline).limit(1).get(),
+    db.collection("mailJobs").where("type", "==", "problem_report").where("status", "in", ["queued", "retry", "unknown", "sending"])
+      .where("createdAt", "<", reportDeadline).limit(1).get(),
+  ]);
+  if (!unexpandedReports.empty || !unsentReports.empty) {
+    await raiseAlert("problem_report_delivery", "한 시간 넘게 발송되지 않은 문제 신고가 있습니다.", ctx.today + ":waiting");
+  }
   const q = await db
     .collection("mailJobs")
     .where("status", "in", ["queued", "retry", "unknown"])

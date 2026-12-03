@@ -3,6 +3,7 @@
 // address that already got its mail is never mailed again.
 import type { MailEvent, MailRecipient } from "../shared/types";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
+import { raiseAlert } from "../lib/opsAlert";
 import { resolveRecipients, type ResolvedAddress } from "./recipients";
 import { CODE_TYPES } from "./recheck";
 import { codeScrubUpdate, TERMINAL_JOB_STATUSES } from "./scrub";
@@ -67,6 +68,16 @@ export async function expandEvent(eventId: string): Promise<ExpandOutcome> {
   const first = await ref.get();
   const ev = first.data() as MailEvent | undefined;
   if (!ev || ev.status !== "pending") return { status: "skipped", jobIds: [] };
+  if (ev.type === "problem_report" && ev.to.length === 0) {
+    const marked = await db.runTransaction(async (tx) => {
+      const latest = await tx.get(ref);
+      if (latest.get("status") !== "pending") return false;
+      tx.update(ref, { status: "config_error", reason: "report_destination_missing" });
+      return true;
+    });
+    if (marked) await raiseAlert("problem_report_delivery", "문제 신고의 발송 대상 설정을 확인해 주세요.", "destination_missing");
+    return { status: "skipped", jobIds: [] };
+  }
   const resuming = !!ev.expansionStartedAt;
   const jobsOfEvent = db.collection("mailJobs").where("eventId", "==", eventId);
   if (!resuming) {
@@ -114,7 +125,7 @@ export async function expandEvent(eventId: string): Promise<ExpandOutcome> {
 
       if (planned.length === 0 && !cur.expansionStartedAt) {
         tx.update(ref, {
-          status: "no_recipient",
+          status: cur.type === "problem_report" ? "config_error" : "no_recipient",
           noRecipientAccountIds: holderChanged ? [] : to.missingAccountIds,
           ...(holderChanged ? { reason: "holder_changed" } : {}),
           expandedAt: FieldValue.serverTimestamp(),

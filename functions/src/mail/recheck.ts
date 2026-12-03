@@ -7,6 +7,8 @@ import type { AddressSource } from "./recipients";
 import { stillVerified } from "./recipients";
 import { securityCodeCancelReason } from "../accounts/securityMail";
 import { registrationLinkCancelReason } from "../accounts/registration";
+import { problemReportDestination } from "../lib/problemReportPolicy";
+import type { DraftDoc } from "../claimant/types";
 import { isProcessableAccount } from "../accounts/processable";
 
 export interface JobDoc {
@@ -114,7 +116,29 @@ export async function cancelReason(job: JobDoc, ctx: SendContext): Promise<strin
     case "deposit_reminder":
       if (!payment) return "payment_missing";
       return payment.status === "sent" ? null : "payment_not_sent";
-    case "claimant_email_code":
+    case "problem_report": {
+      if (typeof d.reportId !== "string" || !/^d_[A-Za-z0-9_-]{10,40}$/.test(d.reportId)) return "report_missing";
+      const [report, settings] = await Promise.all([
+        db.doc("problemReports/" + d.reportId).get(),
+        db.doc("settings/mail").get(),
+      ]);
+      if (!report.exists || (report.get("expiresAt")?.toMillis?.() ?? 0) <= Date.now()) return "report_expired";
+      const destination = problemReportDestination(settings.data());
+      if (!destination || destination.address !== job.address || destination.version !== d.destinationVersion) return "report_config_error";
+      ctx.live = { reportNumber: report.get("reportNumber"), text: report.get("text"), email: report.get("email"), device: report.get("device") };
+      return null;
+    }
+    case "claimant_email_code": {
+      if (!d.code) return "code_scrubbed";
+      if (d.purpose !== "report") return null;
+      if (typeof d.reportDraftId !== "string" || !/^d_[A-Za-z0-9_-]{10,40}$/.test(d.reportDraftId)) return "report_code_stale";
+      const draft = await db.doc("drafts/" + d.reportDraftId).get();
+      if (draft.get("kind") !== "report" || draft.get("status") !== "open" ||
+          draft.get("reportCodeGeneration") !== d.generation ||
+          draft.get("emailCode.email")?.toLowerCase() !== job.address ||
+          (draft.get("emailCode.expiresAt")?.toMillis?.() ?? 0) <= Date.now()) return "report_code_stale";
+      return null;
+    }
     case "notify_email_code":
     case "must_change_code":
     case "login_alias_code":

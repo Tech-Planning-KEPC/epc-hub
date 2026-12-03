@@ -4,10 +4,12 @@ import { LIMITS } from "../shared/constants";
 import { db, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
 import { clientIp, requireAnonymous } from "../lib/session";
-import { invalid, precondition } from "../lib/errors";
-import { hitLimits } from "../lib/rateLimit";
+import { invalid, precondition, tooMany } from "../lib/errors";
+import { hitLimits, prepareLimits, rateLimitsOff } from "../lib/rateLimit";
 import { hmacHex, randomDigits, randomId } from "../lib/links";
 import { enqueueMail } from "../lib/mailEvents";
+import { requireReportAppCheck } from "../lib/problemReportPolicy";
+import { pacificDate } from "../shared/time";
 import {
   DRAFT_KINDS,
   LOOKUP_VIEW_MS,
@@ -43,9 +45,53 @@ function targetEmail(d: DraftDoc, input?: string): string {
 /** A lookup draft is verified once; its 30-minute window is never renewed by a second code (make a new lookup draft). */
 const lookupVerified = (d: DraftDoc) => d.kind === "lookup" && !!d.emailVerifiedAt;
 
+async function sendReportCode(draftId: string, uid: string, email: string, ip: string, requestId: string) {
+  const request = draftRef(draftId).collection("reportCodeRequests").doc(requestId);
+  return db.runTransaction(async (tx) => {
+    const d = await loadDraftInTx(tx, uid, draftId, ["report"]);
+    const prior = await tx.get(request);
+    if (prior.exists) {
+      if (prior.get("emailKey") !== emailKeyOf(email)) invalid("request_email_changed");
+      return { sent: true, minutes: Number(prior.get("minutes")) };
+    }
+    if (d.status !== "open" || d.emailVerifiedAt) precondition("draft_submitted");
+    const now = Date.now();
+    if (now - (d.reportCodeIssuedAt?.toMillis() ?? 0) < 60000) tooMany("email_code_rate_limited");
+    const day = pacificDate(new Date(now));
+    const limits = await prepareLimits(tx, [
+      ...(rateLimitsOff() ? [] : [
+        { key: "emailCode:addr:" + emailKeyOf(email), max: 5, windowSeconds: 3600 },
+        { key: "emailCode:ip:" + ip, max: 20, windowSeconds: 3600 },
+        { key: "emailCode:uid:" + uid, max: 5, windowSeconds: 3600 },
+        { key: "emailCode:all", max: 500, windowSeconds: 86400 },
+      ]),
+      { key: "reportCode:all:" + day, max: 100, windowSeconds: 172800, dateScoped: true },
+    ], now);
+    if (limits.over) tooMany("email_code_rate_limited");
+    const code = randomDigits(6);
+    const generation = (d.reportCodeGeneration ?? 0) + 1;
+    const expiresMs = Math.min(d.expiresAt.toMillis(), now + LIMITS.emailCodeMinutes * 60_000);
+    const minutes = Math.ceil((expiresMs - now) / 60_000);
+    if (minutes <= 0) precondition("draft_expired");
+    limits.commit();
+    tx.create(request, { emailKey: emailKeyOf(email), minutes, expiresAt: d.expiresAt });
+    tx.update(draftRef(draftId), {
+      emailCode: { hash: codeHash(code, draftId), email, expiresAt: Timestamp.fromMillis(expiresMs), attempts: 0 },
+      reportCodeGeneration: generation,
+      reportCodeIssuedAt: Timestamp.fromMillis(now),
+    });
+    enqueueMail(tx, {
+      type: "claimant_email_code",
+      to: [{ kind: "address", email }],
+      data: { code, minutes, reportDraftId: draftId, purpose: "report", generation, expiresAt: Timestamp.fromMillis(expiresMs) },
+    });
+    return { sent: true, minutes };
+  });
+}
+
 export const sendClaimantEmailCodeDef = defineCallable(
-  { schema: z.object({ draftId: draftIdSchema, email: z.string().max(254).optional() }) },
-  async ({ draftId, email }, req) => {
+  { schema: z.object({ draftId: draftIdSchema, email: z.string().max(254).optional(), requestId: z.string().regex(/^[A-Za-z0-9_-]{12,60}$/).optional() }) },
+  async ({ draftId, email, requestId }, req) => {
     const { uid } = requireAnonymous(req);
     // Read once outside to know the address for the per-address limit; re-checked inside the tx.
     const pre = (await draftRef(draftId).get()).data();
@@ -57,6 +103,11 @@ export const sendClaimantEmailCodeDef = defineCallable(
     if (!(DRAFT_KINDS.emailCode as readonly string[]).includes(pre.kind)) precondition("draft_wrong_kind");
     if (lookupVerified(pre)) precondition("lookup_already_verified");
     const to = targetEmail(pre, email);
+    if (pre.kind === "report") {
+      requireReportAppCheck(req);
+      if (!requestId) invalid("request_id_required");
+      return sendReportCode(draftId, uid, to, clientIp(req), requestId);
+    }
     const key = emailKeyOf(to);
     // 10.3: 주소 1시간 5번, IP 1시간 20번, 익명 세션 1시간 5번, 전체 하루 500번.
     await hitLimits(
@@ -120,6 +171,7 @@ export const verifyClaimantEmailDef = defineCallable({ schema: verifySchema }, a
     if (d.status !== "open") precondition("draft_submitted");
     if (isLocked(d)) precondition("submit_in_progress");
     const now = Timestamp.now();
+    if (d.kind === "report") requireReportAppCheck(req);
     const publicDevice = input.publicDevice === true || d.publicDevice === true;
 
     if (input.code) {
@@ -147,7 +199,7 @@ export const verifyClaimantEmailDef = defineCallable({ schema: verifySchema }, a
         tx.create(deviceRef(deviceSecret), dev);
       }
       // Lookup (10.3 조회 기한): the window is fixed here, once, from the verification time.
-      const expiresAt = d.kind === "lookup" ? Timestamp.fromMillis(now.toMillis() + LOOKUP_VIEW_MS) : d.expiresAt;
+      const expiresAt = (d.kind === "lookup" || d.kind === "report") ? Timestamp.fromMillis(now.toMillis() + LOOKUP_VIEW_MS) : d.expiresAt;
       tx.update(draftRef(draftId), {
         email: c.email,
         emailKey,

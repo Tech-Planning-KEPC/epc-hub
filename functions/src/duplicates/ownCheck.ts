@@ -109,7 +109,7 @@ export const OWN_CHECK_OPTIONS = { enforceAppCheck: true, secrets: [] as never[]
 export const checkOwnDuplicatesDef = defineCallable(
   { schema, options: OWN_CHECK_OPTIONS },
   async ({ draftId, cards, departmentCode }, req): Promise<{ enabled: boolean; results: OwnCheckResult[] }> => {
-    const { uid, draft } = await loadDraft(req, draftId);
+    const { uid, draft } = await loadDraft(req, draftId, ["new", "revision"]);
     // 초안 주인·open·만료 전·cleaning 아님 (loadDraft) and the e-mail must be verified.
     if (draft.status !== "open") precondition("draft_not_open");
     const { emailKey } = requireVerified(draft);

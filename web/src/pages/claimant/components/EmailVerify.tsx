@@ -4,19 +4,20 @@
 //     code; a code verification outside 공용 기기 mode returns a device secret, which is always stored. Under the email
 //     field: the one-line notice (before sending) and the "이 기기 설정" line (공용 기기 / [이 기기 잊기]) when the page
 //     passes `onPublicDeviceChange`.
-//   - "lookup" (내 청구 목록): typed email, code only; no device secret is used or saved, no device line.
+//   - "lookup" (내 청구 목록) / "report" (문제 신고): typed email, code only, no device secret or device line.
 //   - "revision" / "cancel": the email is fixed to the claim's (shown masked); always a code.
 // 8.1 첫 화면: the email field is usable at once; the send button waits for the draft (`draftId` null = not ready,
 // labelled "준비 중…"). `status` (preparation state) is rendered under the send button.
 // The code is ONE real input (numeric, one-time-code, named "확인 코드 6자리") drawn as six boxes.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { call, ApiError } from "../../../lib/api";
 import { Button, Section } from "../../../ui";
 import { anyDeviceSecrets, deviceSecretFor, forgetDeviceSecret, rememberDevice } from "../lib/local";
+import { newPrepareRequestId } from "../lib/anon";
 import { useT } from "../../../i18n";
 import { errorMessage } from "../../../i18n/errors";
 
-export type EmailVerifyMode = "new" | "revision" | "cancel" | "lookup";
+export type EmailVerifyMode = "new" | "revision" | "cancel" | "lookup" | "report";
 
 /** What onVerified receives. `expiresAt`: the draft's (lookup: the list's 30-minute) end, from the server. */
 export interface EmailVerifiedResult {
@@ -73,6 +74,7 @@ export function EmailVerify(p: Props) {
   const [err, setErr] = useState<string | null>(null);
   const [resendAt, setResendAt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
+  const reportCodeRequest = useRef<{ id: string; draftId: string; email: string } | null>(null);
 
   const ready = !!p.draftId;
   const left = Math.max(0, Math.ceil((resendAt - now) / 1000));
@@ -110,7 +112,16 @@ export function EmailVerify(p: Props) {
     setBusy(true);
     try {
       if (isNew && !publicDevice && !isResend && (await tryDevice())) return;
-      await call("sendClaimantEmailCode", fixed ? { draftId: p.draftId } : { draftId: p.draftId, email: email.trim() });
+      const address = email.trim();
+      if (mode === "report") {
+        const pending = reportCodeRequest.current;
+        const id = pending?.draftId === p.draftId && pending.email === address ? pending.id : newPrepareRequestId();
+        reportCodeRequest.current = { id, draftId: p.draftId, email: address };
+        await call("sendClaimantEmailCode", { draftId: p.draftId, email: address, requestId: id });
+        reportCodeRequest.current = null;
+      } else {
+        await call("sendClaimantEmailCode", fixed ? { draftId: p.draftId } : { draftId: p.draftId, email: address });
+      }
       setSent(true);
       setCode("");
       const t = Date.now();
@@ -182,8 +193,9 @@ export function EmailVerify(p: Props) {
       ) : null}
 
       {!sent && (
-        <Button variant="primary" onClick={() => void sendCode()} disabled={!ready || !emailOk} busy={busy}>
+        <Button variant="primary" onClick={() => void sendCode()} disabled={!ready || !emailOk || (mode === "report" && left > 0)} busy={busy}>
           {!ready ? t("ev.preparing") : t("ev.send")}
+          {mode === "report" && left > 0 ? ` ${t("ev.resendLeft", { n: left })}` : null}
         </Button>
       )}
       {p.status}

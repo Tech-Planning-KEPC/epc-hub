@@ -65,6 +65,7 @@ function paymentLinks(c: TemplateCtx): Block[] {
 
 const T: Record<MailType, Template> = {
   // ---- claimant ----
+  problem_report: () => ({ subject: "문제 신고", blocks: [] }),
   claimant_email_code: (c) => ({
     subject: "이메일 확인 코드",
     blocks: [

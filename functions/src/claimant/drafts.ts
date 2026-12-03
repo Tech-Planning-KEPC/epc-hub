@@ -12,6 +12,7 @@ import { randomId, sha256Hex } from "../lib/links";
 import type { DraftDoc, DraftKind, DraftRequestDoc, VerifiedDeviceDoc } from "./types";
 import { ocrAvailable } from "../ocr/settings";
 import { consentRef } from "../ocr/model";
+import { requireReportAppCheck } from "../lib/problemReportPolicy";
 
 export const draftRef = (draftId: string) => db.doc(`drafts/${draftId}`) as DocumentReference<DraftDoc>;
 export const slotsCol = (draftId: string) => db.collection(`drafts/${draftId}/slots`);
@@ -25,7 +26,7 @@ export const LOOKUP_VIEW_MS = 30 * 60_000;
 
 /** Positive allow-lists of draft kinds per function (10.3, 1.16). Anything not listed is refused (draft_wrong_kind). */
 export const DRAFT_KINDS = {
-  emailCode: ["new", "revision", "cancel", "lookup"],
+  emailCode: ["new", "revision", "cancel", "lookup", "report"],
   uploads: ["new", "revision"],
   duplicates: ["new", "revision"],
   prefill: ["new"],
@@ -73,7 +74,7 @@ export function checkDraft(snap: DocumentSnapshot<DraftDoc>, uid: string, kinds?
   if (d.status === "cleaning") precondition("draft_expired");
   if (d.status === "void") precondition("draft_replaced");
   if (d.status === "open" && d.expiresAt.toMillis() <= Date.now()) precondition("draft_expired");
-  if (kinds && !kinds.includes(d.kind)) precondition("draft_wrong_kind");
+  if ((kinds && !kinds.includes(d.kind)) || (!kinds && d.kind === "report")) precondition("draft_wrong_kind");
   return d;
 }
 
@@ -128,7 +129,7 @@ export async function deviceVerificationLost(d: DraftDoc, tx?: Transaction): Pro
 
 export const prepareRequestIdSchema = z.string().regex(/^p_[A-Za-z0-9_-]{10,40}$/);
 /** The kind is part of the key, so a lookup request never maps to (or replaces) a "new" draft. "new" keeps the 1.15 key. */
-export const draftRequestRef = (uid: string, prepareRequestId: string, kind: "new" | "lookup" = "new") =>
+export const draftRequestRef = (uid: string, prepareRequestId: string, kind: "new" | "lookup" | "report" = "new") =>
   db.doc(
     `draftRequests/${sha256Hex(kind === "new" ? `${uid}:${prepareRequestId}` : `${uid}:${kind}:${prepareRequestId}`).slice(0, 48)}`,
   ) as DocumentReference<DraftRequestDoc>;
@@ -137,10 +138,10 @@ export const draftRequestRef = (uid: string, prepareRequestId: string, kind: "ne
 const reusable = (d: DraftDoc | undefined, uid: string, kind: DraftKind, nowMs: number) =>
   !!d && d.uid === uid && d.kind === kind && d.status === "open" && d.expiresAt.toMillis() > nowMs;
 
-function freshDraft(kind: "new" | "lookup", uid: string) {
+function freshDraft(kind: "new" | "lookup" | "report", uid: string) {
   const draftId = `d_${randomId(16)}`;
   if (kind === "new") return { draftId, doc: newDraftDoc("new", uid, `c_${randomId(15)}`) };
-  const doc = newDraftDoc("lookup", uid, "");
+  const doc = newDraftDoc(kind, uid, "");
   doc.expiresAt = Timestamp.fromMillis(doc.createdAt.toMillis() + LOOKUP_PREPARE_MS);
   return { draftId, doc };
 }
@@ -157,11 +158,12 @@ const openLookups = (uid: string) =>
 export const createDraftDef = defineCallable(
   {
     schema: z
-      .object({ prepareRequestId: prepareRequestIdSchema.optional(), kind: z.enum(["new", "lookup"]).optional() })
+      .object({ prepareRequestId: prepareRequestIdSchema.optional(), kind: z.enum(["new", "lookup", "report"]).optional() })
       .passthrough(),
   },
   async ({ prepareRequestId, kind: kindIn }, req) => {
     const kind = kindIn ?? "new";
+    if (kind === "report") requireReportAppCheck(req);
     const { uid } = requireAnonymous(req);
     await hitLimits([
       { key: `createDraft:uid:${uid}`, max: 30, windowSeconds: 3600 },

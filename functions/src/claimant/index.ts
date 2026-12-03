@@ -12,6 +12,7 @@ import { resubmitClaimDef } from "./resubmit";
 import { cancelClaimDef } from "./cancel";
 import { requestClaimLinksDef } from "./links";
 import { listMyClaimsDef } from "./list";
+import { resetProblemReportEmailDef, submitProblemReportDef } from "./problemReport";
 import { getClaimantPrefillDef } from "./prefill";
 
 export const createDraft = createDraftDef.fn;
@@ -24,6 +25,8 @@ export const releaseUploadSlot = releaseUploadSlotDef.fn;
 export const updateRevisionFiles = updateRevisionFilesDef.fn;
 export const checkClaimantEligibility = checkClaimantEligibilityDef.fn;
 export const checkDraftDuplicates = checkDraftDuplicatesDef.fn;
+export const submitProblemReport = submitProblemReportDef.fn;
+export const resetProblemReportEmail = resetProblemReportEmailDef.fn;
 export const submitClaim = submitClaimDef.fn;
 export const getMyClaim = getMyClaimDef.fn;
 export const getMyReceiptUrl = getMyReceiptUrlDef.fn;
@@ -48,6 +51,8 @@ export const handlers = {
   checkClaimantEligibility: checkClaimantEligibilityDef.handler,
   checkDraftDuplicates: checkDraftDuplicatesDef.handler,
   submitClaim: submitClaimDef.handler,
+  submitProblemReport: submitProblemReportDef.handler,
+  resetProblemReportEmail: resetProblemReportEmailDef.handler,
   getMyClaim: getMyClaimDef.handler,
   getMyReceiptUrl: getMyReceiptUrlDef.handler,
   startClaimRevision: startClaimRevisionDef.handler,

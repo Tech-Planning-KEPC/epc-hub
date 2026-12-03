@@ -2,6 +2,7 @@
 // the server or in Referer headers; the page removes them from the address bar right after reading (10.3).
 export const PATHS = {
   home: "/",
+  problemReport: "/report",
   claimNew: "/claim/new",
   claimView: "/claim/view", // #t=<view token>
   claimEdit: "/claim/edit", // #t=<edit token>

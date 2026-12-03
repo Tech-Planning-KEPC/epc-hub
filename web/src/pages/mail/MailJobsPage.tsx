@@ -5,7 +5,7 @@ import { StaffLayout } from "../../components/StaffLayout";
 import { fmtTime, type MailJobRow } from "./types";
 import { PageTitle } from "../../ui";
 
-const STATUS: Record<string, string> = { failed: "실패", retry: "다시 시도 예정", unknown: "확인 안 됨" };
+const STATUS: Record<string, string> = { failed: "실패", retry: "다시 시도 예정", unknown: "확인 안 됨", no_recipient: "발송 대상 없음" };
 const TYPE: Record<string, string> = {
   approval_request: "결재 요청",
   claim_received: "접수 확인",
@@ -17,6 +17,9 @@ const TYPE: Record<string, string> = {
   password_reset_link: "비밀번호 재설정",
   notify_email_code: "알림 이메일 확인 코드",
   claimant_email_code: "청구인 확인 코드",
+  problem_report: "문제 신고",
+  approved_claim_withdrawn: "승인된 청구 취소 안내",
+  approved_claim_resubmitted: "승인된 청구 수정 안내",
   mail_sender_test: "발송 설정 시험",
 };
 const ERR: Record<string, string> = {
@@ -26,6 +29,8 @@ const ERR: Record<string, string> = {
   secret_unavailable: "앱 비밀번호를 읽지 못함",
   smtp_quota: "하루 발송 한도 초과",
   unknown_after_retry: "발송 여부 확인 불가",
+  holder_changed: "승인 당시 담당자가 바뀜",
+  report_config_error: "문제 신고 수신 주소 설정 확인 필요",
 };
 const errText = (c: string | null) => (c ? (ERR[c] ?? (c.endsWith("_retries_exhausted") ? "여러 번 시도했지만 실패" : c)) : "");
 

@@ -9,6 +9,8 @@ import { writeAudit } from "../lib/audit";
 import { pacificDate } from "../shared/time";
 import { processJob } from "./send";
 import { newIntent, QUEUE, scheduleIntent } from "../lib/tasks";
+import { problemReportDestination } from "../lib/problemReportPolicy";
+import { expandEvent } from "./expand";
 
 const LISTED = ["failed", "retry", "unknown"] as const;
 const ms = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : null);
@@ -42,11 +44,26 @@ export const adminListMailJobsDef = defineCallable(
           updatedAtMs: ms(j.updatedAt),
           nextAttemptAtMs: ms(j.nextAttemptAt),
         };
-      })
-      .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
-      .slice(0, data.limit);
+      });
+    if (data.status === "all" || data.status === "failed") {
+      const [events, holderChanges] = await Promise.all([
+        db.collection("mailEvents").where("status", "==", "config_error").orderBy("createdAt").limit(data.limit).get(),
+        db.collection("mailEvents").where("status", "==", "no_recipient").where("reason", "==", "holder_changed")
+          .orderBy("createdAt", "desc").limit(data.limit).get(),
+      ]);
+      for (const event of events.docs) {
+        if (event.get("type") !== "problem_report" || event.get("jobCount")) continue;
+        items.push({ id: `report-event:${event.id}`, type: "problem_report", address: "", role: "to", status: "failed", attempts: 0,
+          lastError: "report_config_error", claimId: null, updatedAtMs: ms(event.get("createdAt")), nextAttemptAtMs: null });
+      }
+      for (const event of holderChanges.docs) {
+        items.push({ id: `notice-event:${event.id}`, type: String(event.get("type")), address: "", role: "to", status: "no_recipient",
+          attempts: 0, lastError: "holder_changed", claimId: event.get("claimId") ?? null,
+          updatedAtMs: ms(event.get("expandedAt") ?? event.get("createdAt")), nextAttemptAtMs: null });
+      }
+    }
     const counter = await db.doc(`counters/mail-sent-${pacificDate(new Date())}`).get();
-    return { items, todaySent: Number(counter.get("count") ?? 0) };
+    return { items: items.sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0)).slice(0, data.limit), todaySent: Number(counter.get("count") ?? 0) };
   },
 );
 
@@ -58,12 +75,44 @@ export const adminListMailJobsDef = defineCallable(
  */
 export const adminRetryMailJobDef = defineCallable({ schema: z.object({ jobId: z.string().min(1).max(1500) }), options: MAIL_SEND_SA ? { serviceAccount: MAIL_SEND_SA } : undefined }, async (data, req) => {
   const s = await requireStaff(req, { types: ["admin"] });
+  if (data.jobId.startsWith("report-event:")) {
+    const eventId = data.jobId.slice("report-event:".length);
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(eventId)) notFound("mail_job_not_found");
+    const ref = db.doc(`mailEvents/${eventId}`);
+    const state = await db.runTransaction(async (tx) => {
+      const user = await recheckStaffInTx(tx, s);
+      const event = await tx.get(ref);
+      if (event.get("type") !== "problem_report") notFound("mail_job_not_found");
+      if (event.get("status") === "pending") return "pending";
+      if (event.get("status") !== "config_error" || event.get("jobCount")) precondition("mail_job_not_failed");
+      const destination = await checkReportRetry(tx, event, event.get("to")?.[0]?.email);
+      if (!destination) {
+        tx.update(ref, { status: "done", reason: "report_expired" });
+        return "cancelled";
+      }
+      tx.update(ref, { status: "pending", reason: FieldValue.delete(), to: [{ kind: "address", email: destination.address }],
+        "data.destinationVersion": destination.version });
+      writeAudit(tx, { action: "mail.job.retry", actor: actorOf(s, user), target: ref.path });
+      return "pending";
+    });
+    return { outcome: state === "pending" ? await expandEvent(eventId) : { status: state } };
+  }
   const ref = db.doc(`mailJobs/${data.jobId}`);
   const intent = await db.runTransaction(async (tx) => {
     const user = await recheckStaffInTx(tx, s);
     const snap = await tx.get(ref);
     if (!snap.exists) notFound("mail_job_not_found");
     if (snap.get("status") !== "failed") precondition("mail_job_not_failed");
+    if (snap.get("type") === "problem_report") {
+      const eventRef = db.doc(`mailEvents/${snap.get("eventId")}`);
+      const event = await tx.get(eventRef);
+      const destination = await checkReportRetry(tx, event, snap.get("address"));
+      if (!destination) {
+        tx.update(ref, { status: "cancelled", lastError: "report_expired", updatedAt: FieldValue.serverTimestamp() });
+        return null;
+      }
+      tx.update(eventRef, { status: "expanded", reason: FieldValue.delete(), "data.destinationVersion": destination.version });
+    }
     const nowMs = Date.now();
     const ni = newIntent(snap.get("intentGen"), "mail_send", nowMs);
     tx.update(ref, {
@@ -80,7 +129,18 @@ export const adminRetryMailJobDef = defineCallable({ schema: z.object({ jobId: z
     writeAudit(tx, { action: "mail.job.retry", actor: { accountId: a.accountId, authUid: a.authUid }, target: `mailJobs/${data.jobId}` });
     return ni.intent;
   });
+  if (!intent) return { outcome: { status: "cancelled" } };
   await scheduleIntent(ref, QUEUE.mail, intent);
   const outcome = await processJob(data.jobId, { intentGen: intent.gen });
   return { outcome };
 });
+
+async function checkReportRetry(tx: FirebaseFirestore.Transaction, event: FirebaseFirestore.DocumentSnapshot, address?: string) {
+  const reportId = event.get("data.reportId");
+  if (typeof reportId !== "string" || !/^d_[A-Za-z0-9_-]+$/.test(reportId)) return null;
+  const [report, settings] = await Promise.all([tx.get(db.doc(`problemReports/${reportId}`)), tx.get(db.doc("settings/mail"))]);
+  if (!report.exists || (ms(report.get("expiresAt")) ?? 0) <= Date.now()) return null;
+  const destination = problemReportDestination(settings.data());
+  if (!destination || (address && address !== destination.address)) precondition("report_config_error");
+  return destination;
+}

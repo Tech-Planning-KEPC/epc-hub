@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+
+declare const __APP_BUILD_NUMBER__: string;
 interface ImportMetaEnv {
   readonly VITE_FIREBASE_PROJECT?: string;
   readonly VITE_USE_EMULATORS?: string;

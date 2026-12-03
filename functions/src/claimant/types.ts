@@ -1,7 +1,7 @@
 // Module-local document shapes for the claimant module (design.md 5.9, 6.5, 6.6, 10.3).
 import type { Timestamp } from "firebase-admin/firestore";
 
-export type DraftKind = "new" | "revision" | "cancel" | "lookup"; // lookup: my-claims list only (design 10.3, 1.16)
+export type DraftKind = "new" | "revision" | "cancel" | "lookup" | "report"; // lookup: my-claims list only (design 10.3, 1.16)
 
 export interface DraftLock {
   lockId: string;
@@ -32,6 +32,9 @@ export interface DraftDoc {
   baseStatus?: import("../shared/constants").ClaimStatus;
   linkVersion?: number;
   resultClaimNo?: string;
+  reportCodeGeneration?: number;
+  reportCodeIssuedAt?: Timestamp;
+  reportNumber?: string;
   /**
    * "cleaning" (6.9.8): set by cleanupJobs once the draft expired and no submit lock is live (incl. margin). From then
    * on every claimant path rejects the draft, Storage rules refuse new uploads, and the parent doc is deleted last.

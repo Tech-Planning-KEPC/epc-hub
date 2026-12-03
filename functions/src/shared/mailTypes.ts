@@ -30,6 +30,7 @@ export const MAIL_TYPES = {
   deposited: "to: claimant. data: { checkNumber, claimNos[] }.",
   payment_void: "to: claimant. data: { checkNumber, claimNos[], reason }.",
 
+  problem_report: "Internal problem report. data: { reportId, destinationVersion, expiresAt }. Load body at send time.",
 
   // approvers
   approval_request:

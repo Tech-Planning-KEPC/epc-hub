@@ -1,9 +1,11 @@
+import { problemReportDestination } from "../lib/problemReportPolicy";
 // Step 3 of the pipeline: lease one mailJob, recheck, render, send, record (design.md 7.2 step 3-4).
 import type { Claim, MailEvent, Payment } from "../shared/types";
 import type { ClaimLinkPurpose } from "../lib/links";
 import { randomId } from "../lib/links";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { enqueueMail } from "../lib/mailEvents";
+import { raiseAlert } from "../lib/opsAlert";
 import { getAppSettings, mailMode, sandboxInbox } from "../lib/settings";
 import { pacificDate } from "../shared/time";
 import { getMailSettings, isValidSenderConfig, MAIL_SETTINGS_REF, type SenderConfig } from "./config";
@@ -116,6 +118,9 @@ async function finish(jobId: string, leaseId: string, job: JobDoc, r: Result): P
     if (r.status === "cancelled" && r.reason === "holder_changed") {
       tx.update(db.doc("mailEvents/" + job.eventId), { status: "no_recipient", reason: "holder_changed", noRecipientAccountIds: [] });
     }
+    if (r.status === "failed" && r.code === "report_config_error") {
+      tx.update(db.doc("mailEvents/" + job.eventId), { status: "config_error", reason: r.code });
+    }
     // Test mail of a pending sender change: record its outcome on the pending change (same change id only).
     if (isTest && mailSnap && (r.status === "sent" || r.status === "failed")) {
       const changeId = (eventSnap?.get("data.link.payload") ?? {}).changeId;
@@ -165,6 +170,20 @@ async function paymentsById(ids: string[]): Promise<Map<string, Payment>> {
 
 /** Render the mail for this job. Claimant links are minted here, only for `to` mails (10.3). */
 export async function renderJob(job: JobDoc, ctx: SendContext): Promise<Rendered | null> {
+  if (job.type === "problem_report") {
+    if (!ctx.live) return null;
+    const data = ctx.live;
+    const subject = "[문제 신고] " + String(data.reportNumber);
+    const details = Object.entries((data.device ?? {}) as Record<string, string>).map(([key, value]) => key + ": " + value);
+    const text = [
+      "이메일 주소 확인됨: " + String(data.email),
+      "(이 주소로 코드를 받을 수 있음을 확인했을 뿐, 신원이나 내용을 확인한 것은 아님)",
+      "",
+      String(data.text),
+      ...details,
+    ].join("\n");
+    return { subject, text, html: "<pre>" + text.replace(/[&<>]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[ch] ?? ch)) + "</pre>" };
+  }
   if (!hasTemplate(job.type)) return null;
   const app = await getAppSettings();
   const base = app.appBaseUrl.replace(/\/+$/, "");
@@ -235,6 +254,7 @@ async function sendLeased(jobId: string, leaseId: string, job: JobDoc): Promise<
     const f = await finish(jobId, leaseId, job, r);
     if (!f.ok) return "lease_lost";
     if (f.intent) await scheduleIntent(jobRef(jobId), QUEUE.mail, f.intent);
+    if (job.type === "problem_report" && r.status === "failed") await raiseAlert("problem_report_delivery", "문제 신고 메일 발송에 실패했습니다.", pacificDate(new Date()));
     return r.status;
   };
   const failOrRetry = (code: string, permanent = false): Promise<ProcessOutcome> => {
@@ -251,6 +271,7 @@ async function sendLeased(jobId: string, leaseId: string, job: JobDoc): Promise<
   if (!ctx) return done({ status: "cancelled", reason: "event_missing" });
 
   const reason = await cancelReason(job, ctx);
+  if (reason === "report_config_error") return done({ status: "failed", code: reason });
   if (reason) return done({ status: "cancelled", reason });
   // Live mode never sends to reserved test domains (RFC 2606/6761: example.*, *.test, *.invalid, *.localhost) so
   // automated checks against a live dev project do not create bounces (7.2 환경 보호).
@@ -268,7 +289,7 @@ async function sendLeased(jobId: string, leaseId: string, job: JobDoc): Promise<
   if (!mail) return done({ status: "failed", code: "unknown_template" });
 
   // Sandbox: everything goes to the fixed sandbox inbox, original recipient shown in the subject (7.2 환경 보호).
-  const sandbox = mailMode() !== "live";
+  const sandbox = job.type !== "problem_report" && mailMode() !== "live";
   const to = sandbox ? sandboxInbox() : job.address;
   const subject = sandbox ? `[시험 발송 · 원래 받는 사람: ${job.address}] ${mail.subject}` : mail.subject;
 
@@ -279,6 +300,29 @@ async function sendLeased(jobId: string, leaseId: string, job: JobDoc): Promise<
     return failOrRetry("secret_unavailable");
   }
   try {
+    if (job.type === "problem_report") {
+      const day = pacificDate(new Date());
+      const admission = await db.runTransaction(async (tx) => {
+        const counter = db.doc("counters/problem-report-mail-" + day);
+        const [snapshot, currentReport, currentSettings] = await Promise.all([
+          tx.get(counter), tx.get(db.doc("problemReports/" + ctx.event.data?.reportId)), tx.get(MAIL_SETTINGS_REF()),
+        ]);
+        if (!currentReport.exists || (currentReport.get("expiresAt")?.toMillis?.() ?? 0) <= Date.now()) return "expired";
+        const destination = problemReportDestination(currentSettings.data());
+        if (!destination || destination.address !== to || destination.version !== ctx.event.data?.destinationVersion) return "config";
+        const count = Number(snapshot.get("count") ?? 0);
+        if (count >= 100) return "limit";
+        tx.set(counter, { count: count + 1, expiresAt: Timestamp.fromMillis(Date.now() + 3 * 86400_000) });
+        return "ok";
+      });
+      if (admission === "expired") return done({ status: "cancelled", reason: "report_expired" });
+      if (admission === "config") return done({ status: "failed", code: "report_config_error" });
+      if (admission === "limit") return failOrRetry("report_daily_limit");
+    }
+    if (job.type === "claimant_email_code" && ctx.event.data?.purpose === "report") {
+      const stale = await cancelReason(job, ctx);
+      if (stale) return done({ status: "cancelled", reason: stale });
+    }
     const res = await transport.send({ from: { name: sender.fromName, address: sender.fromAddress }, to, subject, text: mail.text, html: mail.html });
     return done({ status: "sent", messageId: res.messageId });
   } catch (e) {

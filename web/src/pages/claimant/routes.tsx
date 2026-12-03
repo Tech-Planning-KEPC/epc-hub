@@ -12,6 +12,7 @@ const ClaimNewPage = lazy(() => import("./ClaimNewPage"));
 const ClaimViewPage = lazy(() => import("./ClaimViewPage"));
 const ClaimEditPage = lazy(() => import("./ClaimEditPage"));
 const ClaimCancelPage = lazy(() => import("./ClaimCancelPage"));
+const ReportPage = lazy(() => import("./ReportPage"));
 
 // ClaimantLang: these screens use the chosen language (design 8.3.7).
 const wrap = (el: ReactNode) => (
@@ -27,4 +28,5 @@ export const routes: RouteObject[] = [
   { path: PATHS.claimView, element: wrap(<ClaimViewPage />) },
   { path: PATHS.claimEdit, element: wrap(<ClaimEditPage />) },
   { path: PATHS.claimCancel, element: wrap(<ClaimCancelPage />) },
+  { path: PATHS.problemReport, element: wrap(<ReportPage />) },
 ];

@@ -76,6 +76,31 @@ async function fillNewClaim(p: Page) {
 const SCREENS: Screen[] = [
   // ---- no login: claimant and account screens
   { id: "home", key: true, run: async ({ page }, check) => { await page.goto("/"); await expect(page.getByRole("link", { name: T.newClaim })).toBeVisible(); await check(page); } },
+  {
+    id: "problem-report-email",
+    key: true,
+    run: async ({ page }, check) => {
+      const title = lang === "en" ? "Report a problem" : "문제 신고";
+      await page.goto("/");
+      await page.getByRole("link", { name: title }).click();
+      await heading(page, title);
+      await expect(page.getByRole("heading", { name: T.verifyTitle })).toBeVisible();
+      await check(page);
+    },
+  },
+  {
+    id: "problem-report-form",
+    key: true,
+    run: async ({ page }, check) => {
+      await page.goto("/report");
+      await clearRateLimits();
+      await verifyEmail(page, uniqueEmail("audit-report"), { lang });
+      const body = page.getByRole("textbox", { name: lang === "en" ? "What went wrong?" : "무엇이 문제였나요?" });
+      await expect(body).toBeVisible();
+      await body.fill(lang === "en" ? "The previous screen did not finish loading." : "이전 화면을 계속 불러오는 중입니다.");
+      await check(page);
+    },
+  },
   { id: "claim-new-email", key: true, run: async ({ page }, check) => { await page.goto("/claim/new"); await expect(page.getByRole("heading", { name: T.verifyTitle })).toBeVisible(); await check(page); } },
   {
     id: "claim-new-form",

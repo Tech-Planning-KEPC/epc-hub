@@ -16,7 +16,9 @@ export type AlertKind =
   | "task_enqueue_failures"
   | "mail_waiting"
   | "cleanup_incomplete"
-  | "cleanup_previous_incomplete";
+  | "cleanup_previous_incomplete"
+  | "problem_report_limit"
+  | "problem_report_delivery";
 
 /** Writes the structured alert log line only (no Firestore access). */
 export function logAlert(kind: AlertKind, message: string, details: Record<string, unknown> = {}): void {
