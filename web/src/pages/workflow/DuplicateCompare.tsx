@@ -192,6 +192,7 @@ export function DuplicateCompare({
               </div>
             )}
 
+            <div className="ui-table-scroll">
             <table className="wf-compare-info">
               <thead>
                 <tr>
@@ -247,6 +248,7 @@ export function DuplicateCompare({
                 </tr>
               </tbody>
             </table>
+            </div>
             <p className="muted" style={{ margin: 0 }}>
               일부만 청구한 영수증이면 두 청구의 청구 금액을 함께 보고 나머지 금액 청구인지 판단해 주세요.
             </p>

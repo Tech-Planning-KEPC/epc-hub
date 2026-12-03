@@ -6,7 +6,7 @@ import { createItem, deleteItem, updateItem } from "./api";
 import { messageOf, useCodeTree } from "./useCodeTree";
 import type { ListedItem } from "./types";
 import "./codes.css";
-import { PageTitle } from "../../ui";
+import { FilterGrid, FormGrid, InlineField, PageTitle } from "../../ui";
 
 export default function FinanceCodesPage() {
   return (
@@ -55,7 +55,7 @@ function FinanceCodes() {
         (지난 청구서에는 원래 이름이 남습니다).
       </p>
 
-      <div className="only-phone stack" style={{ marginBottom: "1rem" }}>
+      <FilterGrid className="only-phone codes-pick">
         <div className="field">
           <label htmlFor="pick-committee">위원회</label>
           <select
@@ -85,7 +85,7 @@ function FinanceCodes() {
               ))}
           </select>
         </div>
-      </div>
+      </FilterGrid>
 
       <div className="split">
         <nav className="codes-tree hide-phone" aria-label="부서 목록">
@@ -167,8 +167,8 @@ function AddItemForm({ deptCode, onAdd }: { deptCode: string; onAdd: (code: stri
       }}
     >
       <h3 className="card-title">새 항목 추가</h3>
-      <div className="row">
-        <div className="field" style={{ flex: "0 0 10rem" }}>
+      <FormGrid>
+        <div className="field">
           <label htmlFor="new-code">코드</label>
           <div className="code-prefix">
             <span>{deptCode}</span>
@@ -182,11 +182,11 @@ function AddItemForm({ deptCode, onAdd }: { deptCode: string; onAdd: (code: stri
           </div>
           <span className="hint">부서 번호 뒤에 숫자 두 자리 이상</span>
         </div>
-        <div className="field" style={{ flex: "1 1 14rem" }}>
+        <div className="field">
           <label htmlFor="new-name">이름</label>
           <input id="new-name" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
-      </div>
+      </FormGrid>
       <button className="btn primary" disabled={!valid || busy}>
         {busy ? "추가하는 중…" : "추가"}
       </button>
@@ -215,7 +215,7 @@ function ItemRow({ item, run }: { item: ListedItem; run: (fn: () => Promise<stri
       <span className="code">{item.code}</span>
       {editing ? (
         <form
-          className="row name"
+          className="name"
           onSubmit={(e) => {
             e.preventDefault();
             setEditing(false);
@@ -225,9 +225,16 @@ function ItemRow({ item, run }: { item: ListedItem; run: (fn: () => Promise<stri
             });
           }}
         >
-          <input aria-label="새 이름" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} style={{ flex: 1, fontSize: 16, padding: "0.4rem" }} />
-          <button className="btn primary" disabled={!name.trim()}>저장</button>
-          <button type="button" className="btn" onClick={() => { setEditing(false); setName(item.name); }}>취소</button>
+          <InlineField
+            action={
+              <>
+                <button className="btn primary" disabled={!name.trim()}>저장</button>
+                <button type="button" className="btn" onClick={() => { setEditing(false); setName(item.name); }}>취소</button>
+              </>
+            }
+          >
+            <input className="ui-input" aria-label="새 이름" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
+          </InlineField>
         </form>
       ) : (
         <span className="name">

@@ -8,7 +8,7 @@ import { call } from "../../lib/api";
 import { Modal } from "./Modal";
 import { ACCOUNT_STATUS_LABEL } from "./adminApi";
 import { fmtDate, fmtDateTime } from "./format";
-import { PageTitle } from "../../ui";
+import { FormGrid, PageTitle } from "../../ui";
 
 interface DeptView {
   code: string;
@@ -64,7 +64,7 @@ export function RedirectHistory({ committeeCode, refreshKey }: { committeeCode?:
   const load = new Map<string, number>();
   for (const i of items) load.set(i.toId, (load.get(i.toId) ?? 0) + i.movedCount + i.routedCount);
   return (
-    <div className="table-wrap">
+    <div className="ui-table-scroll table-wrap">
       <table className="table">
         <thead>
           <tr>
@@ -140,7 +140,8 @@ export default function CommitteePage() {
       <main className="page">
         <PageTitle>우리 위원회 부서</PageTitle>
         {isAdmin && data && (
-          <div className="field" style={{ maxWidth: 360 }}>
+          <FormGrid className="wf-committee-pick">
+          <div className="field">
             <label htmlFor="wf-committee">위원회</label>
             <select id="wf-committee" value={code} onChange={(e) => setCode(e.target.value)}>
               <option value="">고르세요</option>
@@ -149,6 +150,7 @@ export default function CommitteePage() {
               ))}
             </select>
           </div>
+          </FormGrid>
         )}
         {err && <p className="error">{err}</p>}
         {msg && <p className="ok">{msg}</p>}
@@ -157,7 +159,7 @@ export default function CommitteePage() {
             <p className="muted">
               부장 계정이 사용 중이 아닌 부서로 온 승인 요청을 같은 위원회의 다른 부장에게 넘길 수 있습니다(리다이렉트). 새 부장이 등록을 마치면 자동으로 풀립니다.
             </p>
-            <div className="table-wrap">
+            <div className="ui-table-scroll table-wrap">
               <table className="table">
                 <thead>
                   <tr>

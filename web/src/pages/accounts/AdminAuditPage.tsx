@@ -4,7 +4,7 @@ import { call } from "../../lib/api";
 import { StaffLayout } from "../../components/StaffLayout";
 import { ErrorLine } from "./components";
 import { fmtTime, messageOf } from "./flows";
-import { PageTitle } from "../../ui";
+import { InlineField, PageTitle } from "../../ui";
 
 interface Log {
   id: string;
@@ -85,17 +85,17 @@ export function AdminAuditPage() {
       <main className="page">
         <PageTitle>감사 기록</PageTitle>
         <form
-          className="row"
           onSubmit={(e) => {
             e.preventDefault();
             void load(true);
           }}
         >
-          <input placeholder="대상 (예: 계정 아이디 또는 departments/10.1)" value={target} onChange={(e) => setTarget(e.target.value)} className="ui-input" style={{ flex: 1, minWidth: 220 }} />
-          <button className="btn" disabled={busy}>찾기</button>
+          <InlineField action={<button className="btn" disabled={busy}>찾기</button>}>
+            <input placeholder="대상 (예: 계정 아이디 또는 departments/10.1)" value={target} onChange={(e) => setTarget(e.target.value)} className="ui-input" />
+          </InlineField>
         </form>
         <ErrorLine msg={err} />
-        <div className="table-wrap" style={{ marginTop: "0.75rem" }}>
+        <div className="ui-table-scroll table-wrap acct-audit-table">
           <table className="table">
             <thead>
               <tr>

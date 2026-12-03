@@ -10,7 +10,7 @@ import { firestore } from "../../lib/firebase";
 import { ClaimList } from "./ClaimList";
 import { STATUS_LABEL } from "./format";
 import { pacificDayStartMs, useClaimList, useClaimSearch, type ClaimSearch, type ListSpec } from "./useClaims";
-import { PageTitle } from "../../ui";
+import { FilterGrid, GridPair, PageTitle, Stack } from "../../ui";
 
 const DAY_MS = 86_400_000;
 /** "2026-11-30" → "2026-12-01" (calendar arithmetic, no time zone involved). */
@@ -73,13 +73,13 @@ function MyHistory({ accountId }: { accountId: string }) {
   const { items, loading, error } = useClaimList(spec, 200);
   const shown = status ? items.filter((c) => c.status === status) : items;
   return (
-    <>
-      <div style={{ maxWidth: 320 }}>
+    <Stack>
+      <FilterGrid>
         <StatusSelect value={status ?? ""} onChange={(v) => setParams(v ? { status: v } : {})} />
-      </div>
+      </FilterGrid>
       <p className="muted">내 부서·위원회와 내가 결재한 청구서가 보입니다 (최근 200건).</p>
       <ClaimList withDate items={shown} loading={loading} error={error} empty="청구서가 없습니다." />
-    </>
+    </Stack>
   );
 }
 
@@ -117,18 +117,22 @@ function AllClaimsSearch() {
   const badRange = !!from && !!to && from > to;
 
   return (
-    <>
+    <Stack>
       <div className="card">
-        <div className="row" style={{ flexWrap: "wrap", gap: "0.75rem", alignItems: "flex-end" }}>
+        <FilterGrid
+          actions={<button className="btn ghost" onClick={() => setParams({}, { replace: true })}>조건 지우기</button>}
+        >
           <StatusSelect value={status} onChange={(v) => set({ status: v })} />
-          <div className="field">
-            <label htmlFor="wf-from">제출일 (부터)</label>
-            <input id="wf-from" type="date" value={from} onChange={(e) => set({ from: e.target.value })} />
-          </div>
-          <div className="field">
-            <label htmlFor="wf-to">제출일 (까지)</label>
-            <input id="wf-to" type="date" value={to} onChange={(e) => set({ to: e.target.value })} />
-          </div>
+          <GridPair>
+            <div className="field">
+              <label htmlFor="wf-from">제출일 (부터)</label>
+              <input id="wf-from" type="date" value={from} onChange={(e) => set({ from: e.target.value })} />
+            </div>
+            <div className="field">
+              <label htmlFor="wf-to">제출일 (까지)</label>
+              <input id="wf-to" type="date" value={to} onChange={(e) => set({ to: e.target.value })} />
+            </div>
+          </GridPair>
           <div className="field">
             <label htmlFor="wf-committee">위원회</label>
             <select id="wf-committee" value={committee} onChange={(e) => set({ committee: e.target.value, dept: "" })}>
@@ -154,12 +158,11 @@ function AllClaimsSearch() {
               ))}
             </select>
           </div>
-          <button className="btn ghost" onClick={() => setParams({}, { replace: true })}>조건 지우기</button>
-        </div>
+        </FilterGrid>
         {badRange && <p className="error">시작일이 끝 날짜보다 늦습니다.</p>}
       </div>
       <ClaimList withDate items={items} loading={loading && items.length === 0} error={error} empty="조건에 맞는 청구서가 없습니다." />
-      <div className="row" style={{ marginTop: "0.75rem" }}>
+      <div className="row">
         <span className="muted">{items.length}건 표시</span>
         <span className="spacer" />
         {hasMore && (
@@ -168,6 +171,6 @@ function AllClaimsSearch() {
           </button>
         )}
       </div>
-    </>
+    </Stack>
   );
 }

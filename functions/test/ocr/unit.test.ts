@@ -163,13 +163,15 @@ describe("ocrInfer (6.9.4)", () => {
     expect(OCR_INFER_OPTIONS).toMatchObject({ memory: "512MiB", maxInstances: 5, concurrency: 4, timeoutSeconds: 30, secrets: [] });
     // demo-* emulator project: no service accounts, so the function stays private (never public).
     expect(OCR_INFER_OPTIONS.invoker).toBe("private");
-    expect(SUGGEST_OPTIONS).toMatchObject({ enforceAppCheck: true, secrets: [], memory: "1GiB", maxInstances: 5, concurrency: 4, timeoutSeconds: 60 });
+    // 1.17: suggestReceiptFields carries only TXN_MATCH_KEY (HMAC of transaction info), never the link key.
+    expect(SUGGEST_OPTIONS.secrets.map((x) => x.name)).toEqual(["TXN_MATCH_KEY"]);
+    expect(SUGGEST_OPTIONS).toMatchObject({ enforceAppCheck: true, memory: "1GiB", maxInstances: 5, concurrency: 4, timeoutSeconds: 60 });
   });
-  it("fixed request: us endpoint, JSON schema, MEDIUM resolution, 256 tokens, minimal thinking, no tools", () => {
+  it("fixed request: us endpoint, JSON schema, MEDIUM resolution, 384 tokens, minimal thinking, no tools", () => {
     expect(vertexUrl("p", "gemini-3.1-flash-lite")).toBe(`https://${OCR_ENDPOINT_HOST}/v1/projects/p/locations/us/publishers/google/models/gemini-3.1-flash-lite:generateContent`);
     expect(OCR_ENDPOINT_HOST).toBe("aiplatform.us.rep.googleapis.com");
     const b = vertexRequestBody([Buffer.from([0xff, 0xd8, 0xff])]) as any;
-    expect(b.generationConfig).toMatchObject({ responseMimeType: "application/json", maxOutputTokens: 256, mediaResolution: "MEDIA_RESOLUTION_MEDIUM", thinkingConfig: { thinkingLevel: "MINIMAL" } });
+    expect(b.generationConfig).toMatchObject({ responseMimeType: "application/json", maxOutputTokens: 384, mediaResolution: "MEDIA_RESOLUTION_MEDIUM", thinkingConfig: { thinkingLevel: "MINIMAL" } });
     expect(b.tools).toBeUndefined();
     expect(b.toolConfig).toBeUndefined();
     expect(b.cachedContent).toBeUndefined();

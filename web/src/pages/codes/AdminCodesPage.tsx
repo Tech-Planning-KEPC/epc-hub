@@ -6,7 +6,7 @@ import { deactivateOrg, upsertCommittee, upsertDepartment, type OrgInput } from 
 import { messageOf, useCodeTree } from "./useCodeTree";
 import { ACCOUNT_STATUS_TEXT, ORG_STATUS_TEXT, type CodeTree, type DeactivateResult, type ListedCommittee, type ListedDepartment } from "./types";
 import "./codes.css";
-import { PageTitle } from "../../ui";
+import { FormGrid, PageTitle } from "../../ui";
 
 type Kind = "committee" | "department";
 type Notice = { ok: boolean; text: string } | null;
@@ -240,17 +240,17 @@ function OrgForm({ kind, mode, initial, committeeCode, onSubmit, onCancel }: {
       setBusy(false);
     }}>
       <h3 className="card-title">{mode === "create" ? `새 ${label}` : `${label} 고치기`}</h3>
-      <div className="row">
-        <div className="field" style={{ flex: "0 0 8rem" }}>
+      <FormGrid>
+        <div className="field">
           <label htmlFor={`org-code-${kind}`}>번호</label>
           <input id={`org-code-${kind}`} inputMode="decimal" value={code} disabled={mode === "update"} onChange={(e) => setCode(e.target.value)} />
           <span className="hint">{kind === "committee" ? "정수 (예: 22)" : "위원회 번호.한 자리 (예: 22.1)"}</span>
         </div>
-        <div className="field" style={{ flex: "1 1 12rem" }}>
+        <div className="field">
           <label htmlFor={`org-name-${kind}`}>이름</label>
           <input id={`org-name-${kind}`} maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
-        <div className="field" style={{ flex: "1 1 12rem" }}>
+        <div className="field">
           <label htmlFor={`org-slug-${kind}`}>영어 이름 (계정 아이디)</label>
           <input id={`org-slug-${kind}`} autoCapitalize="none" autoCorrect="off" value={slug} disabled={slugLocked} onChange={(e) => setSlug(e.target.value.toLowerCase())} />
           <span className="hint">
@@ -258,7 +258,7 @@ function OrgForm({ kind, mode, initial, committeeCode, onSubmit, onCancel }: {
             {accountPreview && ` → 계정 ${accountPreview}`}
           </span>
         </div>
-      </div>
+      </FormGrid>
       <label className="row" style={{ marginBottom: "0.75rem" }}>
         <input type="checkbox" checked={claimable} onChange={(e) => setClaimable(e.target.checked)} />
         청구서에서 고를 수 있음 (끄면 청구 화면에 보이지 않습니다)

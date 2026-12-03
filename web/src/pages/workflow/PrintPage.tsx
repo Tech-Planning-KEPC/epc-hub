@@ -2,7 +2,7 @@
 // Approvals print as "전자 승인: 이름, 일시"; addresses only for finance/admin (10.2), else "재정부 확인".
 // Receipt URLs are issued fresh when printing so an expired screen URL never breaks the printout.
 // PDF receipts are rendered page by page to images with pdfjs-dist (PdfPages), with a link as fallback.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link, useParams } from "react-router-dom";
 import { doc, getDoc } from "firebase/firestore";
 import { PATHS } from "@shared/urls";
@@ -15,7 +15,7 @@ import { PdfPages } from "./PdfPages";
 import { useClaim } from "./useClaims";
 import { fmtAddress } from "./ClaimDetail";
 import { approvalLine, fmtDate, formatCents, type WorkflowClaim } from "./format";
-import { CHURCH_NAME } from "../../ui";
+import { CHURCH_NAME, fitScale } from "../../ui";
 import "./print.css";
 
 interface Contact {
@@ -46,12 +46,46 @@ export default function PrintPage() {
   );
 }
 
+/** Letter width at 96dpi; the same value as the --print-sheet-width token. */
+const LETTER_PX = 816;
+
+/**
+ * Screen preview of the Letter sheet (8.3.6 rule 6): when the preview box is narrower than Letter, the sheet is
+ * drawn at Letter width and scaled to the box (origin top left) and the box takes the scaled height. "zoomed"
+ * shows it at 100% with horizontal scrolling. Printing ignores all of this (the classes only act on screen).
+ */
+function usePreviewScale() {
+  const box = useRef<HTMLDivElement>(null);
+  const sheet = useRef<HTMLDivElement>(null);
+  const [boxWidth, setBoxWidth] = useState(0);
+  const [sheetHeight, setSheetHeight] = useState(0);
+  useLayoutEffect(() => {
+    const b = box.current;
+    const s = sheet.current;
+    if (!b || !s) return;
+    const measure = () => {
+      setBoxWidth(b.clientWidth);
+      setSheetHeight(s.offsetHeight); // layout height, not affected by the transform
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(b);
+    ro.observe(s);
+    return () => ro.disconnect();
+  }, []);
+  const scale = fitScale(boxWidth, LETTER_PX);
+  return { box, sheet, narrow: scale < 1, scale, scaledHeight: Math.ceil(sheetHeight * scale) };
+}
+
 function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boolean }) {
   const [contact, setContact] = useState<Contact | null>(null);
   const [payment, setPayment] = useState<PaymentInfo | null>(null);
   const [urls, setUrls] = useState<Record<string, ReceiptUrl | "error">>({});
   const [loaded, setLoaded] = useState<Record<string, string>>({});
   const [printWhenReady, setPrintWhenReady] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
+  const preview = usePreviewScale();
   const files = useMemo(
     () => claim.entries.flatMap((e, i) => (e.fileIds ?? []).map((f, k) => ({ fileId: f, receiptNo: i + 1, page: k + 1, entry: e }))),
     [claim.entries],
@@ -110,14 +144,28 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
 
   return (
     <main className="page">
-      <div className="pr-toolbar row no-print" style={{ marginBottom: "0.5rem" }}>
+      <div className="pr-toolbar row no-print">
         <Link className="btn ghost" to={PATHS.approverClaim(c.id)}>← 청구서로</Link>
         <span className="spacer" />
+        {preview.narrow && (
+          <button className="btn" aria-pressed={zoomed} onClick={() => setZoomed((z) => !z)}>
+            {zoomed ? "화면에 맞추기" : "크게 보기"}
+          </button>
+        )}
         <button className="btn primary" onClick={() => void startPrint()} disabled={printWhenReady}>
           {printWhenReady ? "영수증 준비 중…" : "인쇄"}
         </button>
       </div>
-      <div className="pr-sheet">
+      <div
+        ref={preview.box}
+        className={`pr-preview${preview.narrow ? (zoomed ? " is-zoomed" : " is-scaled") : ""}`}
+        style={
+          preview.narrow && !zoomed
+            ? ({ "--pr-scale": String(preview.scale), "--pr-preview-h": `${preview.scaledHeight}px` } as CSSProperties)
+            : undefined
+        }
+      >
+      <div className="pr-sheet" ref={preview.sheet}>
         <div className="pr-formno">임마누엘장로교회 Form ERR-V2 · 전자 결재본 · {c.claimNo}{c.round > 1 ? ` (${c.round}회차)` : ""}</div>
         {/* 12.1 / 8.0: logo at the left of the title row (0.45in <img>, not a CSS background); the row stays as tall
             as the title so the first page does not shift. */}
@@ -270,6 +318,7 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
             </div>
           );
         })}
+      </div>
       </div>
     </main>
   );

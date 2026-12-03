@@ -111,7 +111,7 @@ export default function AliasesPage() {
         ) : shown.length === 0 ? (
           <div className="muted">등록된 별칭이 없습니다.</div>
         ) : (
-          <div className="table-wrap">
+          <div className="ui-table-scroll table-wrap">
             <table className="table">
               <thead>
                 <tr>

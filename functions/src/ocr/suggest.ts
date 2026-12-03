@@ -39,9 +39,21 @@ import { hitEntryLimit, prepareUsage } from "./quota";
 import { getOcrSettings, getOcrSettingsInTx, implicitConsent, ocrUsableByScreens } from "./settings";
 import { PrepError, preloadImageLib, prepareImages } from "./prep";
 import { inferClient, inferConfigured } from "./inferClient";
-import { validateResult } from "./validate";
+import { validateResult, type InferFields } from "./validate";
+import type { InferBody } from "./infer";
 import { ocrRequestIdSchema } from "./consent";
 import { guarded, ocrLog, sizeKbBucket } from "./log";
+import {
+  TXN_MATCH_KEY,
+  effectiveTxnMode,
+  hashTxn,
+  normalizeTxn,
+  readTxnSettings,
+  txnKey,
+  txnModeAllows,
+  txnServerDoc,
+  type TxnHashed,
+} from "../lib/txnMatch";
 
 const slotIds = z.array(slotIdSchema).min(1).max(OCR_LIMITS.slotsPerRun);
 const runRefSchema = z.string().regex(RUN_REF_RE);
@@ -246,7 +258,17 @@ async function reserve(
 }
 
 type RunEnd =
-  | { kind: "done"; outcome: "ok" | "partial" | "unreadable"; values: OcrRunDoc["result"]; latencyMs: number; inputTokens: number; outputTokens: number }
+  | {
+      kind: "done";
+      outcome: "ok" | "partial" | "unreadable";
+      values: OcrRunDoc["result"];
+      latencyMs: number;
+      inputTokens: number;
+      outputTokens: number;
+      /** 1.17: asked for transaction info; `txn` = its HMACs (never plain values), null = nothing to store. */
+      txnAsked?: boolean;
+      txn?: TxnHashed | null;
+    }
   | { kind: "failed"; code: string };
 
 /** Common check for an existing run (approval and commit), from the run's own pinned values. */
@@ -288,7 +310,7 @@ async function approve(uid: string, draftId: string, key: string, mine: OcrRunDo
 async function finish(uid: string, draftId: string, key: string, mine: OcrRunDoc, end: RunEnd, reqId: string): Promise<SuggestResponse> {
   return db.runTransaction(async (tx) => {
     const nowMs = Date.now();
-    const { snap, doc, fail } = await gateForRun(tx, uid, draftId, key, mine, nowMs);
+    const [{ snap, doc, fail }, txnSettings] = await Promise.all([gateForRun(tx, uid, draftId, key, mine, nowMs), readTxnSettings(tx)]);
     if (!snap.draft || snap.draft.status === "cleaning" || !doc || doc.runId !== mine.runId) return bare(reqId, "discarded");
     const at = Timestamp.fromMillis(nowMs);
     let next: OcrRunDoc;
@@ -306,6 +328,14 @@ async function finish(uid: string, draftId: string, key: string, mine: OcrRunDoc
         doneAt: at,
         endCode: null,
       };
+    delete next.txnServer;
+    delete next.txnAsked;
+    if (next.status === "done" && end.kind === "done" && end.txnAsked) {
+      next.txnAsked = true;
+      // 30th review F3: mode and pilot scope re-read right before storing; off / out of scope -> discarded.
+      const mode = effectiveTxnMode(txnSettings, nowMs);
+      if (end.txn && mode !== "off" && txnModeAllows(mode, "store")) next.txnServer = txnServerDoc(end.txn, mode, at);
+    }
     tx.set(runDocRef(draftId, key), next);
     if (next.status === "discarded") {
       const st = runState(next, currentSpec(snap), nowMs);
@@ -327,14 +357,16 @@ async function execute(uid: string, draftId: string, key: string, mine: OcrRunDo
   }
   const prepMs = Date.now() - tPrep;
   const approvedAt = Date.now();
-  const verdict = await approve(uid, draftId, key, mine, approvedAt);
+  // 1.17: transaction info is asked for only if txnMatch (+ pilot scope) allows it right now and the key exists.
+  const [verdict, askTxn] = await Promise.all([approve(uid, draftId, key, mine, approvedAt), txnAskNow(approvedAt)]);
   const approveMs = Date.now() - approvedAt;
   if (verdict === "gate") return finish(uid, draftId, key, mine, { kind: "failed", code: "not_approved" }, reqId);
   if (verdict === "lease") return finish(uid, draftId, key, mine, { kind: "failed", code: "lease_short" }, reqId);
   const timeoutMs = Math.min(OCR_LIMITS.inferMaxMs, deadlineMs - Date.now() - OCR_LIMITS.commitReserveMs);
   if (timeoutMs < OCR_LIMITS.inferMinLeftMs) return finish(uid, draftId, key, mine, { kind: "failed", code: "timeout" }, reqId);
   // Sent from here on: a request that left cannot be recalled (6.9.3 step 6).
-  const body = { modelId: mine.modelId, deadlineAt: Date.now() + timeoutMs, images: images.map((b) => b.toString("base64")) };
+  const body: InferBody = { modelId: mine.modelId, deadlineAt: Date.now() + timeoutMs, images: images.map((b) => b.toString("base64")) };
+  if (askTxn) body.txn = true;
   const t0 = Date.now();
   let res;
   try {
@@ -347,9 +379,11 @@ async function execute(uid: string, draftId: string, key: string, mine: OcrRunDo
   if (res.code === "ok" && res.result) {
     const v = validateResult(res.result, Date.now());
     end = { kind: "done", outcome: v.outcome, values: v.values, latencyMs, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens };
+    if (askTxn) end = { ...end, txnAsked: true, txn: txnHashes(res.result) };
   } else if (res.code === "bad_response" || res.code === "ok") {
     // The model saw the photo but gave nothing usable: same photo, same result -> no retry button.
-    end = { kind: "done", outcome: "unreadable", values: { totalCents: null, receiptDate: null, merchant: null }, latencyMs, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens };
+    // Not a normal end: transaction info is dropped too (6.8 구현 확인).
+    end = { kind: "done", outcome: "unreadable", values: { totalCents: null, receiptDate: null, merchant: null }, latencyMs, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens, txnAsked: askTxn, txn: null };
   } else {
     end = { kind: "failed", code: `infer_${res.code}` };
   }
@@ -370,6 +404,32 @@ async function execute(uid: string, draftId: string, key: string, mine: OcrRunDo
     sizeKbBucket: sizeKbBucket(images.reduce((n, b) => n + b.length, 0)),
   });
   return out;
+}
+
+/** Checkpoint before sending (30th review F3): mode + pilot scope now, and a configured key. */
+async function txnAskNow(nowMs: number): Promise<boolean> {
+  try {
+    const mode = effectiveTxnMode(await readTxnSettings(), nowMs);
+    if (!txnModeAllows(mode, "extract")) return false;
+    if (!txnKey()) {
+      ocrLog("ocr_error", { code: "txn_no_key" });
+      return false;
+    }
+    return true;
+  } catch {
+    return false; // never block the auto-read on this
+  }
+}
+
+/**
+ * 6.9.5 rows for the transaction fields, then HMAC at once. The plain values live only inside this call; only the
+ * HMACs leave it. multipleReceipts empties everything (normalizeTxn).
+ */
+function txnHashes(r: InferFields): TxnHashed | null {
+  const key = txnKey();
+  if (!key) return null;
+  const plain = normalizeTxn(r, { multipleReceipts: r.multipleReceipts, otherStrings: [r.totalAmount, r.currency, r.date, r.merchant] });
+  return hashTxn(plain, key);
 }
 
 export async function startOrRetry(uid: string, ip: string, data: Extract<SuggestInput, { mode: "start" | "retry" }>, t0 = Date.now()): Promise<SuggestResponse> {
@@ -448,7 +508,8 @@ export async function suggest(req: CallableRequest, data: SuggestInput): Promise
 
 export const SUGGEST_OPTIONS = {
   enforceAppCheck: true,
-  secrets: [] as string[],
+  // 1.17: only the transaction-match key (HMAC of transaction info); not the link signing key.
+  secrets: [TXN_MATCH_KEY],
   memory: "1GiB" as const,
   maxInstances: 5,
   concurrency: 4,

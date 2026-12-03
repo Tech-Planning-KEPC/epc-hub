@@ -9,7 +9,7 @@ import { call } from "../../lib/api";
 import { ErrorLine, NewPasswordFlow, type FlowResult } from "./components";
 import { ACCOUNT_TYPE_TEXT, messageOf, REGISTER_TOKEN_KEY, scopeOf, takeHashToken } from "./flows";
 import { StaffKakaoNotice } from "./KakaoNotice";
-import { AppHeader, Button, Field, LinkButton, Notice } from "../../ui";
+import { AppHeader, Button, Field, InlineField, LinkButton, Notice } from "../../ui";
 
 interface RegisterInfo {
   token: string;
@@ -146,28 +146,36 @@ export function RegisterPage() {
         <h2 className="acct-card-title">알림 받을 이메일 (최대 {LIMITS.maxNotifyEmails}개)</h2>
         <p className="muted">결재 요청 같은 알림이 이 주소로 갑니다. 방금 코드로 확인한 로그인 메일이 이미 들어 있습니다. 개인 이메일을 더 넣으려면 주소마다 6자리 확인 코드로 확인해 주세요.</p>
         <div className="field">
-          <div className="row">
-            <input value={info.loginEmail} disabled style={{ flex: 1, minWidth: 200 }} aria-label="로그인 메일" />
-            <span className="badge ok">로그인 메일 · 확인됨</span>
-          </div>
+          <InlineField action={<span className="badge ok">로그인 메일 · 확인됨</span>}>
+            <input value={info.loginEmail} disabled aria-label="로그인 메일" />
+          </InlineField>
         </div>
         {rows.map((r, i) => (
           <div key={i} className="field">
-            <div className="row">
-              <input type="email" inputMode="email" autoCapitalize="none" value={r.email} disabled={r.verified || r.sent} onChange={(e) => patch(i, { email: e.target.value })} placeholder="name@example.com" style={{ flex: 1, minWidth: 200 }} />
-              {r.verified ? (
-                <span className="badge ok">확인됨</span>
-              ) : !r.sent ? (
-                <button type="button" className="btn" disabled={r.busy || !r.email} onClick={() => void sendCode(i)}>코드 받기</button>
-              ) : null}
-            </div>
+            <InlineField
+              action={
+                r.verified ? (
+                  <span className="badge ok">확인됨</span>
+                ) : !r.sent ? (
+                  <button type="button" className="btn" disabled={r.busy || !r.email} onClick={() => void sendCode(i)}>코드 받기</button>
+                ) : null
+              }
+            >
+              <input type="email" inputMode="email" autoCapitalize="none" value={r.email} disabled={r.verified || r.sent} onChange={(e) => patch(i, { email: e.target.value })} placeholder="name@example.com" />
+            </InlineField>
             {r.sent && !r.verified && (
-              <div className="row" style={{ marginTop: "0.4rem" }}>
-                <input className="code-input" inputMode="numeric" maxLength={6} value={r.code} onChange={(e) => patch(i, { code: e.target.value })} placeholder="6자리 코드" style={{ width: 170 }} />
-                <button type="button" className="btn primary" disabled={r.busy || r.code.trim().length !== 6} onClick={() => void verify(i)}>확인</button>
-                <button type="button" className="btn ghost" disabled={r.busy} onClick={() => void sendCode(i)}>다시 받기</button>
-                <button type="button" className="btn ghost" onClick={() => patch(i, { sent: false, code: "" })}>주소 고치기</button>
-              </div>
+              <InlineField
+                narrow
+                action={
+                  <>
+                    <button type="button" className="btn primary" disabled={r.busy || r.code.trim().length !== 6} onClick={() => void verify(i)}>확인</button>
+                    <button type="button" className="btn ghost" disabled={r.busy} onClick={() => void sendCode(i)}>다시 받기</button>
+                    <button type="button" className="btn ghost" onClick={() => patch(i, { sent: false, code: "" })}>주소 고치기</button>
+                  </>
+                }
+              >
+                <input className="code-input" inputMode="numeric" maxLength={6} value={r.code} onChange={(e) => patch(i, { code: e.target.value })} placeholder="6자리 코드" />
+              </InlineField>
             )}
             {r.err && <span className="err">{r.err}</span>}
           </div>

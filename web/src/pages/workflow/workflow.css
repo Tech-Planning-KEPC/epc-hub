@@ -81,6 +81,8 @@
 @media (min-width: 1024px) { .wf-only-wide { display: block; } }
 
 /* Admin QR sheet (/admin/qr): on screen a preview, in print the only content on the page. */
+.wf-qr-actions { margin: var(--space-3) 0; }
+.wf-committee-pick { margin-bottom: var(--space-4); }
 .wf-qr-sheet { text-align: center; border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; background: #fff; max-width: 520px; }
 .wf-qr-sheet img { width: 100%; max-width: 360px; height: auto; image-rendering: pixelated; }
 .wf-qr-url { word-break: break-all; font-size: 0.95rem; }

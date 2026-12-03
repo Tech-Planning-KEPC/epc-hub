@@ -1,6 +1,6 @@
 /* Letter print layout modeled on the paper form ERR-V2 (design 12.1). */
 @page { size: letter; margin: 0.45in; }
-.pr-sheet { background: #fff; color: #000; max-width: 8.5in; margin: 0 auto; padding: 0.3in; font-size: 11pt; }
+.pr-sheet { background: #fff; color: #000; max-width: var(--print-sheet-width); margin: 0 auto; padding: 0.3in; font-size: 11pt; }
 .pr-sheet h1 { text-align: center; font-size: 20pt; margin: 0.1in 0 0.05in; }
 /* Title row with the church logo on the left (12.1): same total height as the old title (0.1in + 0.36in + 0.05in). */
 .pr-head { display: flex; align-items: center; gap: 0.1in; height: 0.45in; margin: 0.03in 0 0.03in; }
@@ -29,6 +29,20 @@
 .pr-pdf-page img { max-height: 9in; }
 .pr-pdf-pageno { font-size: 8pt; text-align: right; }
 @media screen { .pr-receipt-page { border-top: 2px dashed #bbb; margin-top: 0.4in; } }
+/* Screen preview (design 8.3.6 rule 6). The toolbar is its own row above the sheet; on boxes narrower than Letter
+   the sheet keeps its Letter width and is scaled down to the box (PrintPage sets --pr-scale / --pr-preview-h),
+   or shown at 100% with horizontal scrolling ([크게 보기]). Nothing here applies when printing. */
+.pr-toolbar { margin-bottom: var(--space-3); }
+@media screen {
+  .pr-preview { min-width: 0; max-width: 100%; }
+  .pr-preview.is-scaled { height: var(--pr-preview-h, auto); overflow: hidden; }
+  .pr-preview.is-scaled > .pr-sheet {
+    width: var(--print-sheet-width); max-width: none; margin: 0;
+    transform: scale(var(--pr-scale, 1)); transform-origin: top left;
+  }
+  .pr-preview.is-zoomed { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .pr-preview.is-zoomed > .pr-sheet { width: var(--print-sheet-width); max-width: none; margin: 0; }
+}
 @media print {
   .pr-sheet { padding: 0; max-width: none; }
   /* Black and white: no color from the logo either. */

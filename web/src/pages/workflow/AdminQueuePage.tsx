@@ -76,7 +76,7 @@ function QueueTable({
   if (!items) return <p className="muted">불러오는 중…</p>;
   if (!items.length) return <p className="muted">없습니다.</p>;
   return (
-    <div className="table-wrap">
+    <div className="ui-table-scroll table-wrap">
       <table className="table">
         <thead>
           <tr>

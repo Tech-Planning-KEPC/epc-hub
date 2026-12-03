@@ -6,6 +6,7 @@ import { StaffLayout } from "../../components/StaffLayout";
 import { ErrorLine, Modal, isCancelled, useReauth } from "./components";
 import { ACCOUNT_TYPE_TEXT, STATUS_BADGE, STATUS_TEXT, fmtTime, messageOf } from "./flows";
 import { parseLoginIdCsv } from "./loginIdCsv";
+import { FilterGrid } from "../../ui";
 
 interface AccountRow {
   accountId: string;
@@ -292,7 +293,7 @@ function AccountDetail({ accountId, onBack, onChanged }: { accountId: string; on
 
       <div className="card">
         <h3 className="card-title">담당 회차 이력</h3>
-        <div className="table-wrap">
+        <div className="ui-table-scroll table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -536,7 +537,7 @@ function LoginIdResults({ results }: { results: BulkRowResult[] }) {
   return (
     <div className="card">
       <h3 className="card-title">로그인 아이디 일괄 변경 결과</h3>
-      <div className="table-wrap">
+      <div className="ui-table-scroll table-wrap">
         <table className="table">
           <thead>
             <tr>
@@ -688,8 +689,8 @@ export function AdminAccountsPage() {
           <div className={selected ? "hide-phone" : ""}>
             <div className="card stack">
               <input placeholder="아이디·이름·부서 코드 검색" value={q} onChange={(e) => setQ(e.target.value)} className="ui-input" />
-              <div className="row">
-                <select value={type} onChange={(e) => setType(e.target.value)}>
+              <FilterGrid>
+                <select className="ui-input" aria-label="계정 종류" value={type} onChange={(e) => setType(e.target.value)}>
                   <option value="">모든 종류</option>
                   {Object.entries(ACCOUNT_TYPE_TEXT).map(([k, v]) => (
                     <option key={k} value={k}>
@@ -697,7 +698,7 @@ export function AdminAccountsPage() {
                     </option>
                   ))}
                 </select>
-                <select value={status} onChange={(e) => setStatus(e.target.value)}>
+                <select className="ui-input" aria-label="계정 상태" value={status} onChange={(e) => setStatus(e.target.value)}>
                   <option value="">모든 상태</option>
                   {Object.entries(STATUS_TEXT).map(([k, v]) => (
                     <option key={k} value={k}>
@@ -705,7 +706,7 @@ export function AdminAccountsPage() {
                     </option>
                   ))}
                 </select>
-              </div>
+              </FilterGrid>
               {checked.size > 0 && (
                 <div className="row">
                   <span>{checked.size}개 선택</span>

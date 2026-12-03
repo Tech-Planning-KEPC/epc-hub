@@ -3,7 +3,6 @@
 .acct-modal .row { justify-content: flex-end; }
 .acct-error { margin: var(--space-3) 0; }
 .secret-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.05rem; letter-spacing: 0.08em; word-break: break-all; background: var(--color-bg); padding: var(--space-3); border-radius: var(--radius-thumb); }
-.code-input { font-size: 1.4rem !important; letter-spacing: 0.3em; text-align: center; font-variant-numeric: tabular-nums; }
 .acct-list .list-item { cursor: pointer; }
 .acct-list .list-item .row { justify-content: space-between; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; }
@@ -35,3 +34,7 @@
 .acct-submit { margin-top: var(--space-4); }
 .auth-intro { text-align: center; margin: 0 0 var(--space-4); }
 .acct-prompt { border-color: var(--color-primary); box-shadow: 0 0 0 1px var(--color-primary); }
+/* 8.3.6: inputs next to buttons use ui/InlineField (no inline widths). */
+.email-row .email-row-code { flex: 1 1 100%; }
+.acct-inline-form { margin-top: var(--space-3); }
+.acct-audit-table { margin-top: var(--space-3); }

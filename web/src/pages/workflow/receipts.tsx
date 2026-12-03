@@ -130,6 +130,7 @@ export function ReceiptCards({
                   {x.kind === "own_weak" && <span className="muted"> 사진 비교는 재정부 비교 화면에서 합니다.</span>}
                 </div>
               ))}
+            <div className="ui-table-scroll">
             <table className="wf-alloc">
               <tbody>
                 {e.allocations.map((a, k) => (
@@ -145,6 +146,7 @@ export function ReceiptCards({
                 </tr>
               </tbody>
             </table>
+            </div>
           </div>
         );
       })}

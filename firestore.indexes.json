@@ -4,12 +4,30 @@
       "collectionGroup": "ocr",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "slotSetKey", "order": "ASCENDING" },
-        { "fieldPath": "consentGen", "order": "ASCENDING" },
-        { "fieldPath": "settingsGen", "order": "ASCENDING" },
-        { "fieldPath": "specHash", "order": "ASCENDING" },
-        { "fieldPath": "startedAt", "order": "DESCENDING" },
-        { "fieldPath": "runId", "order": "ASCENDING" }
+        {
+          "fieldPath": "slotSetKey",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "consentGen",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "settingsGen",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "specHash",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "startedAt",
+          "order": "DESCENDING"
+        },
+        {
+          "fieldPath": "runId",
+          "order": "ASCENDING"
+        }
       ]
     },
     {
@@ -464,18 +482,36 @@
       "collectionGroup": "claims",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "claimantEmailKey", "order": "ASCENDING" },
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "submittedAt", "order": "DESCENDING" }
+        {
+          "fieldPath": "claimantEmailKey",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "submittedAt",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
       "collectionGroup": "claims",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "claimantEmailKey", "order": "ASCENDING" },
-        { "fieldPath": "status", "order": "ASCENDING" },
-        { "fieldPath": "closedAt", "order": "DESCENDING" }
+        {
+          "fieldPath": "claimantEmailKey",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "closedAt",
+          "order": "DESCENDING"
+        }
       ]
     },
     {
@@ -497,6 +533,16 @@
     {
       "collectionGroup": "receiptMetaKeys",
       "fieldPath": "merchantCounts",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "ocr",
+      "fieldPath": "txnServer",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "members",
+      "fieldPath": "txn",
       "indexes": []
     }
   ]

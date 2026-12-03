@@ -10,7 +10,7 @@ import { useSession } from "../../lib/session";
 import { StaffLayout } from "../../components/StaffLayout";
 import { ErrorLine, NewPasswordFlow, isCancelled, useReauth, type FlowResult } from "./components";
 import { ACCOUNT_TYPE_TEXT, messageOf } from "./flows";
-import { Field, PageTitle } from "../../ui";
+import { Field, InlineField, PageTitle } from "../../ui";
 
 interface MyEmail {
   emailId: string;
@@ -121,13 +121,22 @@ function NotifyEmails({ reloadKey, onChanged }: { reloadKey: number; onChanged: 
           {e.status === "verified" ? <span className="badge ok">확인됨</span> : <span className="badge warn">확인 전</span>}
           {e.status === "pending" && (
             <>
-              <input className="code-input" inputMode="numeric" maxLength={6} placeholder="코드" style={{ width: 130 }} value={codes[e.emailId] ?? ""} onChange={(x) => setCodes({ ...codes, [e.emailId]: x.target.value })} />
-              <button className="btn primary" disabled={busy || (codes[e.emailId] ?? "").trim().length !== 6} onClick={() => void act(() => call("verifyNotifyEmail", { emailId: e.emailId, code: codes[e.emailId] }), "확인되었습니다.")}>
-                확인
-              </button>
-              <button className="btn ghost" disabled={busy} onClick={() => void act(() => call("addNotifyEmail", { email: e.email }), "코드를 다시 보냈습니다.")}>
-                코드 다시 받기
-              </button>
+              <InlineField
+                narrow
+                className="email-row-code"
+                action={
+                  <>
+                    <button className="btn primary" disabled={busy || (codes[e.emailId] ?? "").trim().length !== 6} onClick={() => void act(() => call("verifyNotifyEmail", { emailId: e.emailId, code: codes[e.emailId] }), "확인되었습니다.")}>
+                      확인
+                    </button>
+                    <button className="btn ghost" disabled={busy} onClick={() => void act(() => call("addNotifyEmail", { email: e.email }), "코드를 다시 보냈습니다.")}>
+                      코드 다시 받기
+                    </button>
+                  </>
+                }
+              >
+                <input className="code-input ui-input" inputMode="numeric" maxLength={6} placeholder="코드" value={codes[e.emailId] ?? ""} onChange={(x) => setCodes({ ...codes, [e.emailId]: x.target.value })} />
+              </InlineField>
             </>
           )}
           <button
@@ -146,8 +155,7 @@ function NotifyEmails({ reloadKey, onChanged }: { reloadKey: number; onChanged: 
       ))}
       {emails.length < LIMITS.maxNotifyEmails && (
         <form
-          className="row"
-          style={{ marginTop: "0.75rem" }}
+          className="acct-inline-form"
           onSubmit={(ev) => {
             ev.preventDefault();
             void act(async () => {
@@ -156,8 +164,9 @@ function NotifyEmails({ reloadKey, onChanged }: { reloadKey: number; onChanged: 
             }, "확인 코드를 보냈습니다. 메일의 6자리 코드를 넣어 주세요.");
           }}
         >
-          <input type="email" inputMode="email" autoCapitalize="none" placeholder="새 알림 이메일" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="ui-input" style={{ flex: 1, minWidth: 200 }} />
-          <button className="btn" disabled={busy || !newEmail.trim()}>추가</button>
+          <InlineField action={<button className="btn" disabled={busy || !newEmail.trim()}>추가</button>}>
+            <input type="email" inputMode="email" autoCapitalize="none" placeholder="새 알림 이메일" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} className="ui-input" />
+          </InlineField>
         </form>
       )}
       {msg && <p className="ok">{msg}</p>}
@@ -262,14 +271,22 @@ function LoginMailCheck({ me, prompt, onDone, onLater }: { me: MeInfo; prompt: b
           )}
         </div>
       ) : (
-        <form className="row" onSubmit={verify}>
-          <input className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6자리 코드" style={{ width: 170 }} value={code} onChange={(e) => setCode(e.target.value)} />
-          <button className="btn primary" disabled={busy || code.trim().length !== 6}>
-            확인
-          </button>
-          <button type="button" className="btn ghost" disabled={busy} onClick={() => void start()}>
-            코드 다시 받기
-          </button>
+        <form onSubmit={verify}>
+          <InlineField
+            narrow
+            action={
+              <>
+                <button className="btn primary" disabled={busy || code.trim().length !== 6}>
+                  확인
+                </button>
+                <button type="button" className="btn ghost" disabled={busy} onClick={() => void start()}>
+                  코드 다시 받기
+                </button>
+              </>
+            }
+          >
+            <input className="code-input ui-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6자리 코드" value={code} onChange={(e) => setCode(e.target.value)} />
+          </InlineField>
         </form>
       )}
       {msg && <p className="ok">{msg}</p>}

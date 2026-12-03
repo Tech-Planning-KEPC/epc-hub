@@ -87,7 +87,7 @@ export function SentTab({ reloadKey }: { reloadKey: number }) {
       )}
 
       <h2 className="pay-section-title">최근 기록 (90일)</h2>
-      <div className="table-wrap">
+      <div className="ui-table-scroll table-wrap">
         <table className="table">
           <thead>
             <tr>

@@ -12,6 +12,7 @@ import {
   OCR_WARM_DOC,
 } from "./constants";
 import type { OcrSettings } from "./settings";
+import type { TxnServerDoc } from "../lib/txnMatch";
 
 /** drafts/{draftId}/ocr/_consent (6.9.1 서버의 켜기 기록). No values, no photos. */
 export interface OcrConsentDoc {
@@ -67,6 +68,13 @@ export interface OcrRunDoc {
   doneAt?: Timestamp | null;
   /** Fixed code for failed/discarded (never an SDK message). */
   endCode?: string | null;
+  /** Set when the run was sent asking for transaction info (txnMatch >= record at send time). */
+  txnAsked?: boolean;
+  /**
+   * 1.17 거래 식별 정보: HMACs only (lib/txnMatch.ts), SERVER-ONLY. Never copied into any response (response()/bare()
+   * build the public shape field by field), log, mail, CSV, audit or statistics.
+   */
+  txnServer?: TxnServerDoc | null;
 }
 
 export const ocrCol = (draftId: string) => db.collection(`drafts/${draftId}/ocr`);

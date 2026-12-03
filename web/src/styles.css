@@ -80,6 +80,8 @@
   --width-sheet: 440px;
   --control-height: 52px;
   --control-height-lg: 60px;
+  --code-input-width: 10em;  /* 6-digit code inputs next to a button (InlineField narrow) */
+  --print-sheet-width: 816px; /* US Letter at 96dpi (print preview scaling, 8.3.6 rule 6) */
   --tile-height: 64px;
   --touch-min: 44px;
   --menu-item-height: 48px;
@@ -143,6 +145,13 @@ img { max-width: 100%; }
   clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
 [hidden] { display: none !important; }
+/* Date inputs (8.3.6 rule 2): drop iOS Safari's intrinsic width/height so the box never exceeds its cell. The
+   value, the focus ring (.field/.ui-field/.ui-input rules) and the native picker stay. */
+input[type="date"] {
+  -webkit-appearance: none; appearance: none; display: block; width: 100%; min-width: 0; max-width: 100%;
+  box-sizing: border-box; min-height: var(--control-height); line-height: normal;
+}
+input[type="date"]::-webkit-date-and-time-value { text-align: left; }
 
 /* ---------- 3. Legacy classes (restyled to the tokens) ---------- */
 .page { padding: var(--space-4) var(--gutter) var(--space-6); max-width: var(--width-staff); margin: 0 auto; }
@@ -462,6 +471,73 @@ table.table td.num, table.table th.num { text-align: right; font-variant-numeric
 @keyframes ui-pulse { 50% { opacity: 0.5; } }
 @media (prefers-reduced-motion: reduce) { .ui-spinner, .spinner { animation: ui-spin 2.4s linear infinite !important; } }
 
+/* Layout (design 8.3.6): FilterGrid / FormGrid / GridPair / InlineField / Stack (ui/Layout.tsx).
+   Grids are one column until the grid itself fits two 200px columns; cells and wrappers never exceed their cell. */
+.ui-grid-wrap { container-type: inline-size; container-name: ui-grid; min-width: 0; }
+.ui-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-items: start; }
+.ui-form-grid { row-gap: var(--field-gap); }
+.ui-grid > *, .ui-grid-pair-inner > *, .ui-grid .field, .ui-grid .ui-field { min-width: 0; }
+.ui-grid .field, .ui-grid .ui-field { margin-bottom: 0; }
+.ui-grid input:not([type="checkbox"]):not([type="radio"]), .ui-grid select, .ui-grid textarea {
+  width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box;
+}
+.ui-grid-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); }
+.ui-grid-wrap + .error, .ui-grid-wrap + p { margin-top: var(--space-3); }
+.ui-grid-pair { container-type: inline-size; container-name: ui-pair; min-width: 0; }
+.ui-grid-pair-inner { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); align-items: start; }
+@container ui-grid (min-width: 416px) {
+  .ui-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+  .ui-grid-pair { grid-column: span 2; }
+}
+/* FormGrid className="wide": long values (addresses, URLs) get 320px+ columns. */
+@container ui-grid (min-width: 656px) {
+  .ui-grid-wrap.wide > .ui-grid { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+}
+/* Two dates side by side need about 2 × 130px; narrower pairs (320px reflow) stack. */
+@container ui-pair (max-width: 271px) {
+  .ui-grid-pair-inner { grid-template-columns: minmax(0, 1fr); }
+}
+@supports not (container-type: inline-size) {
+  @media (min-width: 640px) {
+    .ui-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+    .ui-grid-pair { grid-column: span 2; }
+  }
+  @media (max-width: 639px) {
+    .ui-grid-pair-inner { grid-template-columns: minmax(0, 1fr); }
+  }
+}
+
+.ui-inline-wrap { container-type: inline-size; container-name: ui-inline; min-width: 0; }
+/* Wraps naturally when control + buttons do not fit; below a 360px-phone-sized box (≈280px) it always stacks. */
+.ui-inline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+/* basis 12em (not auto): an input's auto basis is its full intrinsic width, which would always wrap on phones. */
+.ui-inline-control { flex: 1 1 12em; min-width: 0; }
+.ui-inline.narrow .ui-inline-control { flex: 0 1 var(--code-input-width); }
+.ui-inline-control > input:not([type="checkbox"]):not([type="radio"]), .ui-inline-control > select {
+  display: block; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box;
+}
+.ui-inline-action { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+@container ui-inline (max-width: 279px) {
+  .ui-inline-control { flex: 1 1 100%; }
+  .ui-inline.narrow .ui-inline-control { flex: 1 1 100%; }
+}
+
+.ui-stack { display: flex; flex-direction: column; gap: var(--card-gap); min-width: 0; }
+.ui-stack.gap-field { gap: var(--field-gap); }
+.ui-stack.gap-small { gap: var(--space-2); }
+.ui-stack > * { margin-top: 0; margin-bottom: 0; min-width: 0; }
+
+/* Shared 6-digit code input (login, register, my info, TOTP): big spaced digits, width from the font, not px. */
+.code-input { font-size: var(--font-title) !important; letter-spacing: 0.3em; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* Horizontal scroll box for wide tables on narrow screens (rule 7): only the box scrolls, never the page. */
+.ui-table-scroll, .table-wrap { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
+.ui-table-scroll > table, .table-wrap > table { min-width: 100%; }
+
+/* Mail re-authentication dialog (pages/mail/Reauth.tsx). */
+.mail-reauth-backdrop { position: fixed; inset: 0; z-index: var(--z-sheet); background: var(--color-backdrop); display: grid; place-items: center; padding: var(--space-4); }
+.mail-reauth-card { width: min(var(--width-sheet), 100%); }
+
 /* Home (design 8.3.4 ①) */
 .home-page { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; max-width: var(--width-claimant); margin: 0 auto; padding: 0 var(--gutter) calc(var(--space-5) + var(--safe-bottom)); }
 .home-main { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-bottom: 12vh; }
@@ -478,7 +554,13 @@ table.table td.num, table.table th.num { text-align: right; font-variant-numeric
   max-width: var(--width-staff); margin: 0 auto; padding: 0 var(--space-4);
 }
 .topbar .ui-logo { height: var(--logo-staff); }
-.topbar-nav { display: none; }
+.topbar-nav, .topbar-compact { display: none; }
+.topbar-inner { position: relative; }
+/* Hidden one-line copy of the menu, measured by StaffLayout to decide whether the links fit (8.3.6 rule 5). */
+.topbar-measure {
+  position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; /* scrollWidth = natural width */
+  display: flex; gap: var(--space-1); white-space: nowrap; pointer-events: none;
+}
 .topbar-end { margin-left: auto; display: flex; align-items: center; }
 .topbar-name { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text); padding: 0 var(--space-2); }
 .topbar-name-text { font-size: var(--font-secondary); font-weight: var(--weight-label); }
@@ -511,8 +593,13 @@ table.table td.num, table.table th.num { text-align: right; font-variant-numeric
   .topbar-initial { display: none; }
 }
 @media (min-width: 640px) {
-  .topbar-inner { height: auto; min-height: var(--topbar-desktop); flex-wrap: wrap; padding: 0 var(--space-5); }
-  .topbar-nav { display: flex; flex: 1 1 auto; align-items: stretch; align-self: stretch; gap: var(--space-1); flex-wrap: wrap; min-width: 0; }
+  .topbar-inner { height: auto; min-height: var(--topbar-desktop); flex-wrap: nowrap; padding: 0 var(--space-5); }
+  .topbar-nav { display: flex; flex: 1 1 auto; align-items: stretch; align-self: stretch; gap: var(--space-1); flex-wrap: nowrap; min-width: 0; }
+  .topbar-compact { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-3); min-width: 0; }
+  .topbar-current { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--weight-bold); }
+  .topbar-menu-btn { gap: var(--space-2); padding: 0 var(--space-3); color: var(--color-text); font-weight: var(--weight-label); border: 1px solid var(--color-input-border); }
+  .topbar-menu-btn[aria-current="page"] { color: var(--color-primary); border-color: var(--color-primary); }
+  .topbar-end { flex: none; }
   .topbar-link {
     display: inline-flex; align-items: center; min-height: var(--touch-min); padding: 0 var(--space-2); color: var(--color-text-muted); text-decoration: none;
     font-size: var(--font-secondary); font-weight: var(--weight-label); border-bottom: 3px solid transparent; border-top: 3px solid transparent; white-space: nowrap;

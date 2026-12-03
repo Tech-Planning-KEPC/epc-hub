@@ -16,3 +16,8 @@
 .org-row.dept { padding-left: 1.25rem; }
 .org-row .actions .btn { min-height: var(--touch-min); padding: var(--space-1) var(--space-3); font-size: var(--font-secondary); }
 .inline-form { background: var(--color-bg); border: 0; border-radius: var(--radius-control); padding: var(--space-3) var(--space-4); margin: var(--space-2) 0; width: 100%; }
+/* 8.3.6: filter/forms use ui FilterGrid / FormGrid; spacing below them comes from here, not inline styles. */
+.codes-pick { margin-bottom: var(--space-4); }
+.inline-form .ui-grid-wrap { margin-bottom: var(--space-3); }
+.code-prefix input { flex: 1 1 auto; min-width: 0; }
+.codes-item form.name { min-width: 0; }

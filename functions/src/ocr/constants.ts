@@ -11,7 +11,7 @@ export const OCR_ENDPOINT_HOST = "aiplatform.us.rep.googleapis.com";
 /** Version of the image preparation for the model (6.11 greyscale steps + model input fit). */
 export const OCR_PREPROC_VERSION = "ocr-prep-v4"; // v2: a small, metadata-free JPEG goes as is; v4: only after a full SOI-to-EOI structure check (I2)
 /** Version of the fixed response schema (6.9.4). */
-export const OCR_RESPONSE_SCHEMA_VERSION = "ocr-schema-v1";
+export const OCR_RESPONSE_SCHEMA_VERSION = "ocr-schema-v2"; // v2 (1.17): prompt/schema may ask for transaction info; 384 tokens
 /** Prompt versions the code knows (the prompt text itself is fixed inside ocrInfer). */
 export const OCR_PROMPT_VERSIONS = ["ocr-prompt-v1"] as const;
 export type OcrPromptVersion = (typeof OCR_PROMPT_VERSIONS)[number];
@@ -52,7 +52,7 @@ export const OCR_LIMITS = {
   maxImageBytes: 1.5 * 1024 * 1024,
   maxTotalImageBytes: 4 * 1024 * 1024,
   maxBodyBytes: 8 * 1024 * 1024,
-  maxOutputTokens: 256,
+  maxOutputTokens: 384,
   /** Usage limits per draft (whole life), anonymous UID per day, IP per day (6.9.3 사용량 한도). */
   perDraft: 40,
   perUidDay: 60,

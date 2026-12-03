@@ -4,6 +4,8 @@ import { keyboardRule } from "./hooks";
 import { CLAIM_STATUS_LABEL, CLAIM_STATUS_TONE, stepIndexForStatus, stepsAriaText } from "./status";
 import { buttonClass } from "./Button";
 import { initialOf } from "../components/StaffLayout";
+import { fitScale, menuFits } from "./layoutMath";
+import { cx } from "./Layout";
 
 describe("keyboardRule (8.3.3 BottomBar)", () => {
   it("is open only when a typing field has focus and the visual viewport shrank below 75%", () => {
@@ -45,5 +47,22 @@ describe("initialOf", () => {
   it("takes the first character", () => {
     expect(initialOf("홍길동")).toBe("홍");
     expect(initialOf(" Kim")).toBe("K");
+  });
+});
+
+describe("layout math (8.3.6)", () => {
+  it("scales the Letter preview down to the box, never up", () => {
+    expect(fitScale(408, 816)).toBe(0.5);
+    expect(fitScale(1000, 816)).toBe(1);
+    expect(fitScale(0, 816)).toBe(1);
+  });
+  it("collapses the top menu only when it does not fit next to the logo and name menu", () => {
+    expect(menuFits({ bar: 1152, logo: 150, end: 160, menu: 700, gaps: 32 })).toBe(true);
+    expect(menuFits({ bar: 772, logo: 150, end: 160, menu: 700, gaps: 32 })).toBe(false);
+    expect(menuFits({ bar: 0, logo: 150, end: 160, menu: 700 })).toBe(true);
+    expect(menuFits({ bar: 1000, logo: 150, end: 150, menu: 700.5 })).toBe(true); // sub-pixel slack
+  });
+  it("joins class names", () => {
+    expect(cx("a", false, null, "b")).toBe("a b");
   });
 });

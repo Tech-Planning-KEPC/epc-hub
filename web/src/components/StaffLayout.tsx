@@ -2,13 +2,18 @@
 // <StaffLayout allow={[...]}>. Redirects to /login when there is no staff session.
 // Phone (< 640px): top bar (logo, or the square mark at <= 420px; name/initial menu with 내 정보·로그아웃) and a
 // bottom tab bar (max 4 tabs; the last one may be a menu listing the rest). The tab bar hides while the
-// on-screen keyboard is open. Larger screens: the top bar shows every menu link of the role.
-import type { ReactNode } from "react";
+// on-screen keyboard is open. Larger screens: the top bar shows every menu link of the role when they fit on one
+// line; otherwise (8.3.6 rule 5) logo + current screen name + a [메뉴] dropdown, and the name menu stays at the
+// right of the first line. "Fits" is measured (bar width minus logo and name menu vs. the menu's natural width,
+// ResizeObserver + document.fonts.ready); 1100px is only the first guess before measuring.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, Navigate, useLocation } from "react-router-dom";
 import type { AccountType } from "@shared/constants";
 import { PATHS } from "@shared/urls";
 import { useSession } from "../lib/session";
-import { ChurchLogo, Icon, LOGO_LABEL_ADMIN, LOGO_LABEL_QUEUE, Menu, Spinner, useKeyboardOpen, type IconName, type MenuItem } from "../ui";
+import {
+  ChurchLogo, Icon, LOGO_LABEL_ADMIN, LOGO_LABEL_QUEUE, Menu, Spinner, menuFits, useKeyboardOpen, type IconName, type MenuItem,
+} from "../ui";
 
 // Same values as AdminHomePage.ADMIN_QR_PATH / AdminOcrSettings.ADMIN_OCR_PATH (kept literal to avoid
 // importing page modules into the layout).
@@ -92,10 +97,85 @@ export function initialOf(name: string): string {
   return Array.from(name.trim())[0] ?? "?";
 }
 
+/** Fallback collapse breakpoint before the first measurement (8.3.6 rule 5). */
+const COLLAPSE_GUESS_PX = 1100;
+
+/**
+ * Decides whether the desktop top menu is collapsed into [메뉴]. Measures the hidden copy of the menu (`measure`)
+ * against the room left in the bar (`inner`) by the logo (first child) and the name menu (`.topbar-end`).
+ * Keeps keyboard focus when switching: focus in the link row moves to [메뉴], focus on [메뉴] moves to the
+ * current (or first) link.
+ */
+function useCollapsedMenu(ready: boolean) {
+  const inner = useRef<HTMLDivElement>(null);
+  const measure = useRef<HTMLDivElement>(null);
+  const [collapsed, setCollapsed] = useState(() => typeof window !== "undefined" && window.innerWidth < COLLAPSE_GUESS_PX);
+  const refocus = useRef(false);
+
+  const update = useCallback(() => {
+    const bar = inner.current;
+    const m = measure.current;
+    if (!bar || !m) return;
+    const cs = getComputedStyle(bar);
+    const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    const gap = parseFloat(cs.columnGap) || 0;
+    const logo = (bar.firstElementChild as HTMLElement | null)?.getBoundingClientRect().width ?? 0;
+    const end = bar.querySelector<HTMLElement>(".topbar-end")?.getBoundingClientRect().width ?? 0;
+    const next = !menuFits({ bar: bar.clientWidth - pad, logo, end, menu: m.scrollWidth, gaps: 2 * gap });
+    setCollapsed((prev) => {
+      if (prev !== next) {
+        const a = document.activeElement;
+        refocus.current = !!a && bar.contains(a) && !bar.querySelector(".topbar-end")?.contains(a);
+      }
+      return next;
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    update();
+    const bar = inner.current;
+    const m = measure.current;
+    let cancelled = false;
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) update();
+    });
+    if (!bar || !m || typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update);
+      return () => {
+        cancelled = true;
+        window.removeEventListener("resize", update);
+      };
+    }
+    const ro = new ResizeObserver(() => update());
+    ro.observe(bar);
+    ro.observe(m);
+    const end = bar.querySelector(".topbar-end");
+    if (end) ro.observe(end);
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+    };
+  }, [update, ready]);
+
+  useEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    const bar = inner.current;
+    if (!bar) return;
+    const target = collapsed
+      ? bar.querySelector<HTMLElement>(".topbar-compact .ui-menu-trigger")
+      : bar.querySelector<HTMLElement>('.topbar-nav [aria-current="page"]') ?? bar.querySelector<HTMLElement>(".topbar-nav a");
+    target?.focus();
+  }, [collapsed]);
+
+  return { inner, measure, collapsed };
+}
+
 export function StaffLayout({ allow, children }: { allow?: AccountType[]; children: ReactNode }) {
   const { loading, account, logout } = useSession();
   const loc = useLocation();
   const keyboardOpen = useKeyboardOpen();
+  const top = useCollapsedMenu(!loading && !!account);
   if (loading) {
     return (
       <main className="page">
@@ -119,19 +199,32 @@ export function StaffLayout({ allow, children }: { allow?: AccountType[]; childr
   return (
     <div className={keyboardOpen ? "staff-shell keyboard-open" : "staff-shell"}>
       <header className="topbar no-print">
-        <div className="topbar-inner">
+        <div className={top.collapsed ? "topbar-inner is-collapsed" : "topbar-inner"} ref={top.inner}>
           <ChurchLogo
             linkTo={isAdmin ? PATHS.adminHome : PATHS.approverQueue}
             linkLabel={isAdmin ? LOGO_LABEL_ADMIN : LOGO_LABEL_QUEUE}
             markBelow={420}
           />
-          <nav className="topbar-nav" aria-label="주 메뉴">
-            {TOP_MENU[type].map((m) => (
-              <NavLink key={m.to} to={m.to} end className="topbar-link">
-                {m.label}
-              </NavLink>
-            ))}
-          </nav>
+          {top.collapsed ? (
+            <div className="topbar-compact">
+              <span className="topbar-current">{TOP_MENU[type].find((m) => isHere(m.to))?.label ?? ""}</span>
+              <Menu
+                label="메뉴"
+                triggerClassName="ui-menu-trigger topbar-menu-btn"
+                active={TOP_MENU[type].some((m) => isHere(m.to))}
+                trigger={<><Icon name="list" />메뉴</>}
+                items={TOP_MENU[type].map((m) => ({ label: m.label, to: m.to, current: isHere(m.to) }))}
+              />
+            </div>
+          ) : (
+            <nav className="topbar-nav" aria-label="주 메뉴">
+              {TOP_MENU[type].map((m) => (
+                <NavLink key={m.to} to={m.to} end className="topbar-link">
+                  {m.label}
+                </NavLink>
+              ))}
+            </nav>
+          )}
           <div className="topbar-end">
             <Menu
               label={`${display} 메뉴`}
@@ -145,6 +238,12 @@ export function StaffLayout({ allow, children }: { allow?: AccountType[]; childr
               }
               items={nameMenu}
             />
+          </div>
+          {/* Hidden copy of the link row, only for measuring its natural one-line width. */}
+          <div className="topbar-measure" ref={top.measure} aria-hidden="true">
+            {TOP_MENU[type].map((m) => (
+              <span key={m.to} className="topbar-link">{m.label}</span>
+            ))}
           </div>
         </div>
       </header>

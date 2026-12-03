@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { PATHS } from "@shared/urls";
 import { StaffLayout } from "../../components/StaffLayout";
-import { PageTitle } from "../../ui";
+import { FormGrid, PageTitle } from "../../ui";
 
 export function claimEntryUrl(base: string): string {
   return `${base.trim().replace(/\/+$/, "")}${PATHS.claimNew}`;
@@ -44,17 +44,19 @@ export default function AdminQrPage() {
         <div className="no-print">
           <PageTitle>청구서 작성 QR 코드</PageTitle>
           <p className="muted">주보나 게시판에 붙일 QR 코드입니다. 휴대폰 카메라로 찍으면 지출 청구서 작성 화면이 열립니다.</p>
-          <div className="field" style={{ maxWidth: 480 }}>
+          <FormGrid className="wide">
+          <div className="field">
             <label htmlFor="wf-qr-base">앱 주소</label>
             <input id="wf-qr-base" value={base} onChange={(e) => setBase(e.target.value)} inputMode="url" />
             {!validBase && <span className="error">https:// 로 시작하는 주소를 넣어 주세요.</span>}
           </div>
-          <div className="field" style={{ maxWidth: 480 }}>
+          <div className="field">
             <label htmlFor="wf-qr-title">인쇄할 제목</label>
             <input id="wf-qr-title" value={title} maxLength={40} onChange={(e) => setTitle(e.target.value)} />
           </div>
+          </FormGrid>
           {err && <p className="error">{err}</p>}
-          <div className="row" style={{ gap: "0.5rem", margin: "0.75rem 0" }}>
+          <div className="row wf-qr-actions">
             {png && (
               <a className="btn primary" href={png} download="claim-qr.png">PNG 내려받기</a>
             )}

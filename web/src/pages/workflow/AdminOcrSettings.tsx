@@ -53,7 +53,7 @@ function MatchStats({ months }: { months: MonthStats[] }) {
       <p className="muted">
         자동으로 읽어 채운 값이 고치지 않고 그대로 제출된 비율입니다. 정확도가 아닙니다(정확도는 정답을 따로 확인한 시범 표본으로 잽니다). 읽어서 값을 채운 영수증만 분모에 넣습니다.
       </p>
-      <div style={{ overflowX: "auto" }}>
+      <div className="ui-table-scroll">
         <table>
           <thead>
             <tr>

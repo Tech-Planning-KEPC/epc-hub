@@ -55,7 +55,7 @@ mkdir -p "$TMPDIR"
 SECRET_LOCAL="$ROOT/functions/.secret.local"
 OWN_SECRET=0
 if [ ! -e "$SECRET_LOCAL" ]; then
-  printf 'LINK_SIGNING_KEY=%s\n' "$E2E_LINK_SIGNING_KEY" > "$SECRET_LOCAL"
+  printf 'LINK_SIGNING_KEY=%s\nTXN_MATCH_KEY=%s\n' "$E2E_LINK_SIGNING_KEY" "e2e-txn-match-key-not-secret-0000" > "$SECRET_LOCAL"
   OWN_SECRET=1
 fi
 

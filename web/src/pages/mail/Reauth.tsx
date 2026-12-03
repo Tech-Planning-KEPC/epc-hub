@@ -76,10 +76,9 @@ function ReauthDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () =
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   return (
-    <div role="dialog" aria-modal="true" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.35)", display: "grid", placeItems: "center", zIndex: 50, padding: "1rem" }}>
+    <div role="dialog" aria-modal="true" className="mail-reauth-backdrop">
       <form
-        className="card stack"
-        style={{ width: "min(420px, 100%)" }}
+        className="card stack mail-reauth-card"
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);

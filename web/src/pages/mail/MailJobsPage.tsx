@@ -78,7 +78,7 @@ function Inner() {
         <p className="ok">보내지 못한 메일이 없습니다.</p>
       ) : (
         <>
-          <div className="table-wrap hide-phone">
+          <div className="ui-table-scroll table-wrap hide-phone">
             <table className="table">
               <thead>
                 <tr><th>상태</th><th>종류</th><th>받는 주소</th><th>시도</th><th>오류</th><th>마지막 처리</th><th /></tr>

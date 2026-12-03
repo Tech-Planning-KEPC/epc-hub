@@ -117,6 +117,7 @@
 .receipt-fields .ui-field input:disabled { background: var(--color-disabled-bg); }
 
 .date-amount { display: flex; flex-direction: column; }
+.date-amount > *, .date-amount .ui-field { min-width: 0; } /* 8.3.6: the iOS date box never exceeds its cell */
 .amount-block .ui-field { margin-bottom: 0; }
 .amount-block { margin-bottom: var(--field-gap); }
 .btn.under-field { margin-top: var(--space-1); }
@@ -128,13 +129,13 @@
 .alloc-line:first-of-type { border-top: 0; padding-top: 0; }
 .alloc-bad select { border-color: var(--color-danger); }
 .alloc-amount-row { display: flex; align-items: flex-end; gap: var(--space-2); }
-.alloc-amount-row .grow, .address-row .grow { flex: 1; }
+.alloc-amount-row .grow, .address-row .grow { flex: 1; min-width: 0; }
 .under-field-row { margin-top: calc(var(--space-3) * -1); }
 .receipt-claimed { margin: var(--space-2) 0 0; font-size: var(--font-secondary); color: var(--color-text-muted); }
 .receipt-claimed strong { color: var(--color-text); }
 
 @media (min-width: 640px) {
-  .date-amount { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
+  .date-amount { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); align-items: start; }
   .date-amount > .ui-field { margin-bottom: var(--field-gap); }
 }
 
@@ -148,8 +149,20 @@
 
 /* Claimant card */
 .claimant-email { margin: 0 0 var(--field-gap); font-size: var(--font-secondary); color: var(--color-text-muted); }
-.address-row { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); }
-.address-row .ui-field { min-width: 90px; }
+/* 8.3.6: City / State / ZIP is a grid (not a wrapping row); narrow cards put City on its own line. */
+.address-fields { container-type: inline-size; container-name: address; }
+.address-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.4fr); gap: 0 var(--space-3); align-items: start; }
+.address-row > *, .address-row .ui-field { min-width: 0; }
+@container address (max-width: 399px) {
+  .address-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .address-row > :first-child { grid-column: 1 / -1; }
+}
+@supports not (container-type: inline-size) {
+  @media (max-width: 639px) {
+    .address-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .address-row > :first-child { grid-column: 1 / -1; }
+  }
+}
 .payee-box { border-top: 1px solid var(--color-line); padding-top: var(--space-2); }
 .payee-toggle {
   display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--touch-min); padding: 0;
