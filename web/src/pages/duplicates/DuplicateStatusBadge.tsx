@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import { doc, getDoc } from "firebase/firestore";
 import type { Claim } from "@shared/types";
 import { PATHS } from "@shared/urls";
-import { firestore } from "../../lib/firebase";
+import { firestore } from "../../lib/firebaseFirestore";
 import { useSession } from "../../lib/session";
 import { SCAN_TEXT } from "./types";
 

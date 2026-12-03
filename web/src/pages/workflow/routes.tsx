@@ -4,24 +4,16 @@ import type { RouteObject } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import "./errorTexts";
 import "./workflow.css";
-import QueuePage from "./QueuePage";
-import HistoryPage from "./HistoryPage";
-import ClaimPage from "./ClaimPage";
-import PrintPage from "./PrintPage";
-import CommitteePage from "./CommitteePage";
-import AdminQueuePage from "./AdminQueuePage";
-import AdminHomePage, { ADMIN_QR_PATH } from "./AdminHomePage";
-import AdminQrPage from "./AdminQrPage";
-import AdminOcrSettings, { ADMIN_OCR_PATH } from "./AdminOcrSettings";
+import { deferredPage } from "../../ui/RetryableImport";
 
 export const routes: RouteObject[] = [
-  { path: PATHS.approverQueue, element: <QueuePage /> },
-  { path: PATHS.approverHistory, element: <HistoryPage /> },
-  { path: "/app/claims/:claimId", element: <ClaimPage /> },
-  { path: "/app/claims/:claimId/print", element: <PrintPage /> },
-  { path: PATHS.committeeDepartments, element: <CommitteePage /> },
-  { path: PATHS.adminQueue, element: <AdminQueuePage /> },
-  { path: PATHS.adminHome, element: <AdminHomePage /> },
-  { path: ADMIN_QR_PATH, element: <AdminQrPage /> },
-  { path: ADMIN_OCR_PATH, element: <AdminOcrSettings /> },
+  { path: PATHS.approverQueue, element: deferredPage(() => import("./QueuePage")) },
+  { path: PATHS.approverHistory, element: deferredPage(() => import("./HistoryPage")) },
+  { path: "/app/claims/:claimId", element: deferredPage(() => import("./ClaimPage")) },
+  { path: "/app/claims/:claimId/print", element: deferredPage(() => import("./PrintPage")) },
+  { path: PATHS.committeeDepartments, element: deferredPage(() => import("./CommitteePage")) },
+  { path: PATHS.adminQueue, element: deferredPage(() => import("./AdminQueuePage")) },
+  { path: PATHS.adminHome, element: deferredPage(() => import("./AdminHomePage")) },
+  { path: PATHS.adminQr, element: deferredPage(() => import("./AdminQrPage")) },
+  { path: PATHS.adminOcr, element: deferredPage(() => import("./AdminOcrSettings")) },
 ];

@@ -4,12 +4,7 @@ import { PATHS } from "@shared/urls";
 import "./errorTexts";
 import { LoginPage } from "./LoginPages";
 import { PasswordCompletePage, PasswordForgotPage, RegisterCompletePage, RegisterPage } from "./RegisterPages";
-import { MePage } from "./MePage";
-import { RegistrationsPage } from "./RegistrationsPage";
-import { AdminAccountsPage } from "./AdminAccountsPage";
-import { AdminAuditPage } from "./AdminAuditPage";
-import { PasswordSelfResetPage } from "./SelfResetPages";
-import { MustChangePage } from "./MustChangePage";
+import { deferredPage } from "../../ui/RetryableImport";
 
 export const routes: RouteObject[] = [
   { path: PATHS.login, element: <LoginPage /> },
@@ -18,10 +13,10 @@ export const routes: RouteObject[] = [
   { path: PATHS.registerComplete, element: <RegisterCompletePage /> },
   { path: PATHS.passwordForgot, element: <PasswordForgotPage /> },
   { path: PATHS.passwordComplete, element: <PasswordCompletePage /> },
-  { path: PATHS.me, element: <MePage /> },
-  { path: PATHS.registrations, element: <RegistrationsPage /> },
-  { path: PATHS.adminAccounts, element: <AdminAccountsPage /> },
-  { path: PATHS.adminAudit, element: <AdminAuditPage /> },
-  { path: PATHS.passwordSelfReset, element: <PasswordSelfResetPage /> },
-  { path: PATHS.passwordMustChange, element: <MustChangePage /> },
+  { path: PATHS.me, element: deferredPage(() => import("./MePage").then((m) => ({ default: m.MePage }))) },
+  { path: PATHS.registrations, element: deferredPage(() => import("./RegistrationsPage").then((m) => ({ default: m.RegistrationsPage }))) },
+  { path: PATHS.adminAccounts, element: deferredPage(() => import("./AdminAccountsPage").then((m) => ({ default: m.AdminAccountsPage }))) },
+  { path: PATHS.adminAudit, element: deferredPage(() => import("./AdminAuditPage").then((m) => ({ default: m.AdminAuditPage }))) },
+  { path: PATHS.passwordSelfReset, element: deferredPage(() => import("./SelfResetPages").then((m) => ({ default: m.PasswordSelfResetPage }))) },
+  { path: PATHS.passwordMustChange, element: deferredPage(() => import("./MustChangePage").then((m) => ({ default: m.MustChangePage }))) },
 ];

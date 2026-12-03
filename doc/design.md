@@ -3781,6 +3781,8 @@ Firebase·메일 서비스 설정은 17장의 순서대로 Claude가 한 단계�
 
 이 설계의 1차 리뷰와 재리뷰는 [성능 리뷰](history/reviews/2026-12-02-performance-design-review.md) 및 [재리뷰](history/reviews/2026-12-02-performance-design-re-review.md)에 보관한다. Hosting은 §3.2의 프리뷰 확인이 시행 조건이다. OCR 입력과 제출 스냅샷, 슬롯 발급 복구, 사전 준비, 링크 화면 복구는 35차 리뷰의 확정 조건을 반영했다. I1–I5는 구현 때, H1·H2는 Hosting 프리뷰에서 검증한다. 시범 수치·기기 가독성은 실측으로 판단한다. [35차 리뷰 결과](history/reviews/2026-12-02-codex-design-re-review-35.md)
 
+2026-12-02 PT 로컬 Chromium 첫 방문에서 동일한 Vite 빌드 옵션과 gzip 압축으로 기준 커밋 `b4f5370`과 비교했다. 담당자 화면을 필요할 때 불러오는 변경만 적용했을 때 새 작성 화면의 전송량은 11.6% 감소했다. Firestore와 Storage 초기화를 실제 사용 경로로 옮긴 뒤 `/`와 `/login`은 391,762 → 192,473바이트(50.9%), `/claim/new`는 413,075 → 218,287바이트(47.2%)로 감소했다. 이 측정은 외부 요청을 끊은 로컬 첫 방문의 JavaScript 전송량이다. 실기기 흐름 지연과 사전 준비 호출 비용은 개발 시범에서 별도로 측정한다.
+
 ---
 
 ## 17. Firebase 설정 안내 (구현하면서 단계별로 진행)

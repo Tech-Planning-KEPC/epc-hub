@@ -2,10 +2,9 @@
 import type { RouteObject } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import "./errorTexts";
-import FinanceCodesPage from "./FinanceCodesPage";
-import AdminCodesPage from "./AdminCodesPage";
+import { deferredPage } from "../../ui/RetryableImport";
 
 export const routes: RouteObject[] = [
-  { path: PATHS.financeCodes, element: <FinanceCodesPage /> },
-  { path: PATHS.adminCodes, element: <AdminCodesPage /> },
+  { path: PATHS.financeCodes, element: deferredPage(() => import("./FinanceCodesPage")) },
+  { path: PATHS.adminCodes, element: deferredPage(() => import("./AdminCodesPage")) },
 ];

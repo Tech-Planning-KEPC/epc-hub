@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { doc, getDocFromServer, type DocumentData } from "firebase/firestore";
 import { call } from "../../lib/api";
-import { firestore } from "../../lib/firebase";
+import { firestore } from "../../lib/firebaseFirestore";
 import { LIMITS } from "@shared/constants";
 import { Modal } from "./Modal";
 import type { AdminQueueResult, QueueItem, TargetView } from "./adminApi";

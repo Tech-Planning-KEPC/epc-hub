@@ -6,12 +6,10 @@ import { collection, getCountFromServer, query, where } from "firebase/firestore
 import { PATHS } from "@shared/urls";
 import { StaffLayout } from "../../components/StaffLayout";
 import { call } from "../../lib/api";
-import { firestore } from "../../lib/firebase";
+import { firestore } from "../../lib/firebaseFirestore";
 import { Icon, Notice, PageTitle, Skeleton, type IconName } from "../../ui";
 import type { AdminQueueResult } from "./adminApi";
-import { ADMIN_OCR_PATH } from "./AdminOcrSettings";
 
-export const ADMIN_QR_PATH = "/admin/qr";
 
 interface Counts {
   queue: number | null;
@@ -105,8 +103,8 @@ export default function AdminHomePage() {
           <Tile to={PATHS.adminMail} icon="mail" label="메일 설정" />
           <Tile to={PATHS.adminMailJobs} icon="alert" label="메일 발송 실패" />
           <Tile to={PATHS.adminAudit} icon="list" label="감사 기록" />
-          <Tile to={ADMIN_OCR_PATH} icon="camera" label="영수증 자동 읽기" />
-          <Tile to={ADMIN_QR_PATH} icon="image" label="청구서 작성 QR 코드" />
+          <Tile to={PATHS.adminOcr} icon="camera" label="영수증 자동 읽기" />
+          <Tile to={PATHS.adminQr} icon="image" label="청구서 작성 QR 코드" />
         </nav>
       </main>
     </StaffLayout>

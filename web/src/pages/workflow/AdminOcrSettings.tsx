@@ -12,7 +12,6 @@ import { registerErrorTexts } from "../../lib/errors";
 import { useReauth } from "../mail/Reauth";
 import { PageTitle } from "../../ui";
 
-export const ADMIN_OCR_PATH = "/admin/ocr";
 
 registerErrorTexts({
   ocr_daily_limit_too_high: "하루 한도는 1,000번을 넘을 수 없습니다.",

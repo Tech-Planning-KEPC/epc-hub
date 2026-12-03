@@ -1,5 +1,3 @@
-import { ref, uploadBytesResumable } from "firebase/storage";
-import { storage } from "../../../lib/firebase";
 // Receipt uploads reserve a create-only slot; the request ID recovers an allocation whose response was lost.
 import { ApiError, call } from "../../../lib/api";
 import { finishTiming, startTiming } from "../../../lib/performance";
@@ -59,6 +57,9 @@ export async function uploadReceiptFile(draftId: string, file: File, options: {
   progress: (percent: number) => void;
 }): Promise<Uploaded> {
   const { signal } = options;
+  const storageSdk = import("../../../lib/firebaseStorage");
+  // A preparation or slot refusal can complete before the SDK download.
+  void storageSdk.catch(() => undefined);
   const { blob, contentType } = await prepareFile(file);
   if (signal.aborted) throw new DOMException("Upload cancelled", "AbortError");
   const request = { draftId, sizeBytes: blob.size, contentType, requestId: crypto.randomUUID() };
@@ -77,6 +78,7 @@ export async function uploadReceiptFile(draftId: string, file: File, options: {
   }
   options.allocated(slot.slotId);
   if (slot.status !== "open") throw new Error("upload_slot_unavailable");
+  const { ref, uploadBytesResumable, storage } = await storageSdk;
   const transferStart = startTiming();
   if (signal.aborted) throw new DOMException("Upload cancelled", "AbortError");
 

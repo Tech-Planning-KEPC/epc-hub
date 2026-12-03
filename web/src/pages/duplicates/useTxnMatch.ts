@@ -3,7 +3,7 @@
 // two display facts: "같은 영수증으로 보임" (high, judged in a mode that allows display) and "낮음"으로 통과.
 import { useEffect, useState } from "react";
 import { doc, getDoc } from "firebase/firestore";
-import { firestore } from "../../lib/firebase";
+import { firestore } from "../../lib/firebaseFirestore";
 import { useSession } from "../../lib/session";
 
 export interface TxnView {

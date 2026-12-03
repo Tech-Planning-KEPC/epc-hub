@@ -9,7 +9,7 @@ import { PATHS } from "@shared/urls";
 import { StaffLayout } from "../../components/StaffLayout";
 import { useSession } from "../../lib/session";
 import { call } from "../../lib/api";
-import { firestore } from "../../lib/firebase";
+import { firestore } from "../../lib/firebaseFirestore";
 import { fetchReceiptUrl, type ReceiptUrl } from "./receipts";
 import { PdfPages } from "./PdfPages";
 import { useClaim } from "./useClaims";

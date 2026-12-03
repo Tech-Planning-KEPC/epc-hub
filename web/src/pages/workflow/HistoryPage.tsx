@@ -6,7 +6,7 @@ import { collection, getDocs } from "firebase/firestore";
 import { CLAIM_STATUSES, type ClaimStatus } from "@shared/constants";
 import { StaffLayout } from "../../components/StaffLayout";
 import { useSession } from "../../lib/session";
-import { firestore } from "../../lib/firebase";
+import { firestore } from "../../lib/firebaseFirestore";
 import { ClaimList } from "./ClaimList";
 import { STATUS_LABEL } from "./format";
 import { pacificDayStartMs, useClaimList, useClaimSearch, type ClaimSearch, type ListSpec } from "./useClaims";

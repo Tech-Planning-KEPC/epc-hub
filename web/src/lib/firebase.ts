@@ -2,9 +2,7 @@
 import { initializeApp } from "firebase/app";
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-check";
 import { connectAuthEmulator, getAuth } from "firebase/auth";
-import { connectFirestoreEmulator, getFirestore } from "firebase/firestore";
 import { connectFunctionsEmulator, getFunctions } from "firebase/functions";
-import { connectStorageEmulator, getStorage } from "firebase/storage";
 import { REGION } from "@shared/constants";
 
 const configs: Record<string, object> = {
@@ -23,18 +21,21 @@ const projectId = import.meta.env.VITE_FIREBASE_PROJECT ?? "epc-claims-dev";
 const demoConfig = (id: string) => ({ apiKey: "demo-api-key", authDomain: `${id}.firebaseapp.com`, projectId: id, storageBucket: `${id}.appspot.com`, appId: "demo-app" });
 export const app = initializeApp(configs[projectId] ?? (projectId.startsWith("demo-") ? demoConfig(projectId) : configs["epc-claims-dev"]));
 export const auth = getAuth(app);
-export const firestore = getFirestore(app);
 export const functions = getFunctions(app, REGION);
-export const storage = getStorage(app);
 
-if (import.meta.env.VITE_USE_EMULATORS === "true") {
-  const env = import.meta.env;
-  const host = env.VITE_EMU_HOST || "127.0.0.1";
-  const port = (v: string | undefined, d: number) => Number(v) || d;
-  connectAuthEmulator(auth, `http://${host}:${port(env.VITE_EMU_AUTH_PORT, 9099)}`, { disableWarnings: true });
-  connectFirestoreEmulator(firestore, host, port(env.VITE_EMU_FIRESTORE_PORT, 8080));
-  connectFunctionsEmulator(functions, host, port(env.VITE_EMU_FUNCTIONS_PORT, 5001));
-  connectStorageEmulator(storage, host, port(env.VITE_EMU_STORAGE_PORT, 9199));
+const env = import.meta.env;
+const emulatorPort = (v: string | undefined, fallback: number) => Number(v) || fallback;
+export const emulators = env.VITE_USE_EMULATORS === "true" ? {
+  host: env.VITE_EMU_HOST || "127.0.0.1",
+  authPort: emulatorPort(env.VITE_EMU_AUTH_PORT, 9099),
+  functionsPort: emulatorPort(env.VITE_EMU_FUNCTIONS_PORT, 5001),
+  firestorePort: emulatorPort(env.VITE_EMU_FIRESTORE_PORT, 8080),
+  storagePort: emulatorPort(env.VITE_EMU_STORAGE_PORT, 9199),
+} : null;
+
+if (emulators) {
+  connectAuthEmulator(auth, `http://${emulators.host}:${emulators.authPort}`, { disableWarnings: true });
+  connectFunctionsEmulator(functions, emulators.host, emulators.functionsPort);
 }
 
 /**

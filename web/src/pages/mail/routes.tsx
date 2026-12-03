@@ -2,12 +2,10 @@
 import type { RouteObject } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import "./errors";
-import MailSettingsPage from "./MailSettingsPage";
-import MailConfirmPage from "./MailConfirmPage";
-import MailJobsPage from "./MailJobsPage";
+import { deferredPage } from "../../ui/RetryableImport";
 
 export const routes: RouteObject[] = [
-  { path: PATHS.adminMail, element: <MailSettingsPage /> },
-  { path: PATHS.adminMailConfirm, element: <MailConfirmPage /> },
-  { path: PATHS.adminMailJobs, element: <MailJobsPage /> },
+  { path: PATHS.adminMail, element: deferredPage(() => import("./MailSettingsPage")) },
+  { path: PATHS.adminMailConfirm, element: deferredPage(() => import("./MailConfirmPage"), true) },
+  { path: PATHS.adminMailJobs, element: deferredPage(() => import("./MailJobsPage")) },
 ];

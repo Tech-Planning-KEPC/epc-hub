@@ -27,6 +27,7 @@ export const PATHS = {
   financeAliases: "/finance/aliases",
   financeDuplicates: (claimId: string) => `/finance/claims/${encodeURIComponent(claimId)}/duplicates`,
   adminHome: "/admin",
+  adminOcr: "/admin/ocr",
   adminQr: "/admin/qr",
   adminAccounts: "/admin/accounts",
   adminCodes: "/admin/codes",

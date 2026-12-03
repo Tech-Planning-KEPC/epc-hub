@@ -15,7 +15,7 @@ import {
   type QueryConstraint,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
-import { firestore } from "../../lib/firebase";
+import { firestore } from "../../lib/firebaseFirestore";
 import type { ClaimStatus } from "@shared/constants";
 import type { WorkflowClaim } from "./format";
 
