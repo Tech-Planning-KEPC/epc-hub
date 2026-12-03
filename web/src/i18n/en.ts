@@ -98,6 +98,8 @@ export const en: Record<MsgKey, string> = {
   "new.codesLoading": "Loading categories…",
   "new.codesError": "Couldn't load the categories.",
   "new.prefilled": "Filled in from your last claim",
+  "new.prefillLoading": "Checking your previous claim…",
+  "new.prefillUnavailable": "We couldn’t load your previous claim. Please fill in the form below.",
   "new.clear": "Clear",
   "new.submit": "Submit",
   "new.done": "Submitted",

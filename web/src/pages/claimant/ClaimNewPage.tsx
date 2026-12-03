@@ -4,8 +4,7 @@
 // separately and never blocks the email step. The 공용 기기 box sits in the "이 기기 설정" line under the email field
 // and never changes the step by itself.
 // After the email is verified (code, or this browser's remembered device, 10.3 Q53):
-//   - the text saved on this device for that same email (7 days) is restored; then the last claim's values fill whatever is still empty
-//     filled into the empty fields (getClaimantPrefill, 8.1 Q52) with "지난 청구 정보로 채웠어요 [지우기]".
+//   - restore same-email text saved for seven days, then fill empty fields from the last claim before showing the form.
 //   - prefilled personal fields are never saved on the device; late prefill answers are dropped after an email
 //     change, [지우기], a 공용 기기 change or leaving the screen.
 //   - device_verification_lost (remembered device forgotten/expired) or a public-device switch that cleared a device
@@ -46,7 +45,7 @@ import { useT, type MsgKey } from "../../i18n";
 
 type NewReview = ReviewSnapshot & { payeeKey: string | null };
 
-type Step = "email" | "blocked" | "form" | "review" | "done";
+type Step = "email" | "preparing-form" | "blocked" | "form" | "review" | "done";
 
 /** The remembered-device verification of this draft no longer holds (10.3 28차 F2): verify by code again. */
 const isLost = (e: unknown) => e instanceof ApiError && (e.reason === "device_verification_lost" || e.reason === "email_not_verified");
@@ -103,26 +102,13 @@ export default function ClaimNewPage() {
   const reviewedAt = useRef<number | null>(null);
   const submitting = useRef(false);
   const lastWarm = useRef<number | null>(null);
-  const pendingPrefill = useRef<{ value: ClaimantPrefill; generation: number } | null>(null);
-
   function selectReview(next: NewReview | null) {
     reviewRef.current = next;
     setReview(next);
   }
 
-  function applyPendingPrefill() {
-    const pending = pendingPrefill.current;
-    pendingPrefill.current = null;
-    if (!pending || pending.generation !== prefillGen.current) return;
-    const { form: next, filled } = applyPrefill(formRef.current, pending.value);
-    if (!hasSnapshot(filled)) return;
-    setForm(next);
-    setPrefilled((prev) => mergeSnapshots(prev, filled));
-  }
-
   function backToForm() {
     selectReview(null);
-    applyPendingPrefill();
     setStep("form");
   }
 
@@ -171,7 +157,7 @@ export default function ClaimNewPage() {
   // 작성 중인 글 내용만 기기에 임시 저장 (7일, 확인된 이메일 기준). 지난 청구에서 채운 개인 정보는 넣지 않는다.
   // 공용 기기 모드에서는 아무것도 저장하지 않는다.
   useEffect(() => {
-    if (!email || publicDevice || step === "done") return;
+    if (!email || publicDevice || (step !== "form" && step !== "review")) return;
     saveFormText(email, textOnly(forStorage(form, prefilled)));
   }, [form, prefilled, publicDevice, step, email]);
 
@@ -202,22 +188,10 @@ export default function ClaimNewPage() {
       .catch(() => undefined);
   }
 
-  function loadPrefill(gen: number) {
-    if (!draftId) return;
-    call<{ prefill: ClaimantPrefill | null }>("getClaimantPrefill", { draftId })
-      .then((r) => {
-        if (gen !== prefillGen.current || !r.prefill) return;
-        pendingPrefill.current = { value: r.prefill, generation: gen };
-        if (!reviewRef.current) applyPendingPrefill();
-      })
-      .catch((e) => {
-        // Errors are silent (nothing is filled), except a lost device verification: back to the code.
-        if (gen === prefillGen.current && isLost(e)) backToCode("lost");
-      });
-  }
-
   async function onVerified(res: EmailVerifiedResult) {
-    const round = roundRef.current;
+    if (!draftId) return;
+    const started = startTiming();
+    setStep("preparing-form");
     prefillGen.current++;
     const gen = prefillGen.current;
     let base = formRef.current;
@@ -236,41 +210,61 @@ export default function ClaimNewPage() {
       }
     }
     everVerified.current = true;
-    setForm(base);
-    setPrefilled(snap);
     setEmail(res.email);
     setReverify(null);
-    let blocked = false;
-    try {
-      blocked = (await call<{ blocked: boolean }>("checkClaimantEligibility", { draftId })).blocked;
-    } catch (e) {
-      if (isLost(e) && round === roundRef.current) return backToCode("lost");
-      // otherwise the server checks again at submit
-    }
-    if (round !== roundRef.current) return;
+    const requestPrefill = () => Promise.allSettled([
+      call<{ prefill: ClaimantPrefill | null }>("getClaimantPrefill", { draftId }).finally(() => finishTiming("claim-prefill", started)),
+    ]);
     const frozen = reviewRef.current;
-    if (!blocked && frozen && draftId) {
+    const prefillRequest = frozen ? null : requestPrefill();
+    const [eligibility] = await Promise.allSettled([call<{ blocked: boolean }>("checkClaimantEligibility", { draftId })]);
+    if (gen !== prefillGen.current) return;
+    if (eligibility.status === "rejected" && isLost(eligibility.reason)) return backToCode("lost");
+    if (eligibility.status === "fulfilled" && eligibility.value.blocked) {
+      selectReview(null);
+      setStep("blocked");
+      return;
+    }
+
+    if (frozen) {
       try {
         const attachments = await getAttachmentState(draftId);
-        if (round !== roundRef.current) return;
+        if (gen !== prefillGen.current) return;
         const rebound = rebindReview(frozen, attachments);
         if (rebound) {
           selectReview(rebound);
           setStep("review");
-          loadPrefill(gen);
           return;
         }
-        setNotice("form.attachmentMismatch");
       } catch (e) {
-        if (round !== roundRef.current) return;
+        if (gen !== prefillGen.current) return;
         if (isLost(e)) return backToCode("lost");
-        setNotice("form.attachmentMismatch");
       }
+      setNotice("form.attachmentMismatch");
+    }
+
+    const [lastClaim] = await (prefillRequest ?? requestPrefill());
+    if (gen !== prefillGen.current) return;
+    if (lastClaim.status === "rejected" && isLost(lastClaim.reason)) return backToCode("lost");
+    const prefill = lastClaim.status === "fulfilled" ? lastClaim.value.prefill : null;
+    if (prefill?.committeeCode && codesState === "loading") {
+      // Share the request started on page entry so a preselected category already has its options on first render.
+      await loadPublicCodes().catch(() => undefined);
+      if (gen !== prefillGen.current) return;
+    }
+    if (prefill) {
+      const { form: filledForm, filled } = applyPrefill(base, prefill);
+      base = filledForm;
+      if (hasSnapshot(filled)) snap = mergeSnapshots(snap, filled);
+    } else if (!frozen && lastClaim.status === "rejected") {
+      setNotice("new.prefillUnavailable");
     }
     selectReview(null);
-    setStep(blocked ? "blocked" : "form");
-    // Prefill fills only empty fields, so it also completes a restored text-only save (personal fields are never saved).
-    if (!blocked) loadPrefill(gen);
+    setForm(base);
+    setPrefilled(snap);
+    finishTiming("claim-form-ready", started);
+    setStep("form");
+    window.scrollTo({ top: 0 });
   }
 
   function clearPrefilled() {
@@ -381,6 +375,7 @@ export default function ClaimNewPage() {
             />
           </>
         )}
+        {step === "preparing-form" && <Notice tone="info" live>{t("new.prefillLoading")}</Notice>}
         {draftId && step === "blocked" && <BlockedNotice draftId={draftId} />}
         {notice && step === "form" && <Notice tone="warn">{t(notice)}</Notice>}
         {step === "form" && codesState !== "ok" && (
@@ -396,7 +391,7 @@ export default function ClaimNewPage() {
           </Notice>
         )}
         {/* Kept mounted (hidden) on the review step so auto-read and own-claim state survive [고치기]. */}
-        {draftId && (step === "form" || step === "review" || (step === "email" && review)) && (
+        {draftId && (step === "form" || step === "review" || ((step === "email" || step === "preparing-form") && review)) && (
           <div hidden={step !== "form"}>
             <ClaimForm
               draftId={draftId}

@@ -98,6 +98,8 @@ export const ko = {
   "new.codesLoading": "분류 목록을 불러오는 중입니다…",
   "new.codesError": "분류 목록을 불러오지 못했습니다.",
   "new.prefilled": "지난 청구 정보로 채웠어요",
+  "new.prefillLoading": "지난 청구 정보를 확인하는 중입니다…",
+  "new.prefillUnavailable": "지난 청구 정보를 불러오지 못했습니다. 아래에 직접 입력해 주세요.",
   "new.clear": "지우기",
   "new.submit": "제출하기",
   "new.done": "제출했습니다",

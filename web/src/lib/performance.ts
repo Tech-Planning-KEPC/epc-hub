@@ -4,6 +4,7 @@ const isPilot = import.meta.env.DEV || import.meta.env.MODE === "dev";
 type Stage =
   | "login-id" | "login-auth" | "login-account" | "login-staff-screen" | "login-first-list"
   | "review-to-submit" | "claim-submit" | "claim-resubmit"
+  | "claim-prefill" | "claim-form-ready"
   | "camera-picker" | "photo-preview" | "photo-decode" | "photo-corners" | "photo-export"
   | "receipt-hash" | "upload-slot" | "receipt-transfer" | "receipt-ocr";
 

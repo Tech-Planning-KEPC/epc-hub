@@ -5,7 +5,9 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { clearRateLimits, db } from "../helpers/admin";
 import { claimantEmailCode } from "../helpers/mail";
-import { uniqueEmail } from "../helpers/claimant";
+import { pastDate, randomAmount, randomMerchant, submitNewClaim, uniqueEmail } from "../helpers/claimant";
+import { COMMITTEE } from "../helpers/accounts";
+import { receiptJpeg } from "../helpers/images";
 
 test.beforeEach(async () => clearRateLimits());
 
@@ -13,6 +15,40 @@ const CREATE_DRAFT = "**/createDraft";
 const emailBox = (page: Page) => page.locator(".card", { has: page.getByRole("heading", { name: "이메일 확인" }) });
 const sendButton = (page: Page) => emailBox(page).getByRole("button", { name: /준비 중…|확인 코드 받기|코드 다시 받기/ });
 const publicSwitch = (page: Page) => page.getByRole("checkbox", { name: /공용 기기/ });
+
+test("returning claimants see the previous department and name before the form becomes editable", async ({ page }) => {
+  const email = uniqueEmail("prefill-ready");
+  await submitNewClaim(page, {
+    email, committee: COMMITTEE.code, dept: COMMITTEE.deptCode,
+    receipts: [{ file: await receiptJpeg("prefill-ready"), date: pastDate(5), merchant: randomMerchant("Costco"), amount: randomAmount(), itemCode: COMMITTEE.itemCode, description: "이전 청구" }],
+    claimant: { nameKo: "미리채움 시험", nameEn: "PREFILL FIXTURE", phone: "213-555-0164" },
+  });
+
+  let release!: () => void;
+  const prefillGate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/getClaimantPrefill", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await prefillGate;
+    await route.continue();
+  });
+  await page.goto("/claim/new");
+  await page.locator("#cl-email").fill(email);
+  const requested = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/getClaimantPrefill"));
+  const eligible = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/checkClaimantEligibility"));
+  try {
+    await sendButton(page).click();
+    await Promise.all([requested, eligible]);
+    await expect(page.getByRole("status")).toHaveText("지난 청구 정보를 확인하는 중입니다…");
+    await expect(page.locator("#cl-committee")).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(page.locator("#cl-committee")).toHaveValue(COMMITTEE.code);
+  await expect(page.locator("#cl-dept")).toHaveValue(COMMITTEE.deptCode);
+  await expect(page.locator("#cl-nameko")).toHaveValue("미리채움 시험");
+  await expect(page.getByText("지난 청구 정보로 채웠어요")).toBeVisible();
+  await expect(page.locator("#cl-code")).toHaveCount(0);
+});
 
 /** Finish the email step WITHOUT touching the public-device switch, and land on the form. */
 async function verifyAndReachForm(page: Page, email: string) {

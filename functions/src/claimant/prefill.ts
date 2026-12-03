@@ -16,7 +16,8 @@ import { clientIp, requireAnonymous } from "../lib/session";
 import { precondition } from "../lib/errors";
 import { hitLimits } from "../lib/rateLimit";
 import { DRAFT_KINDS, draftIdSchema, draftRef, checkDraft, recheckDeviceVerification, requireVerified } from "./drafts";
-import { orgUsable } from "./pipeline";
+import { orgUsable } from "../claims/common";
+import { isDevProject } from "../lib/env";
 
 /** Verification must be younger than this (10.3: 확인 후 30분 이내). */
 export const PREFILL_VERIFY_WINDOW_MS = 30 * 60_000;
@@ -49,6 +50,7 @@ const addr = (a: MailingAddress | null | undefined): PrefillAddress | null =>
 export const getClaimantPrefillDef = defineCallable(
   { schema: z.object({ draftId: draftIdSchema }) },
   async ({ draftId }, req): Promise<{ prefill: ClaimantPrefill | null }> => {
+    const started = performance.now();
     const { uid } = requireAnonymous(req);
     const draft = checkDraft(await draftRef(draftId).get(), uid, DRAFT_KINDS.prefill);
     if (draft.status !== "open") precondition("draft_submitted");
@@ -56,17 +58,17 @@ export const getClaimantPrefillDef = defineCallable(
     const age = Date.now() - draft.emailVerifiedAt!.toMillis();
     if (age < 0 || age >= PREFILL_VERIFY_WINDOW_MS) precondition("verification_expired");
     // 10.3: email key / IP / anonymous session, 20 per hour each, counted apart from code sending and the list.
-    await hitLimits(
-      [
+    await Promise.all([
+      hitLimits([
         { key: `prefill:email:${emailKey}`, max: 20, windowSeconds: 3600 },
         { key: `prefill:ip:${clientIp(req)}`, max: 20, windowSeconds: 3600 },
         { key: `prefill:uid:${uid}`, max: 20, windowSeconds: 3600 },
-      ],
-      "prefill_rate_limited",
-    );
-    // 28차 F2: a remembered-device verification is re-checked right before anything is read or answered.
-    await recheckDeviceVerification(draft);
+      ], "prefill_rate_limited"),
+      // Both checks must pass before reading the claim or its contact document (28차 F2).
+      recheckDeviceVerification(draft),
+    ]);
 
+    const authorized = performance.now();
     const since = Timestamp.fromMillis(Date.now() - PREFILL_LOOKBACK_MS);
     const snap = await db
       .collection("claims")
@@ -75,13 +77,19 @@ export const getClaimantPrefillDef = defineCallable(
       .orderBy("submittedAt", "desc")
       .orderBy(FieldPath.documentId(), "desc")
       .limit(1)
+      .select("committeeCode", "departmentCode", "claimant.nameKo", "claimant.nameEn", "claimant.delivery", "payee.nameEn")
       .get();
+    const found = performance.now();
+    const timing = () => isDevProject() ? {
+      authorizationMs: Math.round(authorized - started), lookupMs: Math.round(found - authorized),
+      totalMs: Math.round(performance.now() - started),
+    } : {};
     if (snap.empty) {
-      logger.info("getClaimantPrefill", { result: "none" });
+      logger.info("getClaimantPrefill", { result: "none", ...timing() });
       return { prefill: null };
     }
     const claimSnap = snap.docs[0];
-    const claim = claimSnap.data() as Claim;
+    const claim = claimSnap.data() as Pick<Claim, "committeeCode" | "departmentCode" | "claimant" | "payee">;
     const [contactSnap, deptSnap, committeeSnap] = await db.getAll(
       db.doc(`claims/${claimSnap.id}/private/contact`),
       db.doc(`departments/${claim.departmentCode}`),
@@ -108,7 +116,7 @@ export const getClaimantPrefillDef = defineCallable(
       payeeDiffers: !!payee,
       payee,
     };
-    logger.info("getClaimantPrefill", { result: "found" });
+    logger.info("getClaimantPrefill", { result: "found", ...timing() });
     return { prefill };
   },
 );
