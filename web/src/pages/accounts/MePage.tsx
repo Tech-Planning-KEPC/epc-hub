@@ -12,6 +12,7 @@ import { ErrorLine, NewPasswordFlow, isCancelled, useReauth, type FlowResult } f
 import { ACCOUNT_TYPE_TEXT, fmtTime, messageOf } from "./flows";
 import { Field, InlineField, LinkButton, PageTitle } from "../../ui";
 import { SignatureLibraryPanel } from "../signatures/SignatureLibraryPanel";
+import { approvalReturnTarget } from "../signatures/api";
 
 interface MyEmail {
   emailId: string;
@@ -523,7 +524,7 @@ function LoginMailCheck({ me, prompt, onDone, onLater }: { me: MeInfo; prompt: b
 export function MePage() {
   const { account, user } = useSession();
   const nav = useNavigate();
-  const loc = useLocation() as { state?: { loginMailPrompt?: boolean; from?: string; returnToApproval?: string; showSignatures?: boolean } };
+  const loc = useLocation() as { state?: { loginMailPrompt?: boolean; from?: string; returnToApproval?: string; showSignatures?: boolean; registerForApproval?: unknown } };
   const signatureSection = useRef<HTMLDivElement>(null);
   const [me, setMe] = useState<MeInfo | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -535,6 +536,9 @@ export function MePage() {
   const prompt = !!loc.state?.loginMailPrompt;
   const canUseSignature = account?.status === "active" && (account.accountType === "dept" || account.accountType === "chair");
   const approvalPath = loc.state?.returnToApproval;
+  const target = approvalReturnTarget(loc.state?.registerForApproval);
+  const registerForApproval = target && target.accountId === account?.accountId && target.holderRound === account.holderRound
+    ? target : null;
   useEffect(() => {
     if (loc.state?.showSignatures && canUseSignature) signatureSection.current?.scrollIntoView();
   }, [loc.state?.showSignatures, canUseSignature]);
@@ -571,7 +575,10 @@ export function MePage() {
         <Profile key={account?.accountId} me={me} />
         <LoginAlias reloadKey={reloadKey} />
         <NotifyEmails reloadKey={reloadKey} onChanged={() => void loadMe()} />
-        {canUseSignature && <div ref={signatureSection}><SignatureLibraryPanel key={user?.uid} /></div>}
+        {canUseSignature && <div ref={signatureSection}><SignatureLibraryPanel key={user?.uid} registerForApproval={!!registerForApproval}
+          onReturnToApproval={registerForApproval ? () => nav(PATHS.approverClaim(registerForApproval.claimId), {
+            replace: true, state: { resumeSignatureApproval: registerForApproval },
+          }) : undefined} /></div>}
         <ChangePassword />
         </div>
       </main>

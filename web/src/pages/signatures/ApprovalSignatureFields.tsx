@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import { Button, Notice } from "../../ui";
-import { loadSignatureLibrary, pngDataUrl, type SignatureItem, type SignatureSource } from "./api";
+import { loadSignatureLibrary, pngDataUrl, type ApprovalReturnTarget, type SignatureItem, type SignatureSource } from "./api";
 import { SignatureCanvas } from "./SignatureCanvas";
 
-export default function ApprovalSignatureFields({ claimPath, disabled, onChoice }: {
+export default function ApprovalSignatureFields({ claimPath, returnTarget, disabled, onChoice }: {
   claimPath: string;
+  returnTarget: ApprovalReturnTarget | null;
   disabled: boolean;
   onChoice: (source: SignatureSource | null) => void;
 }) {
@@ -16,20 +17,29 @@ export default function ApprovalSignatureFields({ claimPath, disabled, onChoice 
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
-    if (kind !== "saved") return;
     let active = true;
     loadSignatureLibrary().then((result) => { if (active) setItems(result.items); })
       .catch(() => { if (active) setError(true); });
     return () => { active = false; };
-  }, [kind, retry]);
+  }, [retry]);
 
   function choose(next: "direct" | "saved") {
     setKind(next);
-    setItems(null);
     setSelected("");
-    setError(false);
     onChoice(null);
   }
+
+  if (error) return <Notice tone="error" live>
+    저장된 서명을 불러오지 못했습니다.{" "}
+    <Button variant="text" onClick={() => { setError(false); setRetry((n) => n + 1); }} disabled={disabled}>다시 시도</Button>
+  </Notice>;
+  if (items === null) return <p role="status">저장된 서명을 불러오는 중…</p>;
+  if (items.length === 0) return <div className="stack">
+    <p>승인하려면 먼저 내 서명에 서명을 등록해 주세요.</p>
+    {!disabled && <Link to={PATHS.me} state={{ returnToApproval: claimPath, registerForApproval: returnTarget, showSignatures: true }}>
+      서명 등록하기
+    </Link>}
+  </div>;
 
   return <div className="stack">
     <fieldset className="signature-selection" disabled={disabled}>
@@ -42,12 +52,7 @@ export default function ApprovalSignatureFields({ claimPath, disabled, onChoice 
       <SignatureCanvas disabled={disabled} onChange={(pngBase64) => onChoice(pngBase64 ? { kind: "direct", pngBase64 } : null)} />
     </>}
     {kind === "saved" && <>
-      {error && <Notice tone="error" live>저장된 서명을 불러오지 못했습니다. 직접 서명할 수 있습니다.{" "}
-        <Button variant="text" onClick={() => { setError(false); setRetry((n) => n + 1); }} disabled={disabled}>다시 시도</Button>
-      </Notice>}
-      {items === null && !error && <p role="status">저장된 서명을 불러오는 중…</p>}
-      {items?.length === 0 && <p>저장된 서명이 없습니다. 직접 서명하거나 내 정보에서 추가해 주세요.</p>}
-      {!!items?.length && <fieldset className="signature-selection" disabled={disabled}>
+      <fieldset className="signature-selection" disabled={disabled}>
         <legend>사용할 서명 선택</legend>
         {items.map((item, index) => <label key={item.signatureId}>
           <input type="radio" name="approval-saved-signature" checked={selected === item.signatureId} onChange={() => {
@@ -57,7 +62,7 @@ export default function ApprovalSignatureFields({ claimPath, disabled, onChoice 
           <span>{item.alias ?? `서명 ${index + 1}`}</span>
           <img className="signature-preview" src={pngDataUrl(item.pngBase64)} alt="" />
         </label>)}
-      </fieldset>}
+      </fieldset>
       {!disabled && <Link to={PATHS.me} state={{ returnToApproval: claimPath, showSignatures: true }}>저장된 서명 관리</Link>}
     </>}
   </div>;

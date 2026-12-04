@@ -8,7 +8,7 @@ import { login, newActor, openFromQueue } from "../helpers/staff";
 
 const modeDoc = () => db.doc("settings/signature");
 const signatureFunctions = [
-  "getClaimApprovalMode", "prepareClaimApproval", "prepareUnsignedClaimApproval", "approveClaim",
+  "getClaimApprovalMode", "getClaimApprovalResume", "prepareClaimApproval", "prepareUnsignedClaimApproval", "approveClaim",
   "getClaimApprovalProofs", "listMySignatures", "saveMySignature", "deleteMySignature",
   "setClaimApprovalMode", "configureSignatureAi",
 ];
@@ -48,6 +48,30 @@ async function draw(page: Page) {
   await page.mouse.up();
 }
 
+async function clearLeaderLibrary() {
+  const account = db.doc(`users/${ACCOUNTS.leader.accountId}`);
+  const holder = account.collection("holders").doc(String((await account.get()).get("holderRound")));
+  const batch = db.batch();
+  for (const item of (await holder.collection("signatureLibrary").get()).docs) batch.delete(item.ref);
+  batch.delete(holder.collection("signatureCounts").doc("current"));
+  await batch.commit();
+}
+
+async function registerFromApproval(leader: Page) {
+  await leader.locator(".wf-detail-actions").getByRole("button", { name: "승인", exact: true }).click();
+  const dialog = leader.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: "승인 내용 확인" })).toBeDisabled();
+  await expect(dialog.getByLabel("직접 서명", { exact: true })).toHaveCount(0);
+  await dialog.getByRole("link", { name: "서명 등록하기" }).click();
+  await leader.getByRole("button", { name: "화면에 서명", exact: true }).click();
+  await draw(leader);
+  const library = leader.getByRole("region", { name: "내 서명" });
+  await expect(library.getByRole("img", { name: "저장할 서명 미리보기" })).toHaveCount(0);
+  await leader.getByLabel("별칭 (선택)").fill("첫 등록 서명");
+  await library.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(library.getByRole("img", { name: "저장한 서명", exact: true })).toHaveCount(1);
+}
+
 let signatureSettings: FirebaseFirestore.DocumentData | undefined;
 test.beforeEach(async () => {
   signatureSettings = (await modeDoc().get()).data();
@@ -60,14 +84,18 @@ test.afterEach(async () => {
 
 test("부장은 손으로 서명하고 위원장은 저장본으로 승인하며 재정부는 증빙을 확인한다", async ({ page, browser }, info) => {
   await setMode("required", 101);
+  await clearLeaderLibrary();
   const { claimNo, claimId } = await submit(page, `q70-${info.project.name}`);
 
   const dept = await newActor(browser, info);
   await withEmulatorAppCheck(dept, signatureFunctions);
   await login(dept, ACCOUNTS.leader);
   await openFromQueue(dept, claimNo);
-  await dept.locator(".wf-detail-actions").getByRole("button", { name: "승인", exact: true }).click();
+  await registerFromApproval(dept);
+  await dept.getByRole("button", { name: "청구서로 돌아가 승인 계속" }).click();
   const deptDialog = dept.getByRole("dialog");
+  await expect(deptDialog).toBeVisible();
+  expect((await getClaim(claimId)).status).toBe("dept_review");
   await deptDialog.getByLabel("직접 서명", { exact: true }).check();
   await draw(dept);
   await deptDialog.getByRole("button", { name: "승인 내용 확인" }).click();
@@ -109,6 +137,25 @@ test("부장은 손으로 서명하고 위원장은 저장본으로 승인하며
   const proof = await db.collection(`claims/${claimId}/approvalProofs`).get();
   expect(proof.size).toBe(2);
   for (const item of proof.docs) expect(item.get("png")).toBeTruthy();
+});
+
+test("서명 등록 사이에 배정 버전이 바뀌면 예전 승인 창을 다시 열지 않는다", async ({ page, browser }, info) => {
+  await setMode("required", 301);
+  await clearLeaderLibrary();
+  const { claimNo, claimId } = await submit(page, `q72-stale-${info.project.name}`);
+  const leader = await newActor(browser, info);
+  await withEmulatorAppCheck(leader, signatureFunctions);
+  await login(leader, ACCOUNTS.leader);
+  await openFromQueue(leader, claimNo);
+  await registerFromApproval(leader);
+
+  const claim = await getClaim(claimId);
+  await db.doc(`claims/${claimId}`).update({ assignmentVersion: (claim.assignmentVersion ?? 0) + 1 });
+  await leader.getByRole("button", { name: "청구서로 돌아가 승인 계속" }).click();
+  await expect(leader.getByRole("heading", { name: claimNo })).toBeVisible();
+  await expect(leader.getByText(/승인 준비가 만료되었거나 청구가 바뀌었습니다|청구 상태나 담당자가 변경되었습니다|청구가 바뀌었습니다/)).toBeVisible();
+  await expect(leader.getByRole("dialog")).toHaveCount(0);
+  expect((await getClaim(claimId)).status).toBe("dept_review");
 });
 
 test("장애 모드에서는 별도의 서명 없는 승인과 이력 표시를 사용한다", async ({ page, browser }, info) => {

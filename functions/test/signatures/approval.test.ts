@@ -6,12 +6,13 @@ import { normalizeLoginId, loginIdKey } from "../../src/accounts/loginIds";
 import { approveClaimDef, rejectClaimDef } from "../../src/claims/approve";
 import { adminReassignDef, adminRejectQueuedDef, adminRestoreCancelledClaimDef } from "../../src/claims/admin";
 import { listClaimEventsDef } from "../../src/claims/read";
-import { prepareClaimApprovalDef, prepareUnsignedClaimApprovalDef } from "../../src/signatures/approval";
+import { getClaimApprovalResumeDef, prepareClaimApprovalDef, prepareUnsignedClaimApprovalDef } from "../../src/signatures/approval";
 import { getClaimApprovalProofsDef } from "../../src/signatures/proofs";
 import { enqueueSignatureOutageReminder, getClaimApprovalModeDef, setClaimApprovalModeDef } from "../../src/signatures/mode";
 import { holderRevocationRef } from "../../src/signatures/lifecycle";
 import { signatureSubjectHash } from "../../src/signatures/ledger";
-import { signatureLibraryRef } from "../../src/signatures/libraryData";
+import { signatureCountRef, signatureLibraryRef } from "../../src/signatures/libraryData";
+import { listMySignaturesDef } from "../../src/signatures/library";
 import { sha256Hex } from "../../src/lib/links";
 import { pacificDate } from "../../src/shared/time";
 import { resetEmulators, seedActiveAccount } from "../helpers";
@@ -20,6 +21,20 @@ import { as, asAdmin, getClaim, mailEventsOf, makeClaim, reason, seedOrg } from 
 let u: Awaited<ReturnType<typeof seedOrg>>;
 let pngBase64: string;
 const deptAccount = "training-support";
+const fixtureSignatureId = randomUUID();
+const signatureFixture = (accountId: string) => signatureLibraryRef(accountId, 1, fixtureSignatureId);
+const resumeTarget = (claimId: string, overrides = {}) => ({
+  claimId,
+  round: 1,
+  stage: "dept",
+  restoreNo: 0,
+  assignmentVersion: 0,
+  accountId: deptAccount,
+  holderRound: 1,
+  ...overrides,
+});
+const resume = (uid: string, claimId: string, overrides = {}) =>
+  getClaimApprovalResumeDef.handler(as(uid, resumeTarget(claimId, overrides)));
 const prepare = (uid: string, claimId: string, stage: "dept" | "chair" = "dept", round = 1) =>
   prepareClaimApprovalDef.handler(as(uid, { claimId, stage, round, source: { kind: "direct", pngBase64 } }));
 const unsigned = (uid: string, claimId: string, stage: "dept" | "chair" = "dept") => prepareUnsignedClaimApprovalDef.handler(as(uid, { claimId, stage, round: 1 }));
@@ -41,6 +56,10 @@ beforeEach(async () => {
     }
     pngBase64 = (await sharp(rgba, { raw: { width: 120, height: 40, channels: 4 } }).png().toBuffer()).toString("base64");
   }
+  const png = Buffer.from(pngBase64, "base64");
+  await Promise.all([deptAccount, "evangelism-chair", "vision-chair"].map((accountId) => signatureFixture(accountId).set({
+    png, hash: sha256Hex(png), createdAt: Timestamp.now(),
+  })));
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -123,6 +142,54 @@ describe("Q70 approval proof and mode integration", () => {
     expect(await reason(approve(u.training, id, "dept", outage.operationId))).toBe("login_not_active");
     await expect(proof(u.evChair, id, "dept", "image")).resolves.toEqual({ status: "unavailable" });
     await expect(proof(u.evChair, id, "dept", "contact")).resolves.toMatchObject({ status: "outage", contact: { email: null, phone: null } });
+  });
+
+  it("requires a usable registration for direct preparation and commit but preserves completed receipts", async () => {
+    const id = await makeClaim("10.2");
+    await setMode("required", 0);
+    const registered = signatureFixture(deptAccount);
+    const snapshot = await registered.get();
+    await registered.delete();
+    await signatureCountRef(deptAccount, 1).set({ count: 1 });
+    expect(await reason(prepare(u.training, id))).toBe("signature_registration_required");
+    await registered.set({ ...snapshot.data(), hash: "incorrect" });
+    await expect(listMySignaturesDef.handler(as(u.training, {}))).resolves.toMatchObject({ items: [], canAdd: true });
+    expect(await reason(prepare(u.training, id))).toBe("signature_registration_required");
+    await registered.set(snapshot.data()!);
+    const operation = await prepare(u.training, id);
+    await registered.update({ deletionPending: true });
+    expect(await reason(approve(u.training, id, "dept", operation.operationId))).toBe("signature_registration_required");
+    expect((await getClaim(id)).status).toBe("dept_review");
+    const restoreBlock = db.doc(`signatureRestoreBlocks/${signatureSubjectHash("saved", deptAccount, 1, fixtureSignatureId)}`);
+    await registered.update({ deletionPending: false });
+    await restoreBlock.set({ reason: "journal_confirmed" });
+    expect(await reason(prepare(u.training, id))).toBe("signature_registration_required");
+    await restoreBlock.delete();
+    await approve(u.training, id, "dept", operation.operationId);
+    await registered.delete();
+    await expect(approve(u.training, id, "dept", operation.operationId)).resolves.toMatchObject({ alreadyApproved: true });
+  });
+
+  it("revalidates approval continuation against the current holder, turn, assignment and mode", async () => {
+    const id = await makeClaim("10.2");
+    await expect(resume(u.training, id)).resolves.toEqual({ mode: "legacy", generation: 0, restoreHold: false });
+    await setMode("required", 0);
+    await expect(resume(u.training, id)).resolves.toEqual({ mode: "required", generation: 1, restoreHold: false });
+    expect(await reason(resume(u.training, id, { round: 2 }))).toBe("claim_changed");
+    expect(await reason(resume(u.training, id, { stage: "chair" }))).toBe("claim_changed");
+    expect(await reason(resume(u.training, id, { restoreNo: 1 }))).toBe("signature_preparation_stale");
+    expect(await reason(resume(u.training, id, { assignmentVersion: 1 }))).toBe("signature_preparation_stale");
+    expect(await reason(resume(u.training, id, { holderRound: 2 }))).toBe("signature_preparation_stale");
+    expect(await reason(resume(u.literature, id, { accountId: "literature" }))).toBe("not_assignee");
+    await db.doc("departments/10.2").update({
+      redirect: { kind: "delegation", toId: "literature", endsAt: Timestamp.fromMillis(Date.now() + 60_000) },
+    });
+    expect(await reason(resume(u.training, id))).toBe("delegated_away");
+    await db.doc("departments/10.2").update({ redirect: null });
+    await setMode("outage", 1);
+    await expect(resume(u.training, id)).resolves.toEqual({ mode: "outage", generation: 2, restoreHold: false });
+    vi.stubEnv("SIGNATURE_RESTORE_HOLD", "1");
+    expect(await reason(resume(u.training, id))).toBe("signature_restore_hold");
   });
 
   it("uses formal legacy role addresses or a matching active alias and rejects changed contact or deleted saved signatures", async () => {

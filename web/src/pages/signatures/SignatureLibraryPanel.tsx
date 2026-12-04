@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { call } from "../../lib/api";
+import { ApiError, call } from "../../lib/api";
 import { Button, Field, Notice, Section, Sheet } from "../../ui";
 import { fmtDate } from "../workflow/format";
 import { loadSignatureLibrary, pngDataUrl, signatureError, signatureReason, type SignatureItem, type SignatureLibrary } from "./api";
@@ -40,10 +40,11 @@ function PhotoCrop({ photo, crop, onCrop }: { photo: HTMLCanvasElement; crop: Cr
   </>;
 }
 
-function SignatureEditor({ view, onClose, onSaved, onConsent }: {
+function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }: {
   view: SignatureLibrary;
   onClose: () => void;
   onSaved: () => void;
+  onSaveUncertain: () => void;
   onConsent: (agreed: boolean) => void;
 }) {
   const [mode, setMode] = useState<"direct" | "photo" | null>(null);
@@ -170,10 +171,17 @@ function SignatureEditor({ view, onClose, onSaved, onConsent }: {
     setBusy("save");
     try {
       await call("saveMySignature", { alias: alias.trim() || undefined, ...(mode === "photo" ? { operationId: op.current } : { pngBase64: png }) });
+      if (version !== selection.current) return;
       op.current = null;
       onSaved();
     } catch (e) {
-      setError(signatureError(e, "서명을 저장하지 못했습니다. 내 서명 목록에서 저장 여부를 확인해 주세요."));
+      if (version !== selection.current) return;
+      if (!(e instanceof ApiError) || ["functions/unavailable", "functions/deadline-exceeded", "functions/internal", "functions/unknown"].includes(e.code)) {
+        if (mode === "photo") op.current = null;
+        onSaveUncertain();
+      } else {
+        setError(signatureError(e, "서명을 저장하지 못했습니다. 다시 시도해 주세요."));
+      }
     } finally {
       if (working.current === version) working.current = null;
       setBusy(null);
@@ -221,9 +229,9 @@ function SignatureEditor({ view, onClose, onSaved, onConsent }: {
       </div>
       {busy === "extract" && <p role="status">서명을 추출하는 중…</p>}
     </>}
-    {png && <>
+    {mode === "photo" && png && <>
       <img className="signature-preview" src={pngDataUrl(png)} alt="저장할 서명 미리보기" />
-      {mode === "photo" && <p>획이 잘리거나 다른 표시가 섞였으면 다시 자르거나 촬영해 주세요.</p>}
+      <p>획이 잘리거나 다른 표시가 섞였으면 다시 자르거나 촬영해 주세요.</p>
     </>}
     <Field label="별칭 (선택)"><input value={alias} maxLength={30} onChange={(e) => setAlias(e.target.value)} disabled={busy === "save"} /></Field>
     {error && <Notice tone="error" live>{error}</Notice>}
@@ -234,18 +242,33 @@ function SignatureEditor({ view, onClose, onSaved, onConsent }: {
   </div>;
 }
 
-export function SignatureLibraryPanel() {
+export function SignatureLibraryPanel({ registerForApproval = false, onReturnToApproval }: {
+  registerForApproval?: boolean;
+  onReturnToApproval?: () => void;
+} = {}) {
   const [view, setView] = useState<SignatureLibrary | null>(null);
   const [reload, setReload] = useState(0);
-  const [editor, setEditor] = useState(false);
+  const [editor, setEditor] = useState(registerForApproval);
+  const [checkingSave, setCheckingSave] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
   const [deleting, setDeleting] = useState<SignatureItem | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   useEffect(() => {
     let active = true;
-    loadSignatureLibrary().then((result) => { if (active) setView(result); })
-      .catch((e) => { if (active) setError(signatureError(e, "내 서명을 불러오지 못했습니다.")); });
+    loadSignatureLibrary().then((result) => {
+      if (active) {
+        setView(result);
+        setCheckingSave(false);
+      }
+    }).catch((e) => {
+      if (active) {
+        setView(null);
+        setCheckingSave(false);
+        setError(signatureError(e, "내 서명을 불러오지 못했습니다."));
+      }
+    });
     return () => { active = false; };
   }, [reload]);
   async function remove() {
@@ -254,7 +277,8 @@ export function SignatureLibraryPanel() {
     setError("");
     try {
       await call("deleteMySignature", { signatureId: deleting.signatureId });
-      setView((before) => before && { ...before, items: before.items.filter((item) => item.signatureId !== deleting.signatureId) });
+      setView((before) => before && { ...before, items: before.items.filter((item) => item.signatureId !== deleting.signatureId), canAdd: true });
+      setReload((n) => n + 1);
       setDeleting(null);
       setMessage("서명을 삭제했습니다.");
     } catch (e) {
@@ -281,9 +305,12 @@ export function SignatureLibraryPanel() {
       setBusy(false);
     }
   }
+  const canAdd = !!view && (view.canAdd ?? view.items.length < 5);
   return <Section title="내 서명" className="stack">
     {error && !deleting && <Notice tone="error" live>{error}</Notice>}
     {message && <Notice tone="success" live>{message}</Notice>}
+    {uncertain && <Notice tone="warn" live>저장 응답을 받지 못했습니다. 목록에서 저장 여부를 확인해 주세요.</Notice>}
+    {checkingSave && <p role="status">저장된 서명을 다시 확인하는 중…</p>}
     {!view && !error && <p role="status">내 서명을 불러오는 중…</p>}
     {!view && error && <Button variant="secondary" onClick={() => { setError(""); setReload((n) => n + 1); }}>다시 시도</Button>}
     {view && <>
@@ -294,13 +321,25 @@ export function SignatureLibraryPanel() {
         <p className="muted">추가일 {fmtDate(item.createdAt)}</p>
         <Button variant="danger" disabled={busy || editor} onClick={() => { setError(""); setDeleting(item); }}>삭제</Button>
       </div>)}
-      {editor && <SignatureEditor view={view} onClose={() => setEditor(false)} onConsent={updateConsent}
-        onSaved={() => { setEditor(false); setMessage("서명을 저장했습니다."); setReload((n) => n + 1); }} />}
+      {editor && canAdd && <SignatureEditor view={view} onClose={() => setEditor(false)} onConsent={updateConsent}
+        onSaved={() => {
+          setEditor(false); setUncertain(false); setCheckingSave(true);
+          setMessage("서명을 저장했습니다."); setReload((n) => n + 1);
+        }}
+        onSaveUncertain={() => {
+          setEditor(false); setUncertain(true); setCheckingSave(true); setReload((n) => n + 1);
+        }} />}
       <div className="signature-actions">
-        {!editor && <Button variant="secondary" disabled={busy || view.items.length >= 5} onClick={() => { setMessage(""); setEditor(true); }}>서명 추가</Button>}
+        {onReturnToApproval && (!editor || !canAdd) && !checkingSave && view.items.length > 0 &&
+          <Button variant="primary" onClick={onReturnToApproval}>청구서로 돌아가 승인 계속</Button>}
+        {!editor && <Button variant="secondary" disabled={busy || checkingSave || !canAdd} onClick={() => {
+          setMessage(""); setUncertain(false); setEditor(true);
+        }}>서명 추가</Button>}
         {view.ai.agreed && <Button variant="text" busy={busy && !deleting} onClick={() => void withdraw()}>AI 처리 동의 철회</Button>}
       </div>
-      {view.items.length >= 5 && <p className="muted">서명은 최대 5개 저장할 수 있습니다. 새 서명을 추가하려면 먼저 기존 서명을 삭제해 주세요.</p>}
+      {!canAdd && (view.items.length < 5
+        ? <Notice tone="warn">사용할 수 없는 서명이 저장 한도를 차지하고 있습니다. 관리자에게 확인을 요청해 주세요.</Notice>
+        : <p className="muted">서명은 최대 5개 저장할 수 있습니다. 새 서명을 추가하려면 먼저 기존 서명을 삭제해 주세요.</p>)}
     </>}
     <Sheet open={!!deleting} title="저장한 서명을 삭제할까요?" confirmLabel="삭제" destructive busy={busy}
       onCancel={() => setDeleting(null)} onConfirm={() => void remove()}>

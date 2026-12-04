@@ -8,19 +8,16 @@ import { precondition } from "../lib/errors";
 import { writeAudit } from "../lib/audit";
 import { normalizeDrawnSignature, SIGNATURE_PROCESSING_VERSION, signaturePngSchema } from "./image";
 import {
+  MAX_SAVED_SIGNATURES, readUsableSignatures, savedSignatureRestoreBlock,
   signatureCountRef, signatureIdSchema, signatureLibrary, signatureLibraryRef, type SignatureLibraryDoc,
 } from "./libraryData";
 import { signatureCallableOptions } from "./mode";
 import {
   cancelUncommittedSignatureDeletion, confirmSignatureDeletion, prepareSignatureDeletion, recordSignatureDeletionTx,
-  signatureDeletion, signatureDeletionRef, signatureSubjectHash,
+  signatureDeletion, signatureDeletionRef,
 } from "./ledger";
 import { readSignatureAi, readSignatureConsent, recheckSignatureStaff, requireSignatureStaff } from "./settings";
 import { getSavableExtraction, markExtractionSaved } from "./extraction";
-
-const MAX_SAVED = 5;
-const restoreBlock = (accountId: string, holderRound: number, signatureId: string) =>
-  db.doc(`signatureRestoreBlocks/${signatureSubjectHash("saved", accountId, holderRound, signatureId)}`);
 
 async function libraryCount(tx: Transaction, accountId: string, holderRound: number) {
   const ref = signatureCountRef(accountId, holderRound);
@@ -40,23 +37,22 @@ export const listMySignaturesDef = defineCallable({
   const s = await requireSignatureStaff(req);
   return db.runTransaction(async (tx) => {
     const holderRound = await recheckSignatureStaff(tx, s);
-    const [rows, ai, consent] = await Promise.all([
-      tx.get(signatureLibrary(s.accountId, holderRound).orderBy("createdAt", "desc")),
+    const [signatures, library, ai, consent] = await Promise.all([
+      readUsableSignatures(tx, s.accountId, holderRound),
+      libraryCount(tx, s.accountId, holderRound),
       readSignatureAi(tx),
       readSignatureConsent(tx, s.accountId, holderRound),
     ]);
-    const docs = rows.docs.filter((snap) => !snap.get("deletionPending")).slice(0, MAX_SAVED);
-    const blocks = docs.length ? await tx.getAll(...docs.map((snap) => restoreBlock(s.accountId, holderRound, snap.id))) : [];
-    const items = docs.flatMap((snap, i) => {
-      const d = snap.data() as SignatureLibraryDoc;
-      return !blocks[i]?.exists && Buffer.isBuffer(d.png) ? [{
-        signatureId: snap.id,
-        alias: d.alias,
-        createdAt: d.createdAt.toMillis(),
-        pngBase64: d.png.toString("base64"),
-      }] : [];
-    });
-    return { items, ai: { enabled: ai.enabled, noticeVersion: ai.noticeVersion, agreed: consent.agreed && consent.noticeVersion === ai.noticeVersion } };
+    return {
+      items: signatures.map(({ id, value }) => ({
+        signatureId: id,
+        alias: value.alias ?? null,
+        createdAt: value.createdAt?.toMillis?.() ?? 0,
+        pngBase64: value.png.toString("base64"),
+      })),
+      canAdd: library.count < MAX_SAVED_SIGNATURES,
+      ai: { enabled: ai.enabled, noticeVersion: ai.noticeVersion, agreed: consent.agreed && consent.noticeVersion === ai.noticeVersion },
+    };
   });
 });
 
@@ -78,7 +74,7 @@ export const saveMySignatureDef = defineCallable({
   return db.runTransaction(async (tx) => {
     const holderRound = await recheckSignatureStaff(tx, s);
     const count = await libraryCount(tx, s.accountId, holderRound);
-    if (count.count >= MAX_SAVED) precondition("signature_library_limit");
+    if (count.count >= MAX_SAVED_SIGNATURES) precondition("signature_library_limit");
     const extraction = "operationId" in data ? await getSavableExtraction(tx, s, holderRound, data.operationId) : null;
     const bytes = normalized ?? extraction;
     if (!bytes) precondition("signature_image_invalid");
@@ -108,7 +104,7 @@ export const deleteMySignatureDef = defineCallable({
     const deletion = signatureDeletion("saved", operationId, s.accountId, holderRound, signatureId);
     const [entry, block, committed] = await tx.getAll(
       signatureLibraryRef(s.accountId, holderRound, signatureId),
-      restoreBlock(s.accountId, holderRound, signatureId),
+      savedSignatureRestoreBlock(s.accountId, holderRound, signatureId),
       signatureDeletionRef(deletion.key),
     );
     if (block.exists) precondition("signature_library_unavailable");
@@ -128,7 +124,7 @@ export const deleteMySignatureDef = defineCallable({
         const holderRound = await recheckSignatureStaff(tx, s);
         if (holderRound !== deletion.holderRound) precondition("signature_library_unavailable");
         const [entry, block, committed] = await tx.getAll(ref,
-          restoreBlock(s.accountId, holderRound, signatureId), signatureDeletionRef(deletion.key));
+          savedSignatureRestoreBlock(s.accountId, holderRound, signatureId), signatureDeletionRef(deletion.key));
         if (committed.exists) return;
         if (!entry.exists || entry.get("deletionPending") || block.exists) precondition("signature_library_unavailable");
         const count = await libraryCount(tx, s.accountId, holderRound);

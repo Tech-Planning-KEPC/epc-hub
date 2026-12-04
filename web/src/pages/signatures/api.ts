@@ -6,6 +6,29 @@ export type SignatureMode = "legacy" | "required" | "outage";
 export type SignatureSource = { kind: "direct"; pngBase64: string } | { kind: "saved"; signatureId: string };
 export interface ModeSettings { mode: SignatureMode; generation: number; restoreHold: boolean }
 export interface ApprovalTarget { claimId: string; round: number; stage: SignatureStage }
+export interface ApprovalReturnTarget extends ApprovalTarget {
+  restoreNo: number;
+  assignmentVersion: number;
+  accountId: string;
+  holderRound: number;
+}
+
+export function approvalReturnTarget(value: unknown): ApprovalReturnTarget | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { claimId, stage, round, restoreNo, assignmentVersion, accountId, holderRound } = value as Partial<ApprovalReturnTarget>;
+  if (typeof claimId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(claimId) ||
+    (stage !== "dept" && stage !== "chair") || typeof accountId !== "string" || !accountId ||
+    typeof round !== "number" || !Number.isSafeInteger(round) || round <= 0 ||
+    typeof restoreNo !== "number" || !Number.isSafeInteger(restoreNo) || restoreNo < 0 ||
+    typeof assignmentVersion !== "number" || !Number.isSafeInteger(assignmentVersion) || assignmentVersion < 0 ||
+    typeof holderRound !== "number" || !Number.isSafeInteger(holderRound) || holderRound < 0) return null;
+  return { claimId, stage, round, restoreNo, assignmentVersion, accountId, holderRound };
+}
+
+export function checkApprovalReturn(target: ApprovalReturnTarget) {
+  return call<ModeSettings>("getClaimApprovalResume", target);
+}
+
 export interface ApprovalContact {
   name: string | null;
   email: string | null;
@@ -31,6 +54,7 @@ export interface PreparedApproval {
 export interface SignatureItem { signatureId: string; alias: string | null; createdAt: number; pngBase64: string }
 export interface SignatureLibrary {
   items: SignatureItem[];
+  canAdd?: boolean;
   ai: { enabled: boolean; noticeVersion: string; agreed: boolean };
 }
 export function loadSignatureMode() {
@@ -59,7 +83,9 @@ const refreshErrors: Record<string, string> = {
   signature_prepare_required: "승인 내용을 다시 확인해 주세요.",
   signature_preparation_stale: "승인 준비가 만료되었거나 청구가 바뀌었습니다. 현재 내용을 다시 확인해 주세요.",
   signature_contact_changed: "승인자 연락처가 바뀌었습니다. 최신 정보를 다시 확인해 주세요.",
-  signature_saved_missing: "저장한 서명을 사용할 수 없습니다. 다른 서명을 선택해 주세요.",
+  signature_saved_missing: "저장한 서명을 사용할 수 없습니다. 내 서명을 다시 확인해 주세요.",
+  signature_registration_required: "사용할 서명이 없습니다. 내 서명에서 먼저 등록해 주세요.",
+  delegated_away: "이 청구가 위임되었습니다. 현재 담당자를 확인해 주세요.",
   signature_restore_hold: "자료 복원 검증 중입니다. 서명 기능은 검증 뒤 다시 사용할 수 있습니다.",
   claim_changed: "청구가 바뀌었습니다. 현재 내용을 다시 확인해 주세요.",
   not_pending: "청구가 승인 대기 상태에서 변경되었습니다. 진행 기록을 확인해 주세요.",

@@ -32,9 +32,10 @@ export { returnRedirectedClaims } from "./redirect";
 import { getMyRedirectStatusDef } from "./redirect";
 export const getMyRedirectStatus = getMyRedirectStatusDef.fn;
 
-import { prepareClaimApprovalDef, prepareUnsignedClaimApprovalDef } from "../signatures/approval";
+import { getClaimApprovalResumeDef, prepareClaimApprovalDef, prepareUnsignedClaimApprovalDef } from "../signatures/approval";
 import { getClaimApprovalProofsDef } from "../signatures/proofs";
 import { getClaimApprovalModeDef, setClaimApprovalModeDef } from "../signatures/mode";
+export const getClaimApprovalResume = getClaimApprovalResumeDef.fn;
 export const prepareClaimApproval = prepareClaimApprovalDef.fn;
 export const prepareUnsignedClaimApproval = prepareUnsignedClaimApprovalDef.fn;
 export const getClaimApprovalProofs = getClaimApprovalProofsDef.fn;

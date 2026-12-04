@@ -45,15 +45,27 @@ describe("signature library", () => {
   it("enforces five concurrent saves, preserves PNG only and records deletion before success", async () => {
     const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => save(`test-${i}`)));
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(5);
-    const { items } = await list();
+    const { items, canAdd } = await list();
     expect(items).toHaveLength(5);
+    expect(canAdd).toBe(false);
     const { signatureId } = items[0];
     expect(await deleteMySignatureDef.handler(q({ signatureId }))).toEqual({ ok: true });
     expect(await deleteMySignatureDef.handler(q({ signatureId }))).toEqual({ ok: true });
+    expect(await list()).toMatchObject({ items: expect.arrayContaining([expect.anything()]), canAdd: true });
     expect((await list()).items).toHaveLength(4);
     const ledger = (await db.collection("signatureLedgerEmulator").get()).docs;
     expect(ledger.map((row) => row.get("marker")).sort()).toEqual(["confirmed", "prepared"]);
     expect((await db.collection("signatureDeletions").get()).docs[0].get("status")).toBe("done");
+  });
+
+  it("reports occupied slots even when no stored image can be used", async () => {
+    for (let index = 0; index < 5; index++) await save(`occupied-${index}`);
+    const { items } = await list();
+    const { signatureSubjectHash } = await import("../../src/signatures/ledger");
+    await Promise.all(items.map(({ signatureId }) =>
+      db.doc(`signatureRestoreBlocks/${signatureSubjectHash("saved", "training-support", 1, signatureId)}`).set({ created: true })));
+    await expect(list()).resolves.toMatchObject({ items: [], canAdd: false });
+    await expect(save("extra")).rejects.toMatchObject({ details: { reason: "signature_library_limit" } });
   });
 
   it("blocks library bytes during quarantine, restore hold and a saved-image restore block", async () => {

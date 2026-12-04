@@ -11,9 +11,11 @@ import { claimRef, getClaimTx, type ClaimDoc } from "../claims/common";
 import { assertNotDelegatedAway, checkTurn } from "../claims/turn";
 import type { ApprovalRecord, UserAccount } from "../shared/types";
 import { approvalContactHash, readApproverContact, type ApprovalContact } from "./contact";
-import { signatureIdSchema, signatureLibraryRef, type SignatureLibraryDoc } from "./libraryData";
+import {
+  readUsableSignatures, savedSignatureRestoreBlock, signatureIdSchema, signatureLibraryRef, usableSavedSignature,
+  type SignatureLibraryDoc,
+} from "./libraryData";
 import { proofHolderState, signatureRestoreHold } from "./lifecycle";
-import { signatureSubjectHash } from "./ledger";
 import { readSignatureMode, signatureCallableOptions, signatureSettingsRef, type SignatureModeState } from "./mode";
 
 export const signatureStageSchema = z.enum(["dept", "chair"]);
@@ -75,21 +77,62 @@ async function redirectVersion(tx: Transaction, claim: ClaimDoc) {
   return Number(snap.get("redirectVersion") ?? 0);
 }
 
-export async function isSavedSignatureRestoreBlocked(tx: Transaction, accountId: string, holderRound: number, signatureId: string) {
-  return (await tx.get(db.doc(`signatureRestoreBlocks/${signatureSubjectHash("saved", accountId, holderRound, signatureId)}`))).exists;
-}
-
 async function readSavedSignature(tx: Transaction, user: UserAccount, id: string) {
   const [saved, blocked] = await Promise.all([
     tx.get(signatureLibraryRef(user.accountId, user.holderRound, id)),
-    isSavedSignatureRestoreBlocked(tx, user.accountId, user.holderRound, id),
+    tx.get(savedSignatureRestoreBlock(user.accountId, user.holderRound, id)),
   ]);
   const value = saved.data() as SignatureLibraryDoc | undefined;
-  if (!value || value.deletionPending || blocked || !Buffer.isBuffer(value.png) || value.hash !== sha256Hex(value.png)) {
+  if (blocked.exists || !usableSavedSignature(value)) {
     precondition("signature_saved_missing");
   }
   return value;
 }
+
+async function requireRegisteredSignature(tx: Transaction, user: UserAccount) {
+  if (!(await readUsableSignatures(tx, user.accountId, user.holderRound)).length) {
+    precondition("signature_registration_required");
+  }
+}
+
+async function checkSignatureTurn(tx: Transaction, claim: ClaimDoc, session: StaffSession, target: ApprovalTarget) {
+  checkTurn(claim, session, target);
+  await assertNotDelegatedAway(tx, claim, session);
+  if (target.stage === "chair" && claim.approvals.dept?.accountId === session.accountId) denied("same_account_twice");
+}
+
+export const getClaimApprovalResumeDef = defineCallable({
+  schema: z.object({
+    ...targetFields,
+    claimId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+    accountId: z.string().min(1).max(128),
+    holderRound: z.number().int().positive(),
+    restoreNo: z.number().int().nonnegative(),
+    assignmentVersion: z.number().int().nonnegative(),
+  }).strict(),
+  options: signatureCallableOptions,
+}, async (target, req) => {
+  req.rawRequest?.res?.set("Cache-Control", "private, no-store");
+  const session = await requireStaff(req, { types: ["dept", "chair"] });
+  assertSignatureRestoreAvailable();
+  return db.runTransaction(async (tx) => {
+    const user = await recheckStaffInTx(tx, session);
+    if (target.accountId !== user.accountId || target.holderRound !== user.holderRound) {
+      precondition("signature_preparation_stale");
+    }
+    const [claim, settings, holderState] = await Promise.all([
+      getClaimTx(tx, target.claimId),
+      readSignatureMode(tx),
+      proofHolderState(tx, user.accountId, user.holderRound),
+    ]);
+    await checkSignatureTurn(tx, claim, session, target);
+    if (target.restoreNo !== (claim.restoreNo ?? 0) || target.assignmentVersion !== (claim.assignmentVersion ?? 0)) {
+      precondition("signature_preparation_stale");
+    }
+    if (holderState !== "active") denied("signature_holder_unavailable");
+    return { mode: settings.mode, generation: settings.generation, restoreHold: false };
+  });
+});
 
 async function prepare(target: ApprovalTarget, session: StaffSession, source: Source | null) {
   assertSignatureRestoreAvailable();
@@ -100,9 +143,7 @@ async function prepare(target: ApprovalTarget, session: StaffSession, source: So
   return db.runTransaction(async (tx) => {
     const [claim, user, settings] = await Promise.all([getClaimTx(tx, target.claimId), recheckStaffInTx(tx, session), readSignatureMode(tx)]);
     if (settings.mode !== mode) precondition("signature_mode_changed");
-    checkTurn(claim, session, target);
-    await assertNotDelegatedAway(tx, claim, session);
-    if (target.stage === "chair" && claim.approvals.dept?.accountId === session.accountId) denied("same_account_twice");
+    await checkSignatureTurn(tx, claim, session, target);
     const [holderState, contact, delegation, saved] = await Promise.all([
       proofHolderState(tx, user.accountId, user.holderRound),
       readApproverContact(tx, user),
@@ -110,6 +151,7 @@ async function prepare(target: ApprovalTarget, session: StaffSession, source: So
       source?.kind === "saved" ? readSavedSignature(tx, user, source.signatureId) : Promise.resolve(null),
     ]);
     if (holderState !== "active") denied("signature_holder_unavailable");
+    if (source?.kind === "direct") await requireRegisteredSignature(tx, user);
     const signed = direct ?? saved;
     const operation: PreparedApproval = {
       purpose: "approval", status: "prepared", ...target, uid: session.uid, accountId: user.accountId, holderRound: user.holderRound,
@@ -169,8 +211,9 @@ export async function prepareApprovalProof(tx: Transaction, id: string, operatio
   if (operation.sourceId && (await readSavedSignature(tx, user, operation.sourceId)).hash !== operation.hash) {
     precondition("signature_saved_missing");
   }
-  if (operation.mode === "required" && (!Buffer.isBuffer(operation.png) || operation.hash !== sha256Hex(operation.png))) {
-    precondition("signature_preparation_stale");
+  if (operation.mode === "required") {
+    if (!Buffer.isBuffer(operation.png) || operation.hash !== sha256Hex(operation.png)) precondition("signature_preparation_stale");
+    if (!operation.sourceId) await requireRegisteredSignature(tx, user);
   }
   const proofId = approvalProofId(operation.round, operation.restoreNo, operation.stage);
   const evidence = { mode: operation.mode, generation: operation.generation, outageId: operation.outageId };

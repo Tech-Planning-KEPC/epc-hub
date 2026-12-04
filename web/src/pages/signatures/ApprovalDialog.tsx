@@ -6,7 +6,7 @@ import { Button, Notice, Sheet } from "../../ui";
 import { formatCents, STAGE_LABEL, type WorkflowClaim } from "../workflow/format";
 import {
   approvalNeedsRefresh, loadSignatureMode, pngDataUrl, signatureError,
-  type ApprovalContact, type ModeSettings, type PreparedApproval, type SignatureSource, type SignatureStage,
+  type ApprovalContact, type ApprovalReturnTarget, type ModeSettings, type PreparedApproval, type SignatureSource, type SignatureStage,
 } from "./api";
 import "./signature.css";
 
@@ -20,11 +20,12 @@ export function ApproverContact({ contact }: { contact: ApprovalContact }) {
   </dl>;
 }
 
-export function ApprovalDialog({ claim, stage, isCurrentTurn, holder, onClose, onApproved }: {
+export function ApprovalDialog({ claim, stage, isCurrentTurn, holder, returnTarget, onClose, onApproved }: {
   claim: WorkflowClaim;
   stage: SignatureStage;
   isCurrentTurn: boolean;
   holder: string;
+  returnTarget: ApprovalReturnTarget | null;
   onClose: () => void;
   onApproved: (alreadyApproved: boolean) => void;
 }) {
@@ -36,7 +37,7 @@ export function ApprovalDialog({ claim, stage, isCurrentTurn, holder, onClose, o
   const [commitUncertain, setCommitUncertain] = useState(false);
   const [reload, setReload] = useState(0);
   const [fieldsAttempt, setFieldsAttempt] = useState(0);
-  const [fieldsModule, setFieldsModule] = useState<ComponentType<{ claimPath: string; disabled: boolean; onChoice: (source: SignatureSource | null) => void }> | null>(null);
+  const [fieldsModule, setFieldsModule] = useState<ComponentType<{ claimPath: string; returnTarget: ApprovalReturnTarget | null; disabled: boolean; onChoice: (source: SignatureSource | null) => void }> | null>(null);
   const [fieldsFailed, setFieldsFailed] = useState(false);
   const active = useRef(false);
   const base = { claimId: claim.id, round: claim.round, stage };
@@ -143,7 +144,7 @@ export function ApprovalDialog({ claim, stage, isCurrentTurn, holder, onClose, o
       {settings?.restoreHold && <Notice tone="warn" live>자료 복원 검증 중입니다. 검증 뒤 다시 승인할 수 있습니다.</Notice>}
       {!isCurrentTurn && !commitUncertain && <Notice tone="warn" live>청구 상태가 변경되었습니다. 진행 기록을 확인해 주세요.</Notice>}
       {!!settings && !settings.restoreHold && isCurrentTurn && mode === "required" && !prepared &&
-        (Fields ? <Fields claimPath={PATHS.approverClaim(claim.id)} disabled={busy} onChoice={setSource} /> : fieldsFailed ? <Notice tone="error" live>
+        (Fields ? <Fields claimPath={PATHS.approverClaim(claim.id)} returnTarget={returnTarget} disabled={busy} onChoice={setSource} /> : fieldsFailed ? <Notice tone="error" live>
           서명 입력을 불러오지 못했습니다.{" "}
           <Button variant="text" disabled={busy} onClick={() => { setFieldsFailed(false); setFieldsAttempt((n) => n + 1); }}>다시 시도</Button>
         </Notice> : <p role="status">서명 입력을 불러오는 중…</p>)}
