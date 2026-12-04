@@ -1,0 +1,133 @@
+import { expect, test, type Page } from "@playwright/test";
+import { claimIdByNo, clearRateLimits, db, getClaim } from "../helpers/admin";
+import { ACCOUNTS, COMMITTEE } from "../helpers/accounts";
+import { pastDate, randomAmount, randomMerchant, submitNewClaim, uniqueEmail } from "../helpers/claimant";
+import { receiptJpeg } from "../helpers/images";
+import { withEmulatorAppCheck } from "../helpers/appCheck";
+import { login, newActor, openFromQueue } from "../helpers/staff";
+
+const modeDoc = () => db.doc("settings/signature");
+const signatureFunctions = [
+  "getClaimApprovalMode", "prepareClaimApproval", "prepareUnsignedClaimApproval", "approveClaim",
+  "getClaimApprovalProofs", "listMySignatures", "saveMySignature", "deleteMySignature",
+  "setClaimApprovalMode", "configureSignatureAi",
+];
+
+async function setMode(mode: "required" | "outage", generation: number) {
+  await modeDoc().set({
+    mode, generation, outageId: mode === "outage" ? `e2e-outage-${generation}` : null,
+    outageStartedAt: mode === "outage" ? new Date() : null, unsignedApprovals: 0,
+  }, { merge: true });
+}
+
+async function submit(page: Page, tag: string) {
+  const { claimNo } = await submitNewClaim(page, {
+    email: uniqueEmail(tag), committee: COMMITTEE.code, dept: COMMITTEE.deptCode,
+    claimant: { nameKo: "서명시험", nameEn: "SIGNATURE TEST", phone: "213-555-0101" },
+    receipts: [{
+      file: await receiptJpeg(tag), date: pastDate(8), merchant: randomMerchant("Signature"),
+      amount: randomAmount(), itemCode: COMMITTEE.itemCode, description: "결재 서명 시험",
+    }],
+  });
+  return { claimNo, claimId: await claimIdByNo(claimNo) };
+}
+
+async function draw(page: Page) {
+  const canvas = page.getByLabel("서명 입력 영역", { exact: true });
+  await canvas.scrollIntoViewIfNeeded();
+  const box = await canvas.boundingBox();
+  expect(box).not.toBeNull();
+  const point = (x: number, y: number) => page.mouse.move(box!.x + x * box!.width, box!.y + y * box!.height, { steps: 4 });
+  await point(0.18, 0.68);
+  await page.mouse.down();
+  await point(0.30, 0.24);
+  await point(0.41, 0.72);
+  await point(0.52, 0.36);
+  await point(0.65, 0.65);
+  await point(0.82, 0.45);
+  await page.mouse.up();
+}
+
+let signatureSettings: FirebaseFirestore.DocumentData | undefined;
+test.beforeEach(async () => {
+  signatureSettings = (await modeDoc().get()).data();
+  await clearRateLimits();
+});
+test.afterEach(async () => {
+  if (signatureSettings) await modeDoc().set(signatureSettings);
+  else await modeDoc().delete();
+});
+
+test("부장은 손으로 서명하고 위원장은 저장본으로 승인하며 재정부는 증빙을 확인한다", async ({ page, browser }, info) => {
+  await setMode("required", 101);
+  const { claimNo, claimId } = await submit(page, `q70-${info.project.name}`);
+
+  const dept = await newActor(browser, info);
+  await withEmulatorAppCheck(dept, signatureFunctions);
+  await login(dept, ACCOUNTS.leader);
+  await openFromQueue(dept, claimNo);
+  await dept.locator(".wf-detail-actions").getByRole("button", { name: "승인", exact: true }).click();
+  const deptDialog = dept.getByRole("dialog");
+  await deptDialog.getByLabel("직접 서명", { exact: true }).check();
+  await draw(dept);
+  await deptDialog.getByRole("button", { name: "승인 내용 확인" }).click();
+  await deptDialog.getByRole("button", { name: "서명하고 승인" }).click();
+  await expect.poll(async () => (await getClaim(claimId)).status).toBe("chair_review");
+
+  const chair = await newActor(browser, info);
+  await withEmulatorAppCheck(chair, signatureFunctions);
+  await login(chair, ACCOUNTS.chair);
+  await chair.goto("/me");
+  await chair.getByRole("button", { name: "서명 추가", exact: true }).click();
+  await chair.getByRole("button", { name: "화면에 서명", exact: true }).click();
+  await draw(chair);
+  const alias = `결재 시험 ${info.project.name}`;
+  await chair.getByLabel("별칭 (선택)").fill(alias);
+  await chair.getByRole("region", { name: "내 서명" }).getByRole("button", { name: "저장", exact: true }).click();
+  await expect(chair.getByText(alias, { exact: true })).toBeVisible();
+
+  await chair.goto("/app");
+  await openFromQueue(chair, claimNo);
+  await chair.getByText("진행 기록", { exact: true }).click();
+  await chair.getByRole("button", { name: "결재자 연락처", exact: true }).first().click();
+  await expect(chair.getByRole("dialog").getByText(ACCOUNTS.leader.notifyEmail, { exact: true })).toBeVisible();
+  await chair.getByRole("dialog").getByRole("button", { name: "닫기", exact: true }).click();
+  await chair.locator(".wf-detail-actions").getByRole("button", { name: "승인", exact: true }).click();
+  const chairDialog = chair.getByRole("dialog");
+  await chairDialog.getByLabel("저장된 서명 불러오기", { exact: true }).check();
+  await chairDialog.getByLabel(alias, { exact: true }).check();
+  await chairDialog.getByRole("button", { name: "승인 내용 확인" }).click();
+  await chairDialog.getByRole("button", { name: "서명하고 승인" }).click();
+  await expect.poll(async () => (await getClaim(claimId)).status).toBe("finance_review");
+
+  const finance = await newActor(browser, info);
+  await withEmulatorAppCheck(finance, signatureFunctions);
+  await login(finance, ACCOUNTS.finance);
+  await openFromQueue(finance, claimNo);
+  await finance.getByText("진행 기록", { exact: true }).click();
+  await expect(finance.getByRole("button", { name: "서명 보기", exact: true })).toHaveCount(2);
+  const proof = await db.collection(`claims/${claimId}/approvalProofs`).get();
+  expect(proof.size).toBe(2);
+  for (const item of proof.docs) expect(item.get("png")).toBeTruthy();
+});
+
+test("장애 모드에서는 별도의 서명 없는 승인과 이력 표시를 사용한다", async ({ page, browser }, info) => {
+  await setMode("outage", 202);
+  const { claimNo, claimId } = await submit(page, `q70-outage-${info.project.name}`);
+  const leader = await newActor(browser, info);
+  await withEmulatorAppCheck(leader, signatureFunctions);
+  await login(leader, ACCOUNTS.leader);
+  await openFromQueue(leader, claimNo);
+  await leader.locator(".wf-detail-actions").getByRole("button", { name: "서명 없이 승인", exact: true }).click();
+  const dialog = leader.getByRole("dialog");
+  await expect(dialog.getByText(/서명 기능 장애로 서명 없이 승인합니다/)).toBeVisible();
+  await dialog.getByRole("button", { name: "서명 없이 승인", exact: true }).click();
+  await expect.poll(async () => (await getClaim(claimId)).status).toBe("chair_review");
+  expect((await modeDoc().get()).get("unsignedApprovals")).toBe(1);
+  const chair = await newActor(browser, info);
+  await withEmulatorAppCheck(chair, signatureFunctions);
+  await login(chair, ACCOUNTS.chair);
+  await openFromQueue(chair, claimNo);
+  await chair.getByText("진행 기록", { exact: true }).click();
+  await expect(chair.getByText("서명 기능 장애 중 승인", { exact: true })).toBeVisible();
+});

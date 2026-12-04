@@ -1,5 +1,5 @@
 // /app/claims/:claimId/print — paper-form layout (ERR-V2, design 12.1) with receipts on following pages.
-// Approvals print as "전자 승인: 이름, 일시"; addresses only for finance/admin (10.2), else "재정부 확인".
+// Staff proof images use the approval history permission; claimant addresses only for finance/admin (10.2).
 // Receipt URLs are issued fresh when printing so an expired screen URL never breaks the printout.
 // PDF receipts are rendered page by page to images with pdfjs-dist (PdfPages), with a link as fallback.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -16,6 +16,7 @@ import { useClaim } from "./useClaims";
 import { fmtAddress } from "./ClaimDetail";
 import { approvalLine, fmtDate, formatCents, type WorkflowClaim } from "./format";
 import { CHURCH_NAME, fitScale } from "../../ui";
+import { PrintApprovalProof, usePrintProof } from "../signatures/ApprovalProof";
 import "./print.css";
 
 interface Contact {
@@ -33,12 +34,13 @@ interface PaymentInfo {
 
 export default function PrintPage() {
   const { claimId } = useParams();
-  const { account } = useSession();
+  const { account, user } = useSession();
   const { claim, state } = useClaim(claimId);
   return (
     <StaffLayout>
       {state === "ok" && claim && account ? (
-        <PrintSheet claim={claim} staffAll={account.accountType === "finance" || account.accountType === "admin"} />
+        <PrintSheet key={`${claim.id}:${claim.round}:${claim.restoreNo}:${user?.uid}`}
+          claim={claim} staffAll={account.accountType === "finance" || account.accountType === "admin"} />
       ) : (
         <main className="page">{state === "loading" ? "불러오는 중…" : "청구서를 볼 수 없습니다."}</main>
       )}
@@ -84,8 +86,12 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
   const [urls, setUrls] = useState<Record<string, ReceiptUrl | "error">>({});
   const [loaded, setLoaded] = useState<Record<string, string>>({});
   const [printWhenReady, setPrintWhenReady] = useState(false);
+  const [proofRefresh, setProofRefresh] = useState(0);
   const [zoomed, setZoomed] = useState(false);
   const preview = usePreviewScale();
+  const target = { claimId: claim.id, round: claim.round, restoreNo: claim.restoreNo ?? 0 };
+  const deptProof = usePrintProof({ ...target, stage: "dept" }, !!claim.approvals?.dept?.signatureEvidence, proofRefresh);
+  const chairProof = usePrintProof({ ...target, stage: "chair" }, !!claim.approvals?.chair?.signatureEvidence, proofRefresh);
   const files = useMemo(
     () => claim.entries.flatMap((e, i) => (e.fileIds ?? []).map((f, k) => ({ fileId: f, receiptNo: i + 1, page: k + 1, entry: e }))),
     [claim.entries],
@@ -118,7 +124,7 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
 
   // Ready when every file has a fresh URL and every image finished loading / every PDF finished rendering
   // (or fell back to its link). Errors need no load.
-  const ready = files.every((f) => {
+  const ready = !deptProof.loading && !chairProof.loading && files.every((f) => {
     const u = urls[f.fileId];
     return !!u && (u === "error" || loaded[f.fileId] === u.url);
   });
@@ -130,6 +136,7 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
   }, [printWhenReady, ready]);
   const startPrint = async () => {
     setPrintWhenReady(true);
+    setProofRefresh((current) => current + 1);
     await loadUrls(); // fresh 5-minute URLs at print time (12.1)
   };
 
@@ -153,7 +160,7 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
           </button>
         )}
         <button className="btn primary" onClick={() => void startPrint()} disabled={printWhenReady}>
-          {printWhenReady ? "영수증 준비 중…" : "인쇄"}
+          {printWhenReady ? "영수증·승인 자료 준비 중…" : "인쇄"}
         </button>
       </div>
       <div
@@ -263,10 +270,12 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
               <td>
                 이름 Name: {c.approvals?.dept?.holderName ?? ""}
                 <div className="pr-esign">{approvalLine(c.approvals?.dept)}</div>
+                <PrintApprovalProof value={deptProof} />
               </td>
               <td>
                 이름 Name: {c.approvals?.chair?.holderName ?? ""}
                 <div className="pr-esign">{approvalLine(c.approvals?.chair)}</div>
+                <PrintApprovalProof value={chairProof} />
               </td>
             </tr>
           </tbody>
@@ -288,7 +297,7 @@ function PrintSheet({ claim, staffAll }: { claim: WorkflowClaim; staffAll: boole
           </tbody>
         </table>
         <div className="pr-note">
-          *영수증은 사용 내역의 순서(#번호)대로 다음 장부터 붙어 있습니다. 이 청구서는 전자 결재로 승인되어 서명 대신 승인 기록을 표시합니다.
+          *영수증은 사용 내역의 순서(#번호)대로 다음 장부터 붙어 있습니다.
         </div>
 
         {files.map((f) => {

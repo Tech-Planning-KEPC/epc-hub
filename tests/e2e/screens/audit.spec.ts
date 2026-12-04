@@ -8,7 +8,7 @@ import { expect, test, type Browser, type Page, type TestInfo } from "@playwrigh
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
-import { adminRequest, clearRateLimits, fnLib, seedStaffAccount } from "../helpers/admin";
+import { adminRequest, clearRateLimits, db, fnLib, seedStaffAccount } from "../helpers/admin";
 import { ACCOUNTS, COMMITTEE, loginIdOf, type E2EAccount } from "../helpers/accounts";
 import { attachFile, chooseDepartment, fillClaimant, pastDate, randomLetters, receiptCard, UI_TEXT, uniqueEmail, verifyEmail } from "../helpers/claimant";
 import { receiptJpeg } from "../helpers/images";
@@ -247,6 +247,40 @@ const SCREENS: Screen[] = [
   {
     id: "leader-name-menu",
     run: async ({ actor }, check) => { const p = await actor(ACCOUNTS.leader); await go(p, "/app", "결재 대기"); await withMenu(p, `${ACCOUNTS.leader.holderName} 메뉴`, check); },
+  },
+
+  {
+    id: "leader-signature-library",
+    run: async ({ actor }, check) => {
+      const p = await actor(ACCOUNTS.leader);
+      await go(p, "/me", "내 정보");
+      const library = p.getByRole("region", { name: "내 서명" });
+      await library.getByRole("button", { name: "서명 추가" }).click();
+      await library.getByRole("button", { name: "화면에 서명" }).click();
+      await expect(library.getByLabel("서명 입력 영역")).toBeVisible();
+      await check(p);
+    },
+  },
+  {
+    id: "leader-signature-approval",
+    run: async ({ actor, seed }, check) => {
+      const p = await actor(ACCOUNTS.leader);
+      const settings = db.doc("settings/signature");
+      const previous = (await settings.get()).data();
+      try {
+        await settings.set({ mode: "required", generation: 3001 }, { merge: true });
+        await go(p, `/app/claims/${seed.dept.id}`, seed.dept.no);
+        await p.locator(".wf-detail-actions").getByRole("button", { name: "승인", exact: true }).click();
+        const dialog = p.getByRole("dialog");
+        await dialog.getByLabel("직접 서명", { exact: true }).check();
+        await expect(dialog.getByLabel("서명 입력 영역")).toBeVisible();
+        await check(p, { scope: '[role="dialog"]', full: false });
+        await dialog.getByRole("button", { name: "닫기" }).click();
+      } finally {
+        if (previous) await settings.set(previous);
+        else await settings.delete();
+      }
+    },
   },
 
   // ---- chair (위원장)

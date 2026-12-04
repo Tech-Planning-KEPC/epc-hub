@@ -12,6 +12,7 @@ import { ReceiptCards } from "./receipts";
 import { OwnDuplicateComparisons } from "./OwnDuplicateComparisons";
 import { DuplicateStatusBadge } from "../duplicates/DuplicateStatusBadge";
 import { useTxnMatch } from "../duplicates/useTxnMatch";
+import { StaffApprovalProof } from "../signatures/ApprovalProof";
 import { Badge, Button, LinkButton, Notice, Section, Skeleton, StatusBadge } from "../../ui";
 import {
   STAGE_LABEL,
@@ -106,6 +107,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
   const [diff, setDiff] = useState<RoundDiff | null>(null);
   const [showRemoved, setShowRemoved] = useState(false);
   const [showComparison, setShowComparison] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   useEffect(() => {
     call<{ events: ClaimEventView[] }>("listClaimEvents", { claimId: claim.id })
@@ -290,13 +292,16 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
       </Section>
 
       {/* History (approvals + events), collapsed (8.3.4 ⑫). */}
-      <details className="ui-section wf-history">
+      <details className="ui-section wf-history" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
         <summary>진행 기록</summary>
         <h2 className="wf-history-title">결재 이력</h2>
         {(["dept", "chair", "finance"] as const).map((s) => (
           <div key={s} className="row wf-approval-line">
             <strong>{STAGE_LABEL[s]}</strong>
             <span>{claim.approvals?.[s] ? approvalLine(claim.approvals[s]) : <span className="muted">—</span>}</span>
+            {historyOpen && s !== "finance" && claim.approvals?.[s] && <StaffApprovalProof
+              key={`${claim.id}:${claim.round}:${claim.restoreNo}:${claim.status}:${claim.assignee?.accountId}:${s}`}
+              target={{ claimId: claim.id, round: claim.round, restoreNo: claim.restoreNo ?? 0, stage: s }} />}
           </div>
         ))}
         <h2 className="wf-history-title">기록</h2>
@@ -310,6 +315,12 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
                 {e.stage ? ` (${STAGE_LABEL[e.stage]})` : ""} ·{" "}
                 {typeof e.actor === "string" ? (e.actor === "claimant" ? "청구인" : "시스템") : `${e.actor.accountId}${e.actor.holderName ? " " + e.actor.holderName : ""}`}
                 {e.reason ? ` — ${e.reason}` : ""}
+                {historyOpen && e.type === "approved" && (e.stage === "dept" || e.stage === "chair") &&
+                  (e.round !== claim.round || (e.details?.restoreNo ?? 0) !== (claim.restoreNo ?? 0) || !claim.approvals?.[e.stage]) &&
+                  <StaffApprovalProof target={{
+                    claimId: claim.id, round: e.round,
+                    restoreNo: typeof e.details?.restoreNo === "number" ? e.details.restoreNo : 0, stage: e.stage,
+                  }} />}
               </li>
             ))}
             {events.length === 0 && <li className="muted">기록이 없습니다.</li>}
@@ -319,7 +330,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
 
       {me.accountType === "admin" && <AdminClaimTools claim={claim} />}
 
-      {myTurn && <ClaimActions key={`${claim.id}:${claim.round}:${claim.assignee?.stage}`} claim={claim} me={me} />}
+      <ClaimActions key={`${claim.id}:${me.accountId}`} claim={claim} me={me} canAct={myTurn} />
     </div>
   );
 }

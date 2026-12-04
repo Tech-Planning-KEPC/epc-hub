@@ -1,5 +1,5 @@
 // /me: 내 정보 (9.6), 로그인용 개인 이메일 (9.14.7), 알림 이메일 (9.8, 최대 5개, 코드 확인), 비밀번호 변경 (9.11, 새 로그인 계정).
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { signOut } from "firebase/auth";
 import { LIMITS } from "@shared/constants";
@@ -10,7 +10,8 @@ import { useSession } from "../../lib/session";
 import { StaffLayout } from "../../components/StaffLayout";
 import { ErrorLine, NewPasswordFlow, isCancelled, useReauth, type FlowResult } from "./components";
 import { ACCOUNT_TYPE_TEXT, fmtTime, messageOf } from "./flows";
-import { Field, InlineField, PageTitle } from "../../ui";
+import { Field, InlineField, LinkButton, PageTitle } from "../../ui";
+import { SignatureLibraryPanel } from "../signatures/SignatureLibraryPanel";
 
 interface MyEmail {
   emailId: string;
@@ -520,9 +521,10 @@ function LoginMailCheck({ me, prompt, onDone, onLater }: { me: MeInfo; prompt: b
 }
 
 export function MePage() {
-  const { account } = useSession();
+  const { account, user } = useSession();
   const nav = useNavigate();
-  const loc = useLocation() as { state?: { loginMailPrompt?: boolean; from?: string } };
+  const loc = useLocation() as { state?: { loginMailPrompt?: boolean; from?: string; returnToApproval?: string; showSignatures?: boolean } };
+  const signatureSection = useRef<HTMLDivElement>(null);
   const [me, setMe] = useState<MeInfo | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [loginMailDone, setLoginMailDone] = useState(false);
@@ -531,11 +533,17 @@ export function MePage() {
     void loadMe();
   }, []);
   const prompt = !!loc.state?.loginMailPrompt;
+  const canUseSignature = account?.status === "active" && (account.accountType === "dept" || account.accountType === "chair");
+  const approvalPath = loc.state?.returnToApproval;
+  useEffect(() => {
+    if (loc.state?.showSignatures && canUseSignature) signatureSection.current?.scrollIntoView();
+  }, [loc.state?.showSignatures, canUseSignature]);
   return (
     <StaffLayout>
       <main className="page narrow">
         <PageTitle>내 정보</PageTitle>
         <div className="stack">
+        {approvalPath && /^\/app\/claims\/[A-Za-z0-9_-]+$/.test(approvalPath) && <LinkButton variant="secondary" to={approvalPath}>청구서로 돌아가기</LinkButton>}
         {me && me.loginId && !me.loginMailVerified && (me.loginMailPrompt || !prompt) && (
           <LoginMailCheck
             me={me}
@@ -563,6 +571,7 @@ export function MePage() {
         <Profile key={account?.accountId} me={me} />
         <LoginAlias reloadKey={reloadKey} />
         <NotifyEmails reloadKey={reloadKey} onChanged={() => void loadMe()} />
+        {canUseSignature && <div ref={signatureSection}><SignatureLibraryPanel key={user?.uid} /></div>}
         <ChangePassword />
         </div>
       </main>

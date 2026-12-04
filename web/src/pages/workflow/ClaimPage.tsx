@@ -10,7 +10,7 @@ import { useClaim } from "./useClaims";
 
 export default function ClaimPage() {
   const { claimId } = useParams();
-  const { account } = useSession();
+  const { account, user } = useSession();
   const { claim, state } = useClaim(claimId);
   return (
     <StaffLayout>
@@ -28,7 +28,7 @@ export default function ClaimPage() {
                 이 청구서의 현재 내용을 볼 권한이 없습니다. 다시 제출되며 부서가 바뀐 청구는 내가 관여한 회차만 볼 수 있습니다.
               </Notice>
             )}
-            {state === "ok" && claim && account && <ClaimDetail claim={claim} me={account} />}
+            {state === "ok" && claim && account && <ClaimDetail key={`${claim.id}:${user?.uid}`} claim={claim} me={account} />}
           </section>
         </div>
       </main>

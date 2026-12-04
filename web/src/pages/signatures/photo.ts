@@ -1,0 +1,123 @@
+import { decodeUprightBitmap, makePhotoCanvas } from "../../lib/photoCanvas";
+
+export const MAX_ORIGINAL_BYTES = 15 * 1024 * 1024;
+const MAX_PHOTO_BYTES = 1.5 * 1024 * 1024;
+const MAX_EDGE = 1600;
+export const SIGNATURE_FILE_TYPES = "image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif";
+export type Crop = { left: number; top: number; right: number; bottom: number };
+export const FULL_CROP: Crop = { left: 0, top: 0, right: 100, bottom: 100 };
+
+export function imageKind(bytes: Uint8Array): "jpeg" | "png" | "webp" | "heic" | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const ascii = (offset: number, size: number) => String.fromCharCode(...bytes.subarray(offset, offset + size));
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    // Multi-Picture Format files use an APP2 MPF segment before the image scan.
+    for (let i = 2; i + 4 <= bytes.length && bytes[i] === 0xff;) {
+      while (i + 1 < bytes.length && bytes[i + 1] === 0xff) i++;
+      const marker = bytes[i + 1];
+      if (marker === 0xda || marker === 0xd9) break;
+      if (i + 4 > bytes.length) return null;
+      const segment = view.getUint16(i + 2);
+      if (segment < 2 || i + 2 + segment > bytes.length) return null;
+      if (marker === 0xe2 && segment >= 6 && ascii(i + 4, 4) === "MPF\0") return null;
+      i += segment + 2;
+    }
+    return "jpeg";
+  }
+  if (bytes[0] === 137 && ascii(1, 7) === "PNG\r\n\x1a\n") {
+    for (let i = 8; i + 12 <= bytes.length;) {
+      if (ascii(i + 4, 4) === "acTL") return null;
+      if (ascii(i + 4, 4) === "IEND") return "png";
+      i += view.getUint32(i) + 12;
+    }
+    return null;
+  }
+  if (ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP") {
+    for (let i = 12; i + 8 <= bytes.length;) {
+      const tag = ascii(i, 4);
+      if (tag === "ANIM" || tag === "ANMF") return null;
+      const size = view.getUint32(i + 4, true);
+      if (i + 8 + size > bytes.length) return null;
+      if (tag === "VP8X" && size > 0 && (bytes[i + 8] & 0x02)) return null;
+      i += 8 + size + (size % 2);
+    }
+    return "webp";
+  }
+  if (bytes.length >= 16 && ascii(4, 4) === "ftyp" && ["heic", "heix", "mif1"].includes(ascii(8, 4))) {
+    const end = Math.min(bytes.length, view.getUint32(0));
+    for (let i = 16; i + 4 <= Math.min(end, 256); i += 4) {
+      if (["msf1", "hevc", "hevx", "avif", "avis"].includes(ascii(i, 4))) return null;
+    }
+    return "heic";
+  }
+  return null;
+}
+
+async function decode(file: File): Promise<ImageBitmap | HTMLImageElement> {
+  if (typeof createImageBitmap === "function") {
+    try { return await decodeUprightBitmap(file); } catch { /* Try native image decoding below. */ }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    return await new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("image_unreadable"));
+      img.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function loadSignaturePhoto(file: File) {
+  if (file.size > MAX_ORIGINAL_BYTES) throw new Error("image_too_large");
+  if (!imageKind(new Uint8Array(await file.arrayBuffer()))) throw new Error("image_not_supported");
+  const img = await decode(file);
+  try {
+    if (img.width < 1 || img.height < 1) throw new Error("image_unreadable");
+    const factor = Math.min(1, MAX_EDGE / Math.max(img.width, img.height));
+    const result = makePhotoCanvas(Math.max(1, Math.round(img.width * factor)), Math.max(1, Math.round(img.height * factor)));
+    const ctx = result.getContext("2d")!;
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, result.width, result.height);
+    ctx.drawImage(img, 0, 0, result.width, result.height);
+    return result;
+  } finally {
+    if ("close" in img) img.close();
+  }
+}
+
+export function rotatePhoto(source: HTMLCanvasElement) {
+  const result = makePhotoCanvas(source.height, source.width);
+  const ctx = result.getContext("2d")!;
+  ctx.translate(result.width, 0);
+  ctx.rotate(Math.PI / 2);
+  ctx.drawImage(source, 0, 0);
+  return result;
+}
+
+export function drawCrop(source: HTMLCanvasElement, crop: Crop) {
+  const sx = Math.round(source.width * crop.left / 100);
+  const sy = Math.round(source.height * crop.top / 100);
+  const width = Math.max(1, Math.round(source.width * crop.right / 100) - sx);
+  const height = Math.max(1, Math.round(source.height * crop.bottom / 100) - sy);
+  const result = makePhotoCanvas(width, height);
+  result.getContext("2d")!.drawImage(source, sx, sy, width, height, 0, 0, width, height);
+  return result;
+}
+
+export async function photoBase64(source: HTMLCanvasElement, crop: Crop) {
+  const cropped = drawCrop(source, crop);
+  for (const quality of [0.92, 0.8, 0.65, 0.5, 0.35]) {
+    const blob = await new Promise<Blob | null>((resolve) => cropped.toBlob(resolve, "image/jpeg", quality));
+    if (!blob || blob.type !== "image/jpeg" || blob.size > MAX_PHOTO_BYTES) continue;
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",")[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+  throw new Error("image_too_large");
+}

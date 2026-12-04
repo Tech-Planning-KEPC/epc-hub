@@ -9,6 +9,7 @@ import { call } from "../../lib/api";
 import { firestore } from "../../lib/firebaseFirestore";
 import { Icon, Notice, PageTitle, Skeleton, type IconName } from "../../ui";
 import type { AdminQueueResult } from "./adminApi";
+import { SIGNATURE_SETTINGS_PATH } from "../signatures/api";
 
 
 interface Counts {
@@ -104,6 +105,7 @@ export default function AdminHomePage() {
           <Tile to={PATHS.adminMailJobs} icon="alert" label="메일 발송 실패" />
           <Tile to={PATHS.adminAudit} icon="list" label="감사 기록" />
           <Tile to={PATHS.adminOcr} icon="camera" label="영수증 자동 읽기" />
+          <Tile to={SIGNATURE_SETTINGS_PATH} icon="file" label="승인 서명 설정" />
           <Tile to={PATHS.adminQr} icon="image" label="청구서 작성 QR 코드" />
         </nav>
       </main>

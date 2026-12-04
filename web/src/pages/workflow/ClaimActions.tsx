@@ -1,11 +1,13 @@
 // Approve / reject buttons for the assignee (design 8.2): bottom bar on phones, above the detail on computers.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import { call } from "../../lib/api";
 import type { MyAccount } from "../../lib/session";
 import { BottomBar, Button, Field, Notice, Sheet } from "../../ui";
 import { formatCents, type WorkflowClaim } from "./format";
+import { ApprovalDialog } from "../signatures/ApprovalDialog";
+import { loadSignatureMode, type ModeSettings } from "../signatures/api";
 
 /** Whether this account acts on the claim now (same test as the server's, which is authoritative). */
 export function isMyTurn(c: WorkflowClaim, me: MyAccount): boolean {
@@ -16,20 +18,36 @@ export function isMyTurn(c: WorkflowClaim, me: MyAccount): boolean {
   return false;
 }
 
-export function ClaimActions({ claim, me }: { claim: WorkflowClaim; me: MyAccount }) {
+export function ClaimActions({ claim, me, canAct }: { claim: WorkflowClaim; me: MyAccount; canAct: boolean }) {
   const [mode, setMode] = useState<"approve" | "reject" | null>(null);
+  const [opened, setOpened] = useState<WorkflowClaim | null>(null);
+  const [approvalSettings, setApprovalSettings] = useState<ModeSettings | null>(null);
+  const [modeRefresh, setModeRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const nav = useNavigate();
-  const stage = claim.assignee!.stage;
-  const base = { claimId: claim.id, stage, round: claim.round };
+  const stage = opened?.assignee?.stage;
+  const base = { claimId: claim.id, stage, round: opened?.round };
+  const isCurrentTurn = canAct && stage === claim.assignee?.stage && opened?.round === claim.round;
+  const held = claim.assignee?.stage !== "finance" && !!approvalSettings?.restoreHold;
+  useEffect(() => {
+    if (!canAct || claim.assignee?.stage === "finance") return;
+    let active = true;
+    loadSignatureMode().then((r) => { if (active) setApprovalSettings(r); }).catch(() => {});
+    return () => { active = false; };
+  }, [canAct, claim.assignee?.stage, mode, modeRefresh]);
+  const close = () => { setMode(null); setOpened(null); };
+  const approved = (already: boolean) => {
+    close();
+    nav(PATHS.approverQueue, { state: { flash: `${claim.claimNo} ${already ? "이미 승인되었습니다." : "승인했습니다."}` } });
+  };
 
   async function run(fn: () => Promise<unknown>, done: string) {
     setBusy(true);
     setErr(null);
     try {
       await fn();
-      setMode(null);
+      close();
       nav(PATHS.approverQueue, { state: { flash: done } });
     } catch (e: any) {
       setErr(e.message);
@@ -41,16 +59,26 @@ export function ClaimActions({ claim, me }: { claim: WorkflowClaim; me: MyAccoun
   return (
     <>
       {/* Phones: fixed bottom bar above the tab bar; larger screens: at the content end, right (8.3.4 ⑫). */}
-      <BottomBar className="wf-detail-actions" summary={<>합계 <strong>{formatCents(claim.totalCents)}</strong></>}>
-        <Button variant="danger" onClick={() => { setMode("reject"); setErr(null); }}>반려</Button>
-        <Button variant="primary" block={false} onClick={() => { setMode("approve"); setErr(null); }}>승인</Button>
-      </BottomBar>
+      {canAct && held && <Notice tone="warn" live>
+        자료 복원 검증 중입니다. 검증 뒤 다시 승인할 수 있습니다.{" "}
+        <Button variant="text" onClick={() => setModeRefresh((n) => n + 1)}>설정 다시 확인</Button>
+      </Notice>}
+      {canAct && <BottomBar className="wf-detail-actions" summary={<>합계 <strong>{formatCents(claim.totalCents)}</strong></>}>
+        <Button variant="danger" onClick={() => { setOpened(claim); setMode("reject"); setErr(null); }}>반려</Button>
+        <Button variant="primary" block={false} disabled={held} onClick={() => { setOpened(claim); setMode("approve"); setErr(null); }}>
+          {claim.assignee?.stage !== "finance" && approvalSettings?.mode === "outage" ? "서명 없이 승인" : "승인"}
+        </Button>
+      </BottomBar>}
+      {mode === "approve" && opened && (stage === "dept" || stage === "chair") && (
+        <ApprovalDialog claim={opened} stage={stage} isCurrentTurn={isCurrentTurn} holder={me.holderName ?? me.label}
+          onClose={close} onApproved={approved} />
+      )}
       <Sheet
-        open={mode === "approve"}
+        open={mode === "approve" && stage === "finance"}
         title="승인"
         confirmLabel="승인하기"
         busy={busy}
-        onCancel={() => !busy && setMode(null)}
+        onCancel={() => !busy && close()}
         onConfirm={() => run(() => call("approveClaim", base), `${claim.claimNo} 승인했습니다.`)}
       >
         <p style={{ margin: 0 }}>
@@ -59,7 +87,7 @@ export function ClaimActions({ claim, me }: { claim: WorkflowClaim; me: MyAccoun
         </p>
         {err && <Notice tone="error" live className="wf-mt">{err}</Notice>}
       </Sheet>
-      {mode === "reject" && <RejectDialog claim={claim} onClose={() => setMode(null)} />}
+      {mode === "reject" && opened && <RejectDialog claim={opened} onClose={close} />}
     </>
   );
 }

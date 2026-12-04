@@ -73,7 +73,7 @@ export const AUDIT_PROJECTS: Record<string, AuditMeta> = {
 /** Admin screens cannot be reached in the emulator (admin TOTP, production rules): reported as excluded. */
 export const ADMIN_EXCLUDED = [
   "/admin", "/admin/queue", "/admin/accounts", "/admin/codes", "/admin/mail", "/admin/mail/jobs", "/admin/ocr",
-  "/admin/qr", "admin: /app/history (claim search), /app/committee, /app/registrations, menus",
+  "/admin/qr", "/admin/signatures", "admin: /app/history (claim search), /app/committee, /app/registrations, menus",
 ];
 
 /**

@@ -3,6 +3,8 @@
 // receipts are not blurred before the server's single processing pass). No strong correction here (greyscale,
 // contrast and sharpening are done once by the server). PDFs are uploaded as-is.
 // HEIC is converted when the browser can decode it; otherwise the user is asked to switch the camera setting.
+import { decodeUprightBitmap, makePhotoCanvas } from "../../../lib/photoCanvas";
+
 export const MAX_SHORT_SIDE = 1600;
 export const MAX_LONG_SIDE = 4800;
 export const JPEG_QUALITY = 0.9;
@@ -41,14 +43,12 @@ export async function prepareFile(file: File): Promise<{ blob: Blob; contentType
   if (!file.type.startsWith("image/") && !isHeic(file)) throw new PrepareError("file_type_not_allowed");
   let bmp: ImageBitmap;
   try {
-    bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    bmp = await decodeUprightBitmap(file);
   } catch {
     throw new PrepareError(isHeic(file) ? "heic_unsupported" : "image_unreadable");
   }
   const { width: w, height: h } = uploadSize(bmp.width, bmp.height);
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
+  const canvas = makePhotoCanvas(w, h);
   try {
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new PrepareError("image_unreadable");

@@ -1,5 +1,6 @@
 // Canvas side of the in-page receipt scanner, phase 1 (design.md 8.1 영수증 스캔). Loaded only with the
 // scanner (dynamic import). Every canvas made here must be released with releaseCanvas when the scanner closes.
+import { decodeUprightBitmap, makePhotoCanvas } from "../../../lib/photoCanvas";
 import { canvasToJpeg, grayPreviewPixels, markPrepared, releaseCanvas, JPEG_QUALITY, MAX_LONG_SIDE, MAX_SHORT_SIDE } from "./images";
 import { detectQuad, quadOutputSize, scaleQuad, toGray, warpQuad, type Quad } from "./scanGeometry";
 
@@ -19,16 +20,9 @@ export interface ScanSource {
   scale: number;
 }
 
-function makeCanvas(w: number, h: number): HTMLCanvasElement {
-  const c = document.createElement("canvas");
-  c.width = w;
-  c.height = h;
-  return c;
-}
-
 function drawScaled(src: CanvasImageSource, sw: number, sh: number, longSide: number): HTMLCanvasElement {
   const s = Math.min(1, longSide / Math.max(sw, sh));
-  const c = makeCanvas(Math.max(1, Math.round(sw * s)), Math.max(1, Math.round(sh * s)));
+  const c = makePhotoCanvas(Math.max(1, Math.round(sw * s)), Math.max(1, Math.round(sh * s)));
   const ctx = c.getContext("2d")!;
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(src, 0, 0, c.width, c.height);
@@ -37,12 +31,12 @@ function drawScaled(src: CanvasImageSource, sw: number, sh: number, longSide: nu
 
 /** Decode a camera photo upright (EXIF applied) at working resolution. Throws when the browser cannot decode it. */
 export async function loadSource(file: Blob): Promise<ScanSource> {
-  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const bmp = await decodeUprightBitmap(file);
   try {
     const s = Math.min(1, Math.sqrt(SOURCE_MAX_PIXELS / (bmp.width * bmp.height)));
     const w = Math.max(1, Math.round(bmp.width * s));
     const h = Math.max(1, Math.round(bmp.height * s));
-    const full = makeCanvas(w, h);
+    const full = makePhotoCanvas(w, h);
     const ctx = full.getContext("2d");
     if (!ctx) throw new Error("no 2d context");
     ctx.fillStyle = "#fff";
@@ -79,7 +73,7 @@ export function detectCorners(s: ScanSource): Quad | null {
 export function warpCanvas(src: HTMLCanvasElement, quad: Quad, caps?: { short: number; long: number }): HTMLCanvasElement {
   const { width, height } = quadOutputSize(quad, caps);
   const data = src.getContext("2d")!.getImageData(0, 0, src.width, src.height).data;
-  const out = makeCanvas(width, height);
+  const out = makePhotoCanvas(width, height);
   const pixels = warpQuad(data, src.width, src.height, quad, width, height);
   out.getContext("2d")!.putImageData(new ImageData(pixels as Uint8ClampedArray<ArrayBuffer>, width, height), 0, 0);
   return out;

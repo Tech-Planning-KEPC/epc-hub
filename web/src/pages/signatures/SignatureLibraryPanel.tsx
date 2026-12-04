@@ -1,0 +1,315 @@
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { call } from "../../lib/api";
+import { Button, Field, Notice, Section, Sheet } from "../../ui";
+import { fmtDate } from "../workflow/format";
+import { loadSignatureLibrary, pngDataUrl, signatureError, signatureReason, type SignatureItem, type SignatureLibrary } from "./api";
+import { SignatureCanvas } from "./SignatureCanvas";
+import { drawCrop, FULL_CROP, loadSignaturePhoto, photoBase64, rotatePhoto, SIGNATURE_FILE_TYPES, type Crop } from "./photo";
+
+type ExtractResult = { status: "pending" | "done" | "failed" | "cancelled"; pngBase64?: string; expiresAt?: number; reason?: string };
+const cancelExtraction = (operationId: string) =>
+  call("extractMySignature", { mode: "cancel", operationId }).catch(() => undefined);
+
+function formatPhotoError(e: unknown) {
+  if (e instanceof Error && e.message === "image_too_large") return "사진이 너무 큽니다. 15 MiB 이하의 사진을 고르거나 다시 찍어 주세요.";
+  return "사진을 열 수 없습니다. JPEG·PNG·정적 WebP 한 장을 고르거나 직접 서명해 주세요.";
+}
+
+function PhotoCrop({ photo, crop, onCrop }: { photo: HTMLCanvasElement; crop: Crop; onCrop: (next: Crop) => void }) {
+  const preview = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const target = preview.current!;
+    const cropped = drawCrop(photo, crop);
+    target.width = cropped.width;
+    target.height = cropped.height;
+    target.getContext("2d")?.drawImage(cropped, 0, 0);
+  }, [photo, crop]);
+  const controls: { name: keyof Crop; label: string; min: number; max: number }[] = [
+    { name: "left", label: "왼쪽 경계", min: 0, max: crop.right - 5 },
+    { name: "right", label: "오른쪽 경계", min: crop.left + 5, max: 100 },
+    { name: "top", label: "위쪽 경계", min: 0, max: crop.bottom - 5 },
+    { name: "bottom", label: "아래쪽 경계", min: crop.top + 5, max: 100 },
+  ];
+  return <>
+    <canvas ref={preview} className="signature-shade" role="img" aria-label="자른 서명 사진 미리보기" />
+    <div className="signature-crop-grid">
+      {controls.map(({ name, label, min, max }) => <Field key={name} label={label}>
+        <input type="range" min={min} max={max} value={crop[name]} onChange={(e) => onCrop({ ...crop, [name]: e.target.valueAsNumber })} />
+      </Field>)}
+    </div>
+  </>;
+}
+
+function SignatureEditor({ view, onClose, onSaved, onConsent }: {
+  view: SignatureLibrary;
+  onClose: () => void;
+  onSaved: () => void;
+  onConsent: (agreed: boolean) => void;
+}) {
+  const [mode, setMode] = useState<"direct" | "photo" | null>(null);
+  const [alias, setAlias] = useState("");
+  const [png, setPng] = useState<string | null>(null);
+  const [photo, setPhoto] = useState<HTMLCanvasElement | null>(null);
+  const [crop, setCrop] = useState<Crop>(FULL_CROP);
+  const [checked, setChecked] = useState(false);
+  const [previewExpiry, setPreviewExpiry] = useState<number | null>(null);
+  const [busy, setBusy] = useState<"photo" | "extract" | "save" | null>(null);
+  const [error, setError] = useState("");
+  const [canCheckOperation, setCanCheckOperation] = useState(false);
+  const selectedFile = useRef<HTMLInputElement>(null);
+  const cameraFile = useRef<HTMLInputElement>(null);
+  const galleryFile = useRef<HTMLInputElement>(null);
+  const op = useRef<string | null>(null);
+  const selection = useRef(0);
+  const working = useRef<number | null>(null);
+  useEffect(() => () => {
+    selection.current++;
+    if (op.current) void cancelExtraction(op.current);
+  }, []);
+  useEffect(() => {
+    if (previewExpiry === null) return;
+    const timeout = window.setTimeout(() => {
+      setPng(null);
+      setError("미리보기가 만료되었습니다. 사진을 다시 확인하고 추출해 주세요.");
+    }, Math.max(0, previewExpiry - Date.now()));
+    return () => window.clearTimeout(timeout);
+  }, [previewExpiry]);
+
+  function invalidate() {
+    const version = ++selection.current;
+    working.current = null;
+    if (op.current) void cancelExtraction(op.current);
+    op.current = null;
+    setPng(null);
+    setPreviewExpiry(null);
+    setCanCheckOperation(false);
+    setChecked(false);
+    setError("");
+    setBusy(null);
+    return version;
+  }
+
+  async function picked(file: File) {
+    const version = invalidate();
+    setMode("photo");
+    setPhoto(null);
+    setCrop(FULL_CROP);
+    setBusy("photo");
+    try {
+      const ready = await loadSignaturePhoto(file);
+      if (version === selection.current) setPhoto(ready);
+    } catch (e) {
+      if (version === selection.current) setError(formatPhotoError(e));
+    } finally {
+      if (version === selection.current) setBusy(null);
+    }
+  }
+
+  async function showResult(result: ExtractResult, operationId: string, version: number) {
+    for (let i = 0; result.status === "pending" && i < 12; i++) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1200));
+      if (version !== selection.current) return;
+      result = await call<ExtractResult>("extractMySignature", { mode: "status", operationId });
+    }
+    if (version !== selection.current) return;
+    if (result.status === "done" && result.pngBase64) {
+      setPng(result.pngBase64);
+      setPreviewExpiry(result.expiresAt ?? Date.now() + 15 * 60_000);
+    } else if (result.status === "pending") {
+      setCanCheckOperation(true);
+      setError("아직 서명을 추출하고 있습니다. 같은 작업의 결과를 다시 확인할 수 있습니다.");
+    } else {
+      setPng(null);
+      setError(signatureReason(result.reason, "서명을 추출하지 못했습니다. 사진을 다시 자르거나 직접 서명해 주세요."));
+    }
+  }
+
+  async function extract(resume: boolean) {
+    if (working.current !== null || !photo || !checked || !view.ai.enabled) return;
+    const version = selection.current;
+    working.current = version;
+    setBusy("extract");
+    setError("");
+    setPng(null);
+    setPreviewExpiry(null);
+    setCanCheckOperation(false);
+    try {
+      if (resume && op.current) {
+        const operationId = op.current;
+        await showResult(await call<ExtractResult>("extractMySignature", { mode: "status", operationId }), operationId, version);
+        return;
+      }
+      if (op.current) await cancelExtraction(op.current);
+      const base64 = await photoBase64(photo, crop);
+      if (version !== selection.current) return;
+      if (!view.ai.agreed) {
+        await call("setMySignatureConsent", { noticeVersion: view.ai.noticeVersion, agreed: true });
+        if (version !== selection.current) return;
+        onConsent(true);
+      }
+      const operationId = crypto.randomUUID();
+      op.current = operationId;
+      const result = await call<ExtractResult>("extractMySignature", { mode: "start", operationId, photoBase64: base64 });
+      await showResult(result, operationId, version);
+    } catch (e) {
+      if (version === selection.current) {
+        setCanCheckOperation(!!op.current);
+        setError(signatureError(e, "결과를 확인하지 못했습니다. 같은 작업의 결과를 확인하거나 직접 서명할 수 있습니다."));
+      }
+    } finally {
+      if (working.current === version) working.current = null;
+      if (version === selection.current) setBusy(null);
+    }
+  }
+
+  async function save() {
+    if (working.current !== null || !png || (mode === "photo" && (!op.current || (previewExpiry !== null && previewExpiry <= Date.now())))) return;
+    const version = selection.current;
+    working.current = version;
+    setError("");
+    setBusy("save");
+    try {
+      await call("saveMySignature", { alias: alias.trim() || undefined, ...(mode === "photo" ? { operationId: op.current } : { pngBase64: png }) });
+      op.current = null;
+      onSaved();
+    } catch (e) {
+      setError(signatureError(e, "서명을 저장하지 못했습니다. 내 서명 목록에서 저장 여부를 확인해 주세요."));
+    } finally {
+      if (working.current === version) working.current = null;
+      setBusy(null);
+    }
+  }
+
+  const fileInput = (ref: RefObject<HTMLInputElement | null>, label: string, accept: string, capture?: "environment") =>
+    <input ref={ref} type="file" accept={accept} capture={capture} hidden aria-label={label}
+      onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void picked(file); }} />;
+
+  return <div className="signature-library-item stack">
+    <h3>서명 추가</h3>
+    <div className="signature-actions">
+      <Button variant="secondary" disabled={busy === "save"} onClick={() => { invalidate(); setPhoto(null); setMode("direct"); }}>화면에 서명</Button>
+      {view.ai.enabled && <>
+        <Button variant="secondary" disabled={busy === "save"} onClick={() => selectedFile.current?.click()}>파일에서 불러오기</Button>
+        <Button variant="secondary" disabled={busy === "save"} onClick={() => cameraFile.current?.click()}>사진 찍기</Button>
+        <Button variant="secondary" disabled={busy === "save"} onClick={() => galleryFile.current?.click()}>사진첩에서 불러오기</Button>
+        {fileInput(selectedFile, "서명 파일", SIGNATURE_FILE_TYPES)}
+        {fileInput(cameraFile, "서명 사진 찍기", "image/*", "environment")}
+        {fileInput(galleryFile, "서명 사진첩", SIGNATURE_FILE_TYPES)}
+      </>}
+    </div>
+    {view.ai.enabled ? <p className="muted">흰 종이에 검은색이나 진한 색 펜으로 본인 서명 하나만 쓰고, 다른 글자나 표시 없이 밝은 곳에서 찍어 주세요. 카메라가 열리지 않으면 파일이나 사진첩을 선택해 주세요.</p>
+      : <p className="muted">현재는 화면에 직접 서명해 추가할 수 있습니다.</p>}
+    {mode === "direct" && <SignatureCanvas disabled={busy === "save"} onChange={setPng} />}
+    {busy === "photo" && <p role="status">사진을 불러오는 중…</p>}
+    {mode === "photo" && photo && <>
+      <fieldset className="signature-selection" disabled={busy === "save"}>
+        <legend>사진 회전·자르기</legend>
+        <Button variant="secondary" onClick={() => { invalidate(); setPhoto(rotatePhoto(photo)); setCrop(FULL_CROP); }}>오른쪽으로 90° 회전</Button>
+        <PhotoCrop photo={photo} crop={crop} onCrop={(next) => { invalidate(); setCrop(next); }} />
+      </fieldset>
+      <Notice tone="info">
+        사진에서 서명 영역을 찾기 위해 자른 사진 한 장을 Google Cloud의 미국 엔드포인트로 전송합니다. 업체 약관에 따라 사전 허락이나 지시 없이 학습에 쓰지 않으며, 남용 감지 목적으로 요청이 일정 기간 기록될 수 있습니다. 직접 서명하는 방법도 있습니다.
+        {" "}<a href="https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/zero-data-retention" target="_blank" rel="noreferrer">데이터 보관 안내</a>
+        {" · "}<a href="https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations" target="_blank" rel="noreferrer">처리 위치 안내</a>
+      </Notice>
+      <label className="row"><input type="checkbox" checked={checked} disabled={busy !== null} onChange={(e) => setChecked(e.target.checked)} />
+        안내를 확인했으며 자른 사진을 AI로 보내는 데 동의합니다.
+      </label>
+      <div className="signature-actions">
+        <Button variant="secondary" onClick={() => void extract(false)} disabled={!checked || busy !== null}>AI로 서명 추출</Button>
+        {canCheckOperation && <Button variant="secondary" onClick={() => void extract(true)} disabled={busy !== null}>같은 작업 결과 확인</Button>}
+      </div>
+      {busy === "extract" && <p role="status">서명을 추출하는 중…</p>}
+    </>}
+    {png && <>
+      <img className="signature-preview" src={pngDataUrl(png)} alt="저장할 서명 미리보기" />
+      {mode === "photo" && <p>획이 잘리거나 다른 표시가 섞였으면 다시 자르거나 촬영해 주세요.</p>}
+    </>}
+    <Field label="별칭 (선택)"><input value={alias} maxLength={30} onChange={(e) => setAlias(e.target.value)} disabled={busy === "save"} /></Field>
+    {error && <Notice tone="error" live>{error}</Notice>}
+    <div className="signature-actions">
+      <Button variant="primary" onClick={() => void save()} busy={busy === "save"} disabled={!png || busy !== null}>저장</Button>
+      <Button variant="secondary" onClick={onClose} disabled={busy === "save"}>취소</Button>
+    </div>
+  </div>;
+}
+
+export function SignatureLibraryPanel() {
+  const [view, setView] = useState<SignatureLibrary | null>(null);
+  const [reload, setReload] = useState(0);
+  const [editor, setEditor] = useState(false);
+  const [deleting, setDeleting] = useState<SignatureItem | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    let active = true;
+    loadSignatureLibrary().then((result) => { if (active) setView(result); })
+      .catch((e) => { if (active) setError(signatureError(e, "내 서명을 불러오지 못했습니다.")); });
+    return () => { active = false; };
+  }, [reload]);
+  async function remove() {
+    if (!deleting || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await call("deleteMySignature", { signatureId: deleting.signatureId });
+      setView((before) => before && { ...before, items: before.items.filter((item) => item.signatureId !== deleting.signatureId) });
+      setDeleting(null);
+      setMessage("서명을 삭제했습니다.");
+    } catch (e) {
+      setError(signatureError(e, "서명을 삭제하지 못했습니다. 같은 서명의 삭제를 다시 시도할 수 있습니다."));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function updateConsent(agreed: boolean) {
+    setView((before) => before && { ...before, ai: { ...before.ai, agreed } });
+  }
+  async function withdraw() {
+    if (!view || busy) return;
+    setBusy(true);
+    setEditor(false);
+    setError("");
+    try {
+      await call("setMySignatureConsent", { noticeVersion: view.ai.noticeVersion, agreed: false });
+      updateConsent(false);
+      setMessage("AI 서명 추출 동의를 철회했습니다.");
+    } catch (e) {
+      setError(signatureError(e, "동의를 철회하지 못했습니다. 다시 시도해 주세요."));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <Section title="내 서명" className="stack">
+    {error && !deleting && <Notice tone="error" live>{error}</Notice>}
+    {message && <Notice tone="success" live>{message}</Notice>}
+    {!view && !error && <p role="status">내 서명을 불러오는 중…</p>}
+    {!view && error && <Button variant="secondary" onClick={() => { setError(""); setReload((n) => n + 1); }}>다시 시도</Button>}
+    {view && <>
+      {view.items.length === 0 && <p className="muted">저장된 서명이 없습니다.</p>}
+      {view.items.map((item, index) => <div className="signature-library-item stack" key={item.signatureId}>
+        <strong>{item.alias ?? `서명 ${index + 1}`}</strong>
+        <img className="signature-preview" src={pngDataUrl(item.pngBase64)} alt="저장한 서명" />
+        <p className="muted">추가일 {fmtDate(item.createdAt)}</p>
+        <Button variant="danger" disabled={busy || editor} onClick={() => { setError(""); setDeleting(item); }}>삭제</Button>
+      </div>)}
+      {editor && <SignatureEditor view={view} onClose={() => setEditor(false)} onConsent={updateConsent}
+        onSaved={() => { setEditor(false); setMessage("서명을 저장했습니다."); setReload((n) => n + 1); }} />}
+      <div className="signature-actions">
+        {!editor && <Button variant="secondary" disabled={busy || view.items.length >= 5} onClick={() => { setMessage(""); setEditor(true); }}>서명 추가</Button>}
+        {view.ai.agreed && <Button variant="text" busy={busy && !deleting} onClick={() => void withdraw()}>AI 처리 동의 철회</Button>}
+      </div>
+      {view.items.length >= 5 && <p className="muted">서명은 최대 5개 저장할 수 있습니다. 새 서명을 추가하려면 먼저 기존 서명을 삭제해 주세요.</p>}
+    </>}
+    <Sheet open={!!deleting} title="저장한 서명을 삭제할까요?" confirmLabel="삭제" destructive busy={busy}
+      onCancel={() => setDeleting(null)} onConfirm={() => void remove()}>
+      {deleting && <>
+        {deleting.alias && <p>{deleting.alias}</p>}
+        <img className="signature-preview" src={pngDataUrl(deleting.pngBase64)} alt="삭제할 서명 미리보기" />
+        <p>새 승인에는 이 서명을 사용할 수 없습니다. 이전 승인에 사용된 사본은 해당 청구서에 남습니다. 이미 내려받은 사본은 이 화면에서 삭제할 수 없습니다.</p>
+      </>}
+      {error && <Notice tone="error" live>{error}</Notice>}
+    </Sheet>
+  </Section>;
+}
