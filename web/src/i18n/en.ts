@@ -50,7 +50,6 @@ export const en: Record<MsgKey, string> = {
   "report.title": "Report a problem",
   "report.received": "Report received (reference {number})",
   "report.home": "Back to home",
-  "report.staffFallback": "If you are signed in as staff, report the problem by email.",
   "report.sender": "Sender",
   "report.changeEmail": "Use a different email",
   "report.resetFailed": "Email verification could not be reset. Select Use a different email to try again.",
@@ -71,6 +70,8 @@ export const en: Record<MsgKey, string> = {
 
   // ---- shared on claimant screens ----
   "c.home": "Home",
+  "c.sessionChanged": "Your claim session changed. Please start again.",
+  "c.sessionRecovery": "Verify the same email to restore any text saved on this device. Attach your receipt files again.",
   "c.retry": "Try again",
   "c.claimNo": "Claim number",
   "c.round": "Round {n}",
@@ -138,8 +139,6 @@ export const en: Record<MsgKey, string> = {
   "kakao.open": "Open in browser",
   "kakao.copied": "Address copied",
   "kakao.copy": "Copy address",
-  "staff.title": "You're logged in with a staff account.",
-  "staff.logout": "Log out and continue",
   "links.sent": "If you have claims, we'll email you the links.",
   "links.get": "Email me the links",
 

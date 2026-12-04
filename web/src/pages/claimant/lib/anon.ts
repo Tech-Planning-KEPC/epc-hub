@@ -1,27 +1,15 @@
 // Anonymous claimant session (design.md 10.3). A staff login in the same browser is not a claimant session.
 // Also the first-screen preparation (design.md 8.1 첫 화면 표시): anonymous sign-in + createDraft, tracked as
 // preparing / slow (5 s) / stalled (20 s) / error, with a retry that reuses the in-flight request.
-import { signInAnonymously } from "firebase/auth";
-import { auth } from "../../../lib/firebase";
-
-export class StaffSessionError extends Error {}
-
-export async function ensureAnonymous(): Promise<string> {
-  await auth.authStateReady();
-  const u = auth.currentUser;
-  if (u?.isAnonymous) return u.uid;
-  if (u && !u.isAnonymous) throw new StaffSessionError("staff_session");
-  const cred = await signInAnonymously(auth);
-  return cred.user.uid;
-}
+export { ensureAnonymous } from "./firebase";
 
 // ---------- first-screen preparation ----------
 
 export const PREP_SLOW_MS = 5_000;
 export const PREP_STALL_MS = 20_000;
 
-/** preparing → slow (5 s) → stalled (20 s); error on failure; staff when a staff login is active; ready with a draft. */
-export type PrepPhase = "preparing" | "slow" | "stalled" | "error" | "staff" | "ready";
+/** preparing → slow (5 s) → stalled (20 s); error on failure; ready with a draft. */
+export type PrepPhase = "preparing" | "slow" | "stalled" | "error" | "ready";
 
 export interface PrepState {
   phase: PrepPhase;
@@ -106,11 +94,11 @@ export function createDraftPreparer(opts: {
           clearTimers();
           emit("ready", draftId);
         },
-        (e) => {
+        () => {
           if (mine !== attempt) return;
           inFlight = false;
           clearTimers();
-          emit(e instanceof StaffSessionError ? "staff" : "error");
+          emit("error");
         },
       );
     },

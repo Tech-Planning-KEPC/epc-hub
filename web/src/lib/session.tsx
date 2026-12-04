@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { onIdTokenChanged, signOut, type User } from "firebase/auth";
 import { FirebaseError } from "firebase/app";
-import { auth } from "./firebase";
+import { staffAuth } from "./firebase";
 import { ApiError, call } from "./api";
 import type { AccountType } from "@shared/constants";
 import { finishTiming, startTiming } from "./performance";
@@ -14,6 +14,7 @@ export interface MyAccount {
   scopeCode: string | null;
   label: string;
   holderName: string | null;
+  holderRound: number;
   status: string;
   /** 9.14.10 A: this login must change an admin-set password first (getMyAccount with allowMustChange). */
   mustChange?: boolean;
@@ -45,6 +46,7 @@ export function isSessionConnectionError(error: unknown): boolean {
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
+  const auth = staffAuth();
   const [user, setUser] = useState<User | null>(null);
   const [account, setAccount] = useState<MyAccount | null>(null);
   const [mustChange, setMustChange] = useState(false);

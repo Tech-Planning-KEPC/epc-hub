@@ -9,14 +9,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import { formatCents } from "@shared/money";
-import { call, ApiError } from "../../lib/api";
+import { call, ApiError } from "./lib/api";
 import { AppHeader, Button, Empty, LinkButton, ListRow, Notice, PageTitle, Skeleton } from "../../ui";
 import { useHashToken } from "./lib/hashToken";
-import { ensureAnonymous, newPrepareRequestId, StaffSessionError } from "./lib/anon";
+import { ensureAnonymous, newPrepareRequestId } from "./lib/anon";
 import { EmailVerify } from "./components/EmailVerify";
 import { RequestLinks } from "./components/RequestLinks";
 import { KakaoNotice } from "./components/KakaoNotice";
-import { StaffNotice } from "./components/StaffNotice";
 import { ClaimBadge, ClaimDetail } from "./view/ClaimDetail";
 import { createSeq, findItem, isExpired, listIsEmpty, msLeft, rowSub, visibleGroups, type MyClaimItem, type MyClaimsList } from "./view/model";
 import { useT } from "../../i18n";
@@ -96,7 +95,7 @@ function MyClaims() {
       setPhase("email");
     } catch (e) {
       if (!seq.isCurrent(k)) return;
-      setErr(e instanceof StaffSessionError ? "staff" : tRef.current("c.cantStart"));
+      setErr(tRef.current("c.cantStart"));
       setPhase("error");
     }
   }, [seq]);
@@ -187,7 +186,6 @@ function MyClaims() {
   }
 
   if (phase === "error") {
-    if (err === "staff") return <StaffNotice />;
     return (
       <Notice tone="error" live>
         <p>{err}</p>
@@ -228,7 +226,7 @@ function MyClaims() {
           ))
         )}
         {list.more && <p className="muted view-more">{t("view.more")}</p>}
-        <RequestLinks draftId={draftId} />
+        <RequestLinks draftId={draftId} onLookupReplaced={expire} />
       </div>
     );
   }
@@ -240,6 +238,7 @@ function MyClaims() {
         mode="lookup"
         publicDevice={false}
         draftId={draftId}
+        onLookupReplaced={expire}
         onVerified={() => {
           if (draftId) void loadList(draftId);
         }}

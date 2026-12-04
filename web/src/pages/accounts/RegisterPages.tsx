@@ -1,11 +1,12 @@
 // /register (-> login), the registration form shown on /login for an unregistered account (9.14.4 2), 9.14.9),
 // /register/complete, /password/forgot, /password/complete (9.5, 9.7, 9.11).
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
-import { signInAnonymously, signOut } from "firebase/auth";
+import { signOut } from "firebase/auth";
+import { useAnonymousAccountSession } from "./AnonymousAccountSession";
 import { PATHS } from "@shared/urls";
 import { normalizeUsPhone } from "@shared/phone";
-import { auth } from "../../lib/firebase";
+import { staffAuth } from "../../lib/firebase";
 import { ApiError, call } from "../../lib/api";
 import { ErrorLine, NewPasswordFlow, type FlowResult } from "./components";
 import { conflictText, messageOf, scopeOf, takeHashToken, type PublicConflict } from "./flows";
@@ -25,7 +26,7 @@ type Step = "form" | "done" | "release_sent" | "release_already";
  * the server say whether the address is already registered on another account.
  */
 export function RegistrationForm({ loginId, onBack }: { loginId: string; onBack: () => void }) {
-  const [ready, setReady] = useState(false);
+  const { ready, notice } = useAnonymousAccountSession();
   const [name, setName] = useState("");
   const [memberNo, setMemberNo] = useState("");
   const [phone, setPhone] = useState("");
@@ -39,14 +40,6 @@ export function RegistrationForm({ loginId, onBack }: { loginId: string; onBack:
   const [err, setErr] = useState<string | null>(null);
   const [codeErr, setCodeErr] = useState<string | null>(null);
   const [codeMsg, setCodeMsg] = useState<string | null>(null);
-
-  // The registration uses its own anonymous session (App Check, rate limits), never a staff session.
-  useEffect(() => {
-    const u = auth.currentUser;
-    (u?.isAnonymous ? Promise.resolve() : signInAnonymously(auth).then(() => undefined))
-      .then(() => setReady(true))
-      .catch(() => setErr("잠시 뒤 다시 시도해 주세요. (접속이 많습니다)"));
-  }, []);
 
   const nameOk = name.trim().length >= 1 && name.trim().length <= 40;
   const memberOk = /^\d{1,10}$/.test(memberNo.trim());
@@ -103,7 +96,7 @@ export function RegistrationForm({ loginId, onBack }: { loginId: string; onBack:
     setErr(null);
     try {
       await call("submitRegistration", { checkId, name: name.trim(), memberNo: memberNo.trim(), phone });
-      await signOut(auth).catch(() => undefined);
+      await signOut(staffAuth()).catch(() => undefined);
       setStep("done");
     } catch (ex) {
       const c = ex instanceof ApiError && ex.reason === "email_taken" ? ((ex.details as { conflict?: PublicConflict } | undefined)?.conflict ?? null) : null;
@@ -152,6 +145,7 @@ export function RegistrationForm({ loginId, onBack }: { loginId: string; onBack:
   return (
     <form className="card" onSubmit={submit}>
       <h2 className="acct-card-title">담당자 등록 신청</h2>
+      {notice}
       <p className="muted">이 계정은 아직 담당자가 없습니다. 아래를 적어 신청하면 승인자가 확인한 뒤 등록 완료 링크를 보냅니다. 비밀번호는 승인 뒤 링크에서 정합니다.</p>
       <Stack>
         <Field label="계정 이메일">
@@ -282,7 +276,7 @@ function LinkCompletePage({ title, storageKey, fn, intro }: { title: string; sto
           openAssignments={done.openAssignments}
           onLogin={() => {
             sessionStorage.removeItem(storageKey);
-            void signOut(auth).finally(() => nav(PATHS.login, { replace: true }));
+            void signOut(staffAuth()).finally(() => nav(PATHS.login, { replace: true }));
           }}
         />
       ) : (

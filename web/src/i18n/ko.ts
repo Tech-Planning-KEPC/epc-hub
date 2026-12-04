@@ -50,7 +50,6 @@ export const ko = {
   "report.title": "문제 신고",
   "report.received": "접수되었습니다(접수 번호 {number})",
   "report.home": "첫 화면으로",
-  "report.staffFallback": "담당자 화면을 사용 중이면 이 주소로 문제를 알려 주세요.",
   "report.sender": "보내는 사람",
   "report.changeEmail": "다른 이메일로",
   "report.resetFailed": "이메일 확인을 초기화하지 못했습니다. [다른 이메일로]를 다시 눌러 주세요.",
@@ -71,6 +70,8 @@ export const ko = {
 
   // ---- shared on claimant screens ----
   "c.home": "처음으로",
+  "c.sessionChanged": "청구 세션이 변경되었습니다. 다시 준비해 주세요.",
+  "c.sessionRecovery": "같은 이메일을 확인하면 이 기기에 임시 저장된 내용을 복원할 수 있습니다. 영수증 파일은 다시 첨부해 주세요.",
   "c.retry": "다시 시도",
   "c.claimNo": "청구 번호",
   "c.round": "{n}회차",
@@ -138,8 +139,6 @@ export const ko = {
   "kakao.open": "외부 브라우저로 열기",
   "kakao.copied": "주소를 복사했습니다",
   "kakao.copy": "주소 복사",
-  "staff.title": "직책 계정으로 로그인되어 있습니다.",
-  "staff.logout": "로그아웃하고 계속하기",
   "links.sent": "청구가 있으면 링크를 이메일로 보냅니다.",
   "links.get": "이메일로 링크 받기",
 

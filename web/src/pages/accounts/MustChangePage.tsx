@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { signOut } from "firebase/auth";
 import { PATHS } from "@shared/urls";
-import { auth } from "../../lib/firebase";
+import { staffAuth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { useSession } from "../../lib/session";
 import { MUST_CHANGE_LATER_KEY } from "../../components/StaffLayout";
@@ -169,10 +169,10 @@ export function MustChangePage() {
               start={start}
               submitLabel="비밀번호 바꾸기"
               persistKey="mustChange"
-              scope={auth.currentUser?.uid ?? ""}
+              scope={staffAuth().currentUser?.uid ?? ""}
               onDone={() => {
                 setChanged(true);
-                void signOut(auth).finally(() => {
+                void signOut(staffAuth()).finally(() => {
                   try {
                     sessionStorage.removeItem(MUST_CHANGE_LATER_KEY);
                   } catch {

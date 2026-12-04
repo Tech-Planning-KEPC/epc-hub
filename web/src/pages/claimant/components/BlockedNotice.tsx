@@ -1,6 +1,6 @@
 // New-claim block notice (design.md 6.4 새 청구가 막히는 경우의 화면, 6.7): a warning box with one action.
 import { useState } from "react";
-import { call } from "../../../lib/api";
+import { call } from "../lib/api";
 import { Button, Notice } from "../../../ui";
 import { useT } from "../../../i18n";
 

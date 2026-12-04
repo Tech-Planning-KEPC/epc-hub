@@ -1,6 +1,6 @@
 // Warm-up of the auto-read functions (design 6.9.3 깨우기): a cheap ping when the draft is ready (email step) and
 // when the user starts a scan or a pick, so the first read does not wait for a cold start. Throttled; never throws.
-import { call } from "../../../lib/api";
+import { call } from "./api";
 
 const THROTTLE_MS = 4 * 60_000;
 let last = Number.NEGATIVE_INFINITY;

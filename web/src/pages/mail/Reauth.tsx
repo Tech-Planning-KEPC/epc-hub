@@ -9,22 +9,22 @@ import {
   TotpMultiFactorGenerator,
   type MultiFactorError,
 } from "firebase/auth";
-import { auth } from "../../lib/firebase";
+import { staffAuth } from "../../lib/firebase";
 import { ApiError } from "../../lib/api";
 
 async function reauthenticate(password: string, code: string) {
-  const user = auth.currentUser;
+  const user = staffAuth().currentUser;
   if (!user?.email) throw new Error("로그인이 필요합니다.");
   try {
     await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password));
   } catch (e) {
     if ((e as { code?: string }).code !== "auth/multi-factor-auth-required") throw e;
-    const resolver = getMultiFactorResolver(auth, e as MultiFactorError);
+    const resolver = getMultiFactorResolver(staffAuth(), e as MultiFactorError);
     const hint = resolver.hints.find((h) => h.factorId === TotpMultiFactorGenerator.FACTOR_ID);
     if (!hint) throw new Error("2단계 인증 정보가 없습니다.");
     await resolver.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(hint.uid, code.trim()));
   }
-  await auth.currentUser?.getIdToken(true);
+  await staffAuth().currentUser?.getIdToken(true);
 }
 
 function authErrorText(e: unknown): string {

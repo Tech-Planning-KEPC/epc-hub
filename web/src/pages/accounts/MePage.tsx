@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { signOut } from "firebase/auth";
 import { LIMITS } from "@shared/constants";
 import { PATHS } from "@shared/urls";
-import { auth } from "../../lib/firebase";
+import { staffAuth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { useSession } from "../../lib/session";
 import { StaffLayout } from "../../components/StaffLayout";
@@ -425,8 +425,8 @@ function ChangePassword() {
           submitLabel="비밀번호 바꾸기"
           persistKey="change"
           bare
-          scope={auth.currentUser?.uid ?? "none"}
-          onDone={() => void signOut(auth).finally(() => nav(PATHS.login, { replace: true, state: { notice: "비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요." } }))}
+          scope={staffAuth().currentUser?.uid ?? "none"}
+          onDone={() => void signOut(staffAuth()).finally(() => nav(PATHS.login, { replace: true, state: { notice: "비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요." } }))}
         />
       )}
     </div>

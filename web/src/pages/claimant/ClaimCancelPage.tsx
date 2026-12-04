@@ -3,13 +3,12 @@
 import { useEffect, useState } from "react";
 import { PATHS } from "@shared/urls";
 import { formatCents } from "@shared/money";
-import { ApiError, call } from "../../lib/api";
+import { ApiError, call } from "./lib/api";
 import { AppHeader, BottomBar, Button, ChoiceTiles, Field, LinkButton, Notice, PageTitle, Section, Sheet, Skeleton } from "../../ui";
 import { useHashToken } from "./lib/hashToken";
-import { ensureAnonymous, StaffSessionError } from "./lib/anon";
+import { ensureAnonymous } from "./lib/anon";
 import { EmailVerify } from "./components/EmailVerify";
 import { KakaoNotice } from "./components/KakaoNotice";
-import { StaffNotice } from "./components/StaffNotice";
 import { RequestLinks } from "./components/RequestLinks";
 import { translate, useT } from "../../i18n";
 import { errorMessage } from "../../i18n/errors";
@@ -51,7 +50,7 @@ export default function ClaimCancelPage() {
         setStart(await call<Start>("startClaimCancel", { token }));
       } catch (e) {
         setChanged(e instanceof ApiError && CHANGED.has(e.reason));
-        setErr(e instanceof StaffSessionError ? "staff" : errorMessage(t, e, "c.cantOpen"));
+        setErr(errorMessage(t, e, "c.cantOpen"));
       }
     })();
   }, [token]);
@@ -79,8 +78,7 @@ export default function ClaimCancelPage() {
       <main className="page narrow claimant-page view-page">
         <PageTitle>{t("cancel.title")}</PageTitle>
         <KakaoNotice />
-        {err === "staff" && <StaffNotice />}
-        {err && err !== "staff" && (
+        {err && (
           <>
             <Notice tone="error" live>{err}</Notice>
             {changed && <LinkButton variant="secondary" to={PATHS.claimView}>{t("view.title")}</LinkButton>}

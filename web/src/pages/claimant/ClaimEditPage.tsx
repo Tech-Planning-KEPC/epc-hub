@@ -6,9 +6,9 @@ import { warmOcr } from "./lib/ocrWarm";
 import { PATHS } from "@shared/urls";
 import { AppHeader, Icon, LinkButton, Notice, PageTitle, Section } from "../../ui";
 import { finishTiming, startTiming } from "../../lib/performance";
-import { call, ApiError } from "../../lib/api";
+import { call, ApiError } from "./lib/api";
 import { useHashToken } from "./lib/hashToken";
-import { ensureAnonymous, StaffSessionError } from "./lib/anon";
+import { ensureAnonymous } from "./lib/anon";
 import { loadPublicCodes, type PubCommittee } from "./lib/codes";
 import { centsToInput, emptyAddress, newKey, type UiAddress, type UiFile, type UiForm } from "./lib/formModel";
 import { stageText } from "./lib/labels";
@@ -16,7 +16,6 @@ import { EmailVerify, type EmailVerifiedResult } from "./components/EmailVerify"
 import { ClaimForm } from "./components/ClaimForm";
 import { ReviewPanel } from "./components/ReviewPanel";
 import { KakaoNotice } from "./components/KakaoNotice";
-import { StaffNotice } from "./components/StaffNotice";
 import { RequestLinks } from "./components/RequestLinks";
 import type { ConflictKind } from "./components/ReceiptCard";
 import { conflictKindsByCard, submitErrorText, type SubmitResult } from "./lib/submitResult";
@@ -135,7 +134,7 @@ export default function ClaimEditPage() {
         setCodes(c);
       } catch (e) {
         setStale(isStale(e));
-        setStartErr(e instanceof StaffSessionError ? "staff" : errorMessage(t, e, "c.cantOpen"));
+        setStartErr(errorMessage(t, e, "c.cantOpen"));
       }
     })();
   }, [token]);
@@ -248,8 +247,7 @@ export default function ClaimEditPage() {
           <PageTitle sub={step === "form" ? t("c.requiredHint") : undefined}>{t("edit.title")}</PageTitle>
         )}
         <KakaoNotice />
-        {startErr === "staff" && <StaffNotice />}
-        {startErr && startErr !== "staff" && (
+        {startErr && (
           <>
             <Notice tone="error" live>{startErr}</Notice>
             {stale ? <LinkButton to={PATHS.claimView}>{t("view.title")}</LinkButton> : <RequestLinks title={t("c.newLinks")} />}

@@ -6,6 +6,7 @@ import { PATHS } from "@shared/urls";
 import { Skeleton } from "../../ui";
 import { ClaimantLang } from "../../i18n";
 import { RetryableImport } from "../../ui/RetryableImport";
+import { ClaimantSessionBoundary } from "./components/ClaimantSessionBoundary";
 import "./errorTexts";
 import "./claimant.css";
 
@@ -19,7 +20,9 @@ const loadReport = () => import("./ReportPage");
 const fallback = <main className="page narrow"><Skeleton rows={3} /></main>;
 const wrap = (load: () => Promise<{ default: ComponentType }>, tokenRoute = false) => (
   <ClaimantLang>
-    <RetryableImport load={load} tokenRoute={tokenRoute} fallback={fallback} />
+    <ClaimantSessionBoundary>
+      <RetryableImport load={load} tokenRoute={tokenRoute} fallback={fallback} />
+    </ClaimantSessionBoundary>
   </ClaimantLang>
 );
 

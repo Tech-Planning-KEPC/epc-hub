@@ -1,4 +1,4 @@
-import { createBrowserRouter, Link, RouterProvider, type RouteObject } from "react-router-dom";
+import { createBrowserRouter, Link, Outlet, RouterProvider, type RouteObject } from "react-router-dom";
 import { PATHS } from "@shared/urls";
 import { routes as claimantRoutes } from "./pages/claimant/routes";
 import { routes as accountsRoutes } from "./pages/accounts/routes";
@@ -43,15 +43,25 @@ function NotFound() {
   );
 }
 
+function StaffSessionRoute() {
+  return <SessionProvider><Outlet /></SessionProvider>;
+}
+
 const all: RouteObject[] = [
   { path: "/", element: <ClaimantLang><Home /></ClaimantLang> },
   ...claimantRoutes,
-  ...accountsRoutes,
-  ...codesRoutes,
-  ...mailRoutes,
-  ...duplicatesRoutes,
-  ...workflowRoutes,
-  ...paymentsRoutes,
+  ...paymentsRoutes.filter((route) => route.path === PATHS.claimDeposit),
+  {
+    element: <StaffSessionRoute />,
+    children: [
+      ...accountsRoutes,
+      ...codesRoutes,
+      ...mailRoutes,
+      ...duplicatesRoutes,
+      ...workflowRoutes,
+      ...paymentsRoutes.filter((route) => route.path !== PATHS.claimDeposit),
+    ],
+  },
   { path: "*", element: <NotFound /> },
 ];
 
@@ -60,9 +70,7 @@ const router = createBrowserRouter(all);
 export default function App() {
   return (
     <LangProvider>
-      <SessionProvider>
-        <RouterProvider router={router} />
-      </SessionProvider>
+      <RouterProvider router={router} />
     </LangProvider>
   );
 }

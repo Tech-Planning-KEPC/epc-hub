@@ -4,15 +4,16 @@
 // - Without: a lookup draft is made on demand and the email is verified by code first (mail-link screens).
 //   `title` shows it as its own section (e.g. "새 링크 받기" on edit/cancel screens); otherwise a small text link.
 import { useEffect, useRef, useState } from "react";
-import { call } from "../../../lib/api";
+import { ApiError, call } from "../lib/api";
 import { Button, Notice, Section } from "../../../ui";
-import { ensureAnonymous, newPrepareRequestId, StaffSessionError } from "../lib/anon";
+import { ensureAnonymous, newPrepareRequestId } from "../lib/anon";
 import { EmailVerify } from "./EmailVerify";
-import { StaffNotice } from "./StaffNotice";
 import { useT } from "../../../i18n";
 import "../view.css";
 
-export function RequestLinks({ title, draftId: givenDraft }: { title?: string; draftId?: string | null }) {
+export function RequestLinks({ title, draftId: givenDraft, onLookupReplaced }: {
+  title?: string; draftId?: string | null; onLookupReplaced?: () => void;
+}) {
   const t = useT();
   const SENT_TEXT = t("links.sent");
   const LINK_TEXT = t("links.get");
@@ -22,14 +23,31 @@ export function RequestLinks({ title, draftId: givenDraft }: { title?: string; d
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const alive = useRef(true);
-  useEffect(() => () => void (alive.current = false), []);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  function restartLookup() {
+    if (onLookupReplaced) onLookupReplaced();
+    else {
+      setDraftId(null);
+      setErr(t("view.expired"));
+      setOpen(false);
+    }
+  }
 
   async function send(id: string) {
     setBusy(true);
     setErr(null);
     try {
       await call("requestClaimLinks", { draftId: id });
-    } catch {
+    } catch (error) {
+      if (alive.current && error instanceof ApiError && error.reason === "draft_replaced") {
+        setBusy(false);
+        restartLookup();
+        return;
+      }
       /* same text either way (no hint about whether claims exist) */
     }
     if (!alive.current) return;
@@ -44,8 +62,8 @@ export function RequestLinks({ title, draftId: givenDraft }: { title?: string; d
       await ensureAnonymous();
       const r = await call<{ draftId: string }>("createDraft", { kind: "lookup", prepareRequestId: newPrepareRequestId() });
       if (alive.current) setDraftId(r.draftId);
-    } catch (e) {
-      if (alive.current) setErr(e instanceof StaffSessionError ? "staff" : t("c.cantStart"));
+    } catch {
+      if (alive.current) setErr(t("c.cantStart"));
     }
   }
 
@@ -66,8 +84,8 @@ export function RequestLinks({ title, draftId: givenDraft }: { title?: string; d
           {LINK_TEXT}
         </Button>
       )}
-      {err === "staff" ? <StaffNotice /> : err && <Notice tone="error" live>{err}</Notice>}
-      {draftId && <EmailVerify mode="lookup" publicDevice={false} draftId={draftId} onVerified={() => void send(draftId)} />}
+      {err && <Notice tone="error" live>{err}</Notice>}
+      {draftId && <EmailVerify mode="lookup" publicDevice={false} draftId={draftId} onLookupReplaced={restartLookup} onVerified={() => void send(draftId)} />}
     </>
   );
   if (title) return <Section title={title}>{body}</Section>;

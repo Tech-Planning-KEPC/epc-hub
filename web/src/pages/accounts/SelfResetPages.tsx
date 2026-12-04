@@ -1,10 +1,11 @@
 // PATHS.passwordSelfReset: 비밀번호를 잊으셨나요? — 로그인용 개인 이메일 확인 코드로 직접 바꾸기 (9.14.8).
 // 주소 → 코드 → 새 비밀번호 두 번. 요청 결과는 계정이 있든 없든 같은 문구다. 증명은 이 화면의 메모리에만 둔다.
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { signInAnonymously, signOut } from "firebase/auth";
+import { signOut } from "firebase/auth";
+import { useAnonymousAccountSession } from "./AnonymousAccountSession";
 import { PATHS } from "@shared/urls";
-import { auth } from "../../lib/firebase";
+import { staffAuth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { ErrorLine } from "./components";
 import { messageOf, reasonOf } from "./flows";
@@ -26,7 +27,7 @@ type Step = { kind: "address" } | { kind: "code"; requestId: string; minutes: nu
 
 export function PasswordSelfResetPage() {
   const nav = useNavigate();
-  const [ready, setReady] = useState(false);
+  const { ready, notice } = useAnonymousAccountSession();
   const [step, setStep] = useState<Step>({ kind: "address" });
   const [address, setAddress] = useState("");
   const [code, setCode] = useState("");
@@ -34,14 +35,6 @@ export function PasswordSelfResetPage() {
   const [pw2, setPw2] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-
-  // Anonymous session (App Check + 익명 세션). A signed-in staff session is replaced.
-  useEffect(() => {
-    const u = auth.currentUser;
-    (u?.isAnonymous ? Promise.resolve() : signInAnonymously(auth).then(() => undefined))
-      .then(() => setReady(true))
-      .catch(() => setErr("잠시 뒤 다시 시도해 주세요. (접속이 많습니다)"));
-  }, []);
 
   async function act(fn: () => Promise<void>) {
     setBusy(true);
@@ -88,7 +81,7 @@ export function PasswordSelfResetPage() {
     if (pw !== pw2) return setErr("두 비밀번호가 서로 다릅니다.");
     void act(async () => {
       await call("completeSelfPasswordReset", { proof: step.proof, newPassword: pw });
-      await signOut(auth).catch(() => undefined);
+      await signOut(staffAuth()).catch(() => undefined);
       nav(PATHS.login, { replace: true, state: { notice: "비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요." } });
     });
   };
@@ -97,6 +90,7 @@ export function PasswordSelfResetPage() {
     <main className="page narrow auth-page">
       <AppHeader variant="login" />
       <h1 className="auth-title">비밀번호를 잊으셨나요?</h1>
+      {notice}
       <Stack>
         {step.kind === "address" && (
           <form className="card" onSubmit={requestCode}>

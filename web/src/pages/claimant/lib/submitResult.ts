@@ -1,5 +1,5 @@
 // Result of submitClaim / resubmitClaim (functions/src/claimant/submit.ts SubmitResult).
-import { ApiError } from "../../../lib/api";
+import { ApiError } from "./api";
 import { hasKey, tKo, type TFunc } from "../../../i18n";
 import { errorMessage, reasonText } from "../../../i18n/errors";
 

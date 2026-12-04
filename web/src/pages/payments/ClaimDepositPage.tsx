@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { formatCents } from "@shared/money";
-import { call, ApiError } from "../../lib/api";
+import { call, ApiError } from "../claimant/lib/api";
 import { formatDate, useT } from "../../i18n";
 import { errorMessage } from "../../i18n/errors";
 import { AppHeader, BottomBar, Button, LinkButton, Notice, PageTitle, Section, Sheet, Skeleton } from "../../ui";

@@ -16,7 +16,7 @@ import {
 } from "firebase/auth";
 import { FirebaseError } from "firebase/app";
 import { PATHS } from "@shared/urls";
-import { auth } from "../../lib/firebase";
+import { staffAuth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { isSessionConnectionError, useSession } from "../../lib/session";
 import { finishTiming, markLoginStart, startTiming } from "../../lib/performance";
@@ -60,7 +60,7 @@ export function LoginPage() {
         nav(PATHS.passwordMustChange, { replace: true });
         return;
       }
-      await signOut(auth);
+      await signOut(staffAuth());
       setErr(messageOf(e));
       return;
     }
@@ -95,17 +95,17 @@ export function LoginPage() {
       if (retrySession) return await finish();
       const started = startTiming();
       markLoginStart(started);
-      await setPersistence(auth, keep ? browserLocalPersistence : browserSessionPersistence);
+      await setPersistence(staffAuth(), keep ? browserLocalPersistence : browserSessionPersistence);
       if (resolver) {
         await resolver.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(resolver.hints[0].uid, code.trim()));
         finishTiming("login-auth", started);
         return await finish();
       }
       try {
-        await signInWithEmailAndPassword(auth, stage.email, pw);
+        await signInWithEmailAndPassword(staffAuth(), stage.email, pw);
       } catch (ex) {
         if (ex instanceof FirebaseError && ex.code === "auth/multi-factor-auth-required") {
-          setResolver(getMultiFactorResolver(auth, ex as MultiFactorError));
+          setResolver(getMultiFactorResolver(staffAuth(), ex as MultiFactorError));
           return;
         }
         throw ex;
@@ -121,7 +121,7 @@ export function LoginPage() {
   }
 
   function changeId() {
-    if (retrySession) void signOut(auth);
+    if (retrySession) void signOut(staffAuth());
     setRetrySession(false);
     setStage(null);
     setPw("");

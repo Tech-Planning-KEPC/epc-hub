@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { LIMITS } from "@shared/constants";
 import { formatCents } from "@shared/money";
-import { call } from "../../../lib/api";
+import { call } from "../lib/api";
 import { BottomBar, Button, Field, Notice, Section } from "../../../ui";
 import type { PubCommittee } from "../lib/codes";
 import {
@@ -26,7 +26,7 @@ import {
 import { createSlot, getAttachmentState, outcomeUnknown, releaseSlot, uploadReceiptFile, type AttachmentState, type SlotRequest } from "../lib/upload";
 import { reviewAttachmentsMatch } from "../lib/reviewSnapshot";
 import { PrepareError } from "../lib/images";
-import { ApiError } from "../../../lib/api";
+import { ApiError } from "../lib/api";
 import { ReceiptCard, type ConflictKind } from "./ReceiptCard";
 import { useReceiptOcr } from "../lib/useReceiptOcr";
 import { runRefForSubmit } from "../lib/ocrState";

@@ -1,6 +1,6 @@
 // Committee -> department -> item lists from getPublicCodes (codes module). Accepts either a nested shape
 // ({ committees: [{ departments: [{ items }] }] }) or flat lists ({ committees, departments, items }).
-import { call } from "../../../lib/api";
+import { call } from "./api";
 
 export interface PubItem { code: string; name: string }
 export interface PubDept { code: string; name: string; items: PubItem[] }

@@ -15,7 +15,7 @@ import {
   type TotpSecret,
 } from "firebase/auth";
 import { FirebaseError } from "firebase/app";
-import { auth } from "../../lib/firebase";
+import { staffAuth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { callOn, clearStoredRequestId, messageOf, openSideSession, reasonOf, storedRequestId, type SideSession } from "./flows";
 import { Button, Field, Notice } from "../../ui";
@@ -57,7 +57,7 @@ function ReauthDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () =
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    const user = auth.currentUser;
+    const user = staffAuth().currentUser;
     if (!user?.email) return onCancel();
     setBusy(true);
     setErr(null);
@@ -70,7 +70,7 @@ function ReauthDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () =
       onDone();
     } catch (ex) {
       if (ex instanceof FirebaseError && ex.code === "auth/multi-factor-auth-required") {
-        setResolver(getMultiFactorResolver(auth, ex as MultiFactorError));
+        setResolver(getMultiFactorResolver(staffAuth(), ex as MultiFactorError));
       } else setErr(messageOf(ex));
     } finally {
       setBusy(false);

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ClaimStatus } from "@shared/constants";
 import { PATHS } from "@shared/urls";
 import { formatCents } from "@shared/money";
-import { call, ApiError } from "../../../lib/api";
+import { call, ApiError } from "../lib/api";
 import { Badge, Button, CLAIM_STATUS_TONE, Icon, LinkButton, Notice, Section, Skeleton, Steps, stepIndexForStatus } from "../../../ui";
 import { statusLabel } from "../../../ui/status";
 import { formatDate, useT } from "../../../i18n";

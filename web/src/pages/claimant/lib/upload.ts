@@ -1,7 +1,8 @@
 // Receipt uploads reserve a create-only slot; the request ID recovers an allocation whose response was lost.
-import { ApiError, call } from "../../../lib/api";
+import { ApiError, call } from "./api";
 import { finishTiming, startTiming } from "../../../lib/performance";
 import { prepareFile, sha256Hex } from "./images";
+import { ensureAnonymous, requireCurrentClaimant } from "./firebase";
 
 export interface Uploaded {
   slotId: string;
@@ -57,7 +58,8 @@ export async function uploadReceiptFile(draftId: string, file: File, options: {
   progress: (percent: number) => void;
 }): Promise<Uploaded> {
   const { signal } = options;
-  const storageSdk = import("../../../lib/firebaseStorage");
+  const uid = await ensureAnonymous();
+  const storageSdk = import("./storage");
   // A preparation or slot refusal can complete before the SDK download.
   void storageSdk.catch(() => undefined);
   const { blob, contentType } = await prepareFile(file);
@@ -82,6 +84,7 @@ export async function uploadReceiptFile(draftId: string, file: File, options: {
   const transferStart = startTiming();
   if (signal.aborted) throw new DOMException("Upload cancelled", "AbortError");
 
+  requireCurrentClaimant(uid);
   const task = uploadBytesResumable(ref(storage, slot.path), blob, { contentType });
   const stop = () => task.cancel();
   const unsubscribe = task.on("state_changed", (snapshot) => {
@@ -91,6 +94,7 @@ export async function uploadReceiptFile(draftId: string, file: File, options: {
   try {
     const transfer = (async () => (await task).metadata)().finally(() => finishTiming("receipt-transfer", transferStart));
     const [metadata, sha256] = await Promise.all([transfer, hash]);
+    requireCurrentClaimant(uid);
     if (!metadata.generation) throw new Error("upload_generation_missing");
     return { slotId: slot.slotId, contentType, sizeBytes: blob.size, sha256, generation: metadata.generation };
   } catch (e) {

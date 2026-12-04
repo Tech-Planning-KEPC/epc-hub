@@ -10,7 +10,7 @@
 // labelled "준비 중…"). `status` (preparation state) is rendered under the send button.
 // The code is ONE real input (numeric, one-time-code, named "확인 코드 6자리") drawn as six boxes.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { call, ApiError } from "../../../lib/api";
+import { call, ApiError } from "../lib/api";
 import { Button, Section } from "../../../ui";
 import { anyDeviceSecrets, deviceSecretFor, forgetDeviceSecret, rememberDevice } from "../lib/local";
 import { newPrepareRequestId } from "../lib/anon";
@@ -40,6 +40,8 @@ interface Props {
   /** new: shows the "이 기기 설정" line; called when the 공용 기기 box changes. */
   onPublicDeviceChange?: (on: boolean) => void;
   onVerified: (r: EmailVerifiedResult) => void;
+  /** Another tab can replace the one open lookup for this UID. */
+  onLookupReplaced?: () => void;
   /** Preparation status shown under the send button (new-claim screen). */
   status?: ReactNode;
   /** One line under the email field (lookup default: "제출할 때 쓴 이메일을 넣어 주세요."; null = none). */
@@ -129,7 +131,8 @@ export function EmailVerify(p: Props) {
       setResendAt(t + RESEND_SECONDS * 1000);
       window.setTimeout(() => document.getElementById("cl-code")?.focus(), 0);
     } catch (e) {
-      setErr(errorMessage(t, e, "ev.sendFail"));
+      if (p.onLookupReplaced && e instanceof ApiError && e.reason === "draft_replaced") p.onLookupReplaced();
+      else setErr(errorMessage(t, e, "ev.sendFail"));
     } finally {
       setBusy(false);
     }
@@ -149,6 +152,10 @@ export function EmailVerify(p: Props) {
       if (isNew && !publicDevice && r.deviceSecret) rememberDevice(r.email, r.deviceSecret);
       p.onVerified({ email: r.email, via: "code", expiresAt: r.expiresAt ?? null });
     } catch (e) {
+      if (p.onLookupReplaced && e instanceof ApiError && e.reason === "draft_replaced") {
+        p.onLookupReplaced();
+        return;
+      }
       const leftTries = e instanceof ApiError ? e.details?.attemptsLeft : undefined;
       setErr(e instanceof ApiError ? errorMessage(t, e, "ev.verifyFail") + (typeof leftTries === "number" ? ` ${t("ev.triesLeft", { n: leftTries })}` : "") : t("ev.verifyFail"));
     } finally {

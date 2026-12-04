@@ -1,10 +1,9 @@
 // First-screen preparation states (design.md 8.1 첫 화면 표시, 14장 "첫 화면").
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../../lib/firebase", () => ({ auth: {} }));
-vi.mock("firebase/auth", () => ({ signInAnonymously: vi.fn() }));
+vi.mock("./firebase", () => ({ ensureAnonymous: vi.fn() }));
 
-import { createDraftPreparer, newPrepareRequestId, StaffSessionError, type PrepState } from "./anon";
+import { createDraftPreparer, newPrepareRequestId, type PrepState } from "./anon";
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -80,12 +79,7 @@ describe("createDraftPreparer", () => {
     expect(t.calls).toHaveLength(2);
   });
 
-  it("a staff session is reported as staff; disposed preparers stay silent", async () => {
-    const t = setup();
-    t.p.start();
-    t.calls[0].d.reject(new StaffSessionError("staff_session"));
-    await vi.waitFor(() => expect(t.phases().at(-1)).toBe("staff"));
-
+  it("disposed preparers stay silent", async () => {
     const u = setup();
     u.p.start();
     u.p.dispose();

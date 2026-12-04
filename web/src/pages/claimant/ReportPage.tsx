@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation } from "react-router-dom";
 import { OPS_EMAIL_DEFAULT } from "@shared/constants";
 import { PATHS } from "@shared/urls";
-import { ApiError, call } from "../../lib/api";
+import { ApiError, call } from "./lib/api";
 import { useT } from "../../i18n";
 import { AppHeader, Button, Field, LinkButton, Notice, PageTitle, Stack } from "../../ui";
 import { EmailVerify, type EmailVerifiedResult } from "./components/EmailVerify";
@@ -119,8 +119,6 @@ export default function ReportPage() {
             <Notice tone="success" live>{t("report.received", { number: reportNumber })}</Notice>
             <LinkButton variant="primary" to={PATHS.home}>{t("report.home")}</LinkButton>
           </Stack>
-        ) : prep.phase === "staff" ? (
-          <Notice tone="info">{t("report.staffFallback")} {address}</Notice>
         ) : verified ? (
           <Stack className="card">
             <form className="stack" onSubmit={(e) => void submit(e)}>

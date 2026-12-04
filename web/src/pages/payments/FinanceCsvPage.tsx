@@ -10,7 +10,7 @@ import {
 } from "firebase/auth";
 import { pacificDate } from "@shared/time";
 import { StaffLayout } from "../../components/StaffLayout";
-import { auth } from "../../lib/firebase";
+import { staffAuth } from "../../lib/firebase";
 import { call, ApiError } from "../../lib/api";
 import { Notice, PageTitle } from "../../ui";
 
@@ -99,7 +99,7 @@ function Reauth({ onDone, onCancel }: { onDone: () => void; onCancel: () => void
   const [error, setError] = useState<string | null>(null);
 
   async function submit() {
-    const user = auth.currentUser;
+    const user = staffAuth().currentUser;
     if (!user?.email) return;
     setBusy(true);
     setError(null);
@@ -115,7 +115,7 @@ function Reauth({ onDone, onCancel }: { onDone: () => void; onCancel: () => void
     } catch (e) {
       const err = e as { code?: string };
       if (err.code === "auth/multi-factor-auth-required") {
-        setResolver(getMultiFactorResolver(auth, e as MultiFactorError));
+        setResolver(getMultiFactorResolver(staffAuth(), e as MultiFactorError));
       } else {
         setError(resolver ? "인증 코드가 맞지 않습니다." : "비밀번호가 맞지 않습니다.");
       }

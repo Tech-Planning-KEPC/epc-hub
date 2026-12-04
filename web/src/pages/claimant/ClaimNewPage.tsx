@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState } from "react";
 import { PATHS } from "@shared/urls";
 import { finishTiming, startTiming } from "../../lib/performance";
-import { call, ApiError } from "../../lib/api";
+import { call, ApiError } from "./lib/api";
 import { AppHeader, Button, Icon, LinkButton, Notice, PageTitle } from "../../ui";
 import { warmOcr } from "./lib/ocrWarm";
 import { createDraftPreparer, ensureAnonymous, newPrepareRequestId, type DraftPreparer, type PrepPhase } from "./lib/anon";
@@ -36,7 +36,6 @@ import { ClaimForm } from "./components/ClaimForm";
 import { ReviewPanel } from "./components/ReviewPanel";
 import { BlockedNotice } from "./components/BlockedNotice";
 import { KakaoNotice } from "./components/KakaoNotice";
-import { StaffNotice } from "./components/StaffNotice";
 import type { ConflictKind } from "./components/ReceiptCard";
 import { conflictKindsByCard, submitErrorText, type SubmitResult } from "./lib/submitResult";
 import { getAttachmentState } from "./lib/upload";
@@ -345,9 +344,8 @@ export default function ClaimNewPage() {
           </PageTitle>
         )}
         <KakaoNotice />
-        {prep === "staff" && <StaffNotice />}
 
-        {step === "email" && prep !== "staff" && (
+        {step === "email" && (
           <>
             {reverify && (
               <Notice tone="warn" live>

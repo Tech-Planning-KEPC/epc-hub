@@ -8,7 +8,7 @@
 //   - Completed results wait while the user is reviewing or editing fields on that receipt.
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { finishTiming, startTiming } from "../../../lib/performance";
-import { ApiError, call } from "../../../lib/api";
+import { ApiError, call } from "./api";
 import { ownDupResetAfter, type UiForm, type UiReceipt } from "./formModel";
 import {
   POLL_STOP_MS,
