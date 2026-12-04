@@ -6,7 +6,7 @@
 // After the email is verified (code, or this browser's remembered device, 10.3 Q53):
 //   - restore same-email text saved for seven days, then fill empty fields from the last claim before showing the form.
 //   - prefilled personal fields are never saved on the device; late prefill answers are dropped after an email
-//     change, [지우기], a 공용 기기 change or leaving the screen.
+//     change, clearing basic information, a 공용 기기 change or leaving the screen.
 //   - device_verification_lost (remembered device forgotten/expired) or a public-device switch that cleared a device
 //     verification → back to the code; non-personal content stays, prefilled personal fields are cleared.
 import { useEffect, useRef, useState } from "react";
@@ -327,18 +327,11 @@ export default function ClaimNewPage() {
 
   const openFile = (f: UiFile) => f.previewUrl && window.open(f.previewUrl, "_blank", "noopener");
 
-  const prefillNotice = hasSnapshot(prefilled) ? (
-    <Notice
-      tone="info"
-      className="prefill-notice"
-      action={
-        <Button variant="text" className="small-text" onClick={clearPrefilled}>
-          {t("new.clear")}
-        </Button>
-      }
-    >
-      {t("new.prefilled")}
-    </Notice>
+  const clearPrefillAction = hasSnapshot(prefilled) ? (
+    <div className="row">
+      <span className="spacer" />
+      <Button variant="text" onClick={clearPrefilled}>{t("new.clear")}</Button>
+    </div>
   ) : null;
 
   return (
@@ -419,7 +412,7 @@ export default function ClaimNewPage() {
               }}
               nextLabel={t("c.toReview")}
               ocrAvailable={ocrAvailable}
-              top={prefillNotice}
+              top={clearPrefillAction}
               beforeBar={<DeviceSettings publicDevice={publicDevice} onPublicDeviceChange={togglePublic} />}
             />
           </div>

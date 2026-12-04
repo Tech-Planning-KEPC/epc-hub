@@ -60,7 +60,6 @@
 .error-summary ul { margin: var(--space-2) 0 0; padding-left: var(--space-5); }
 .error-summary li + li { margin-top: var(--space-1); }
 .error-summary a { color: var(--color-danger); }
-.prefill-notice { align-items: center; }
 
 .add-receipt {
   display: flex; align-items: center; justify-content: center; width: 100%; min-height: var(--control-height);

@@ -38,7 +38,7 @@ test("returning claimants see the previous department and name before the form b
   try {
     await sendButton(page).click();
     await Promise.all([requested, eligible]);
-    await expect(page.getByRole("status")).toHaveText("지난 청구 정보를 확인하는 중입니다…");
+    await expect(page.getByRole("status")).toHaveText("기본 정보 조회 중.");
     await expect(page.locator("#cl-committee")).toHaveCount(0);
   } finally {
     release();
@@ -46,8 +46,16 @@ test("returning claimants see the previous department and name before the form b
   await expect(page.locator("#cl-committee")).toHaveValue(COMMITTEE.code);
   await expect(page.locator("#cl-dept")).toHaveValue(COMMITTEE.deptCode);
   await expect(page.locator("#cl-nameko")).toHaveValue("미리채움 시험");
-  await expect(page.getByText("지난 청구 정보로 채웠어요")).toBeVisible();
+  const clear = page.getByRole("button", { name: "기본 정보 지우기", exact: true });
+  await expect(clear).toBeVisible();
+  await expect(page.getByText("지난 청구 정보로 채웠어요")).toHaveCount(0);
   await expect(page.locator("#cl-code")).toHaveCount(0);
+
+  await page.locator("#cl-nameko").fill("직접 수정한 이름");
+  await clear.click();
+  await expect(page.locator("#cl-committee")).toHaveValue("");
+  await expect(page.locator("#cl-nameko")).toHaveValue("직접 수정한 이름");
+  await expect(clear).toHaveCount(0);
 });
 
 /** Finish the email step WITHOUT touching the public-device switch, and land on the form. */

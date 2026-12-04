@@ -51,8 +51,7 @@ interface Props {
   nextLabel: string;
   /** 6.9.1 기능 표시: ocrAvailable from createDraft / startClaimRevision / getClaimForEdit (false or missing: off). */
   ocrAvailable?: boolean;
-  /** The current 6.10 own-claim results per card (shown again on the review screen). */
-  /** Shown above the 분류 card (e.g. "지난 청구 정보로 채웠어요 [지우기]"). */
+  /** Optional action above the classification card. */
   top?: ReactNode;
   /** Shown after the 청구인 card, before the bottom bar (e.g. the 이 기기 설정 line). */
   beforeBar?: ReactNode;
