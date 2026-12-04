@@ -4,7 +4,7 @@ import { applicationDefault, initializeApp } from "firebase-admin/app";
 import { FieldPath, getFirestore, type DocumentReference, type Query } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { createHash } from "node:crypto";
-import { parseArgs } from "./accounts-cli.ts";
+import { operatorOf, parseArgs } from "./accounts-cli.ts";
 
 type Kind = "holder" | "saved";
 type Marker = "prepared" | "confirmed" | "cancelled";
@@ -19,9 +19,11 @@ async function main() {
   const database = args.database;
   if (project !== "epc-claims-dev" || typeof database !== "string" ||
       !/^[a-z][a-z0-9-]{2,61}[a-z0-9]$/.test(database) || database === "default") {
-    throw new Error("Usage: SIGNATURE_RESTORE_HOLD=1 node scripts/reconcile-signature-restore.ts --project epc-claims-dev --database <detached-restore> [--apply]");
+    throw new Error("Usage: SIGNATURE_RESTORE_HOLD=1 node scripts/reconcile-signature-restore.ts --project epc-claims-dev --database <detached-restore> [--apply --operator <operator-email>]");
   }
   if (args.apply === true && process.env.SIGNATURE_RESTORE_HOLD !== "1") throw new Error("Restore hold is required to apply.");
+  const operator = args.apply === true ? operatorOf(args).trim() : null;
+  if (operator !== null && !/^[^\s@]+@[^\s@]+$/.test(operator)) throw new Error("An operator email is required.");
   const app = initializeApp({ projectId: project, credential: applicationDefault() });
   const db = getFirestore(app, database);
   const bucket = getStorage(app).bucket(`${project}-signature-ledger`);
@@ -42,17 +44,21 @@ async function main() {
 
   const hard = new Set<string>();
   const unresolved = new Set<string>();
+  const cancelled = new Set<string>();
   for (const [key, entry] of entries) {
     const receipt = await db.doc(`signatureDeletions/${key}`).get();
     if (entry.seen.has("confirmed") ||
         (receipt.exists && receipt.get("subjectHash") === entry.subjectHash)) {
       hard.add(entry.subjectHash);
+    } else if (entry.seen.has("cancelled")) {
+      cancelled.add(entry.subjectHash);
     } else {
       // Absence in a detached backup also occurs if the commit happened after that backup.
       unresolved.add(entry.subjectHash);
     }
   }
-  hard.forEach((subject) => unresolved.delete(subject));
+  hard.forEach((subject) => { unresolved.delete(subject); cancelled.delete(subject); });
+  unresolved.forEach((subject) => cancelled.delete(subject));
 
   async function scan(query: Query, each: (path: DocumentReference, data: Record<string, unknown>) => void) {
     let page = await query.orderBy(FieldPath.documentId()).limit(400).get();
@@ -80,13 +86,13 @@ async function main() {
     });
   }
   // Confirmed holder blocks also protect cases where an old user/holder is restored without any remaining proof.
-  const blocks = [...new Set([...hard, ...unresolved])];
-  console.log(JSON.stringify({ mode: args.apply === true ? "apply" : "dry-run", confirmed: hard.size, pendingReview: unresolved.size, deleteCount: remove.size }));
+  const blocks = [...hard, ...unresolved, ...cancelled];
+  console.log(JSON.stringify({ mode: args.apply === true ? "apply" : "dry-run", confirmed: hard.size, pendingReview: unresolved.size, cancelledReview: cancelled.size, deleteCount: remove.size }));
   if (args.apply !== true) return;
   for (let i = 0; i < blocks.length; i += 400) {
     const batch = db.batch();
     for (const id of blocks.slice(i, i + 400)) batch.set(db.doc(`signatureRestoreBlocks/${id}`), {
-      reason: hard.has(id) ? "journal_confirmed" : "journal_pending",
+      reason: hard.has(id) ? "journal_confirmed" : cancelled.has(id) ? "cancelled_review" : "journal_pending",
     });
     await batch.commit();
   }
@@ -98,9 +104,9 @@ async function main() {
   }
   await db.collection("auditLogs").add({
     action: "signature.restore.reconciled", actor: "operator", at: new Date(),
-    details: { confirmed: hard.size, pendingReview: unresolved.size, deleted: refs.length },
+    details: { operator, confirmed: hard.size, pendingReview: unresolved.size, cancelledReview: cancelled.size, deleted: refs.length },
   });
-  console.log("Reconciliation complete. Review pending blocks and verify account links before clearing restore hold.");
+  console.log("Reconciliation complete. Review both pending and cancelled-review blocks and verify account links before clearing restore hold.");
 }
 
 main().catch(() => {

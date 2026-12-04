@@ -61,6 +61,8 @@ registerErrorTexts({
   last_admin: "마지막 관리자 계정입니다. 다른 관리자를 먼저 개통해 주세요.",
   last_finance_has_work: "재정부 단계에 처리할 청구가 남아 있어 마지막 재정부 계정은 바꿀 수 없습니다.",
   redirect_target: "다른 부서의 리다이렉트 대상입니다. 위원장이 먼저 리다이렉트를 해제해야 합니다.",
+  reset_retry: "계정 상태가 바뀌었습니다. 화면을 새로 고친 뒤 다시 시도해 주세요.",
+  signature_ledger_pending: "이전 로그인은 차단됐습니다. 서명 삭제 기록 확인을 기다리고 있습니다. 잠시 뒤 초기화를 이어서 진행해 주세요.",
   reset_incomplete: "초기화를 끝내지 못했습니다. 같은 화면에서 다시 눌러 이어서 처리해 주세요.",
   not_resetting: "초기화 중인 계정이 아닙니다.",
   already_resetting: "이미 격리되었거나 초기화 중입니다.",

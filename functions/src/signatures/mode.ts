@@ -81,7 +81,7 @@ export const setClaimApprovalModeDef = defineCallable({
     tx.create(ref, { previousMode: current.mode, ...state, actor, at: now, reason, previousOutageId: current.outageId,
       previousUnsignedApprovals: current.mode === "outage" ? current.unsignedApprovals : null });
     writeAudit(tx, { action: "signature.mode_change", actor, reason, target: ref.path, details: { previousMode: current.mode, mode: data.mode, generation } });
-    enqueueMail(tx, { type: "signature_mode_changed", to: [...recipients], data: { previousMode: current.mode, mode: data.mode, generation, reason } });
+    enqueueMail(tx, { type: "signature_mode_changed", to: [...recipients], data: { previousMode: current.mode, mode: data.mode, generation, changedAtMs: now.toMillis(), reason } });
     return summary(state);
   });
 });

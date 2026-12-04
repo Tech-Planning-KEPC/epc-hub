@@ -18,7 +18,8 @@ export async function proofHolderState(tx: Transaction, accountId: string, holde
     holderRevocationRef(accountId, holderRound),
     db.doc(`signatureRestoreBlocks/${signatureSubjectHash("holder", accountId, holderRound)}`),
   );
-  if (!holder.exists || revocation.exists || (Number(holder.get("holderRound")) > holderRound)) return "revoked";
+  if (!holder.exists || revocation.exists || Number(holder.get("holderRound")) > holderRound ||
+      restoreBlock.get("reason") === "journal_confirmed") return "revoked";
   if (restoreBlock.exists || holder.get("resettingFor") === "quarantine") return "quarantined";
   return "active";
 }

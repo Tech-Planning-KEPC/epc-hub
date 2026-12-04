@@ -406,10 +406,18 @@ async function resetOne(s: StaffSession, id: string, input: Required<ResetInput>
   if (r1.kind === "done") return { accountId: id, outcome: "reset", openAssignments: r1.openAssignments };
   const op = (await resetOpRef(r1.opId).get()).data() as ResetOpDoc | undefined;
   const holderRound = op?.holderRound ?? null;
-  if (op?.signatureDeletionKey) await confirmSignatureDeletion(signatureDeletion("holder", r1.opId, id, op.holderRound));
-  // Step 2: disable the retired Auth user(s). If this fails the account stays `resetting` (login blocked).
+  // Step 2 protects the Auth account even while the external journal is unavailable.
   const ok = (await disableRetiredLogin(r1.retiredUid)) && (await disableRetiredLoginsOf(id));
   if (!ok) failWith("reset_incomplete");
+  if (op?.signatureDeletionKey) {
+    try {
+      await confirmSignatureDeletion(signatureDeletion("holder", r1.opId, id, op.holderRound));
+    } catch {
+      // The account and its approval evidence are already unavailable. Keep the operation resumable
+      // until the external marker is durable. Scheduled cleanup also retries the confirmation.
+      failWith("signature_ledger_pending");
+    }
+  }
   const openAssignments = await step3(s, id, r1.opId);
   if (holderRound !== null) await scrubHolderMailJobs(id, holderRound);
   return { accountId: id, outcome: "reset", openAssignments };

@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/mail/contract", () => ({ reexpandNoRecipientEvents: vi.fn(async () => undefined) }));
 
-import { db, Timestamp } from "../../src/lib/firebase";
+import { auth, db, Timestamp } from "../../src/lib/firebase";
 import { requireStaff } from "../../src/lib/session";
 import { pacificDate } from "../../src/shared/time";
 import { checkChairResetRedirects, resetAccountsCore, resetAccountsDef } from "../../src/accounts/reset";
 import { prepareSetActiveAliasTx, lookupAddress } from "../../src/accounts/addressReservations";
+import * as signatureLedger from "../../src/signatures/ledger";
 import { authOps } from "../../src/accounts/authOps";
 import { planCodeScrub, scrubDueAddressMails, SCRUBBED_ADDRESS } from "../../src/mail/scrub";
 import { resetEmulators, seedActiveAccount, addVerifiedNotifyEmail, fakeRequest, staffToken } from "../helpers";
@@ -159,6 +160,20 @@ describe("resetAccounts (9.14.3)", () => {
     const r = await resetAccountsCore(s, { accountIds: ["lead-a"], reason: REASON, requestId: rid(), source: "release_request" });
     expect(r.results[0]).toMatchObject({ outcome: "failed", reason: "reauth_required" });
     expect((await user("lead-a")).status).toBe("active");
+  });
+
+  it("blocks the prior Auth login before waiting for signature ledger confirmation", async () => {
+    const uid = await seedActiveAccount("lead-a", "dept", "10.1", { createAuthUser: true });
+    const req = rid();
+    const confirm = vi.spyOn(signatureLedger, "confirmSignatureDeletion").mockRejectedValueOnce(new Error("confirmation unavailable"));
+    expect((await reset(["lead-a"], req)).results[0]).toMatchObject({ outcome: "failed", reason: "signature_ledger_pending" });
+    expect((await user("lead-a")).status).toBe("resetting");
+    expect((await authAccount(uid)).status).toBe("retired");
+    expect((await db.doc("holderRevocations/lead-a_1").get()).exists).toBe(true);
+    expect((await auth.getUser(uid)).disabled).toBe(true);
+    confirm.mockRestore();
+    expect((await reset(["lead-a"], req)).results[0].outcome).toBe("reset");
+    expect((await user("lead-a")).holderRound).toBe(2);
   });
 
   it("step 2 failure: account stays resetting; the same requestId resumes and finishes", async () => {

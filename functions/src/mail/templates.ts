@@ -5,6 +5,7 @@ import type { MailType } from "../shared/mailTypes";
 import { formatCents } from "../shared/money";
 import { canRevise, nextSubmissionIsLast } from "../shared/claimRules";
 import { PATHS } from "../shared/urls";
+import { TIME_ZONE } from "../shared/constants";
 import type { Block } from "./layout";
 import type { ClaimantLinks } from "./mintLinks";
 
@@ -65,8 +66,17 @@ function paymentLinks(c: TemplateCtx): Block[] {
 
 const T: Record<MailType, Template> = {
   signature_mode_changed: (c) => ({
-    subject: c.data.mode === "outage" ? "서명 없이 승인 모드가 켜졌습니다" : "결재 서명 필수 모드가 적용되었습니다",
-    blocks: [{ p: "관리자가 결재 서명 모드를 변경했습니다." }, { p: `전환 사유: ${str(c.data.reason)}` }],
+    subject: c.data.mode === "outage" ? "서명 없이 승인 모드 전환 기록" : "결재 서명 필수 모드 전환 기록",
+    blocks: [
+      { p: "관리자가 결재 서명 모드를 변경했습니다." },
+      { kv: [
+        ["전환 번호", str(c.data.generation)],
+        ...(typeof c.data.changedAtMs === "number" && Number.isFinite(c.data.changedAtMs)
+          ? [["전환 시각 (태평양 시간)", new Intl.DateTimeFormat("ko-KR", { timeZone: TIME_ZONE, dateStyle: "medium", timeStyle: "short" }).format(c.data.changedAtMs)] as [string, string]]
+          : []),
+        ["전환 사유", str(c.data.reason)],
+      ] },
+    ],
   }),
   signature_outage_reminder: (c) => ({
     subject: "서명 없이 승인 모드가 계속 사용 중입니다",

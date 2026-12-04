@@ -8,6 +8,8 @@ import { addDays, pacificDate } from "@shared/time";
 import { StaffLayout } from "../../components/StaffLayout";
 import { useSession } from "../../lib/session";
 import { call } from "../../lib/api";
+import { errorText } from "../../lib/errors";
+import "../accounts/errorTexts";
 import { Modal } from "./Modal";
 import { ACCOUNT_STATUS_LABEL } from "./adminApi";
 import { fmtDate, fmtDateTime } from "./format";
@@ -502,7 +504,7 @@ function ResetDialog({
                     </td>
                     <td>
                       <span className={`badge ${x.outcome === "reset" ? "ok" : "warn"}`}>{OUTCOME_LABEL[x.outcome] ?? x.outcome}</span>
-                      {x.reason && <div className="muted">{x.reason}</div>}
+                      {x.reason && <div className="muted">{errorText(x.reason)}</div>}
                     </td>
                     <td>{x.openAssignments ?? 0}건</td>
                   </tr>
@@ -513,6 +515,9 @@ function ResetDialog({
           <p className="muted">배정된 청구는 그대로 남습니다. 필요하면 리다이렉트를 설정해 주세요.</p>
           <div className="row">
             <span className="spacer" />
+            {results.some((r) => r.reason === "signature_ledger_pending" || r.reason === "reset_incomplete") && (
+              <Button disabled={busy} onClick={() => void submit()}>이어서 초기화</Button>
+            )}
             <button className="btn primary" onClick={() => onClose(true)}>닫기</button>
           </div>
         </Stack>
@@ -522,6 +527,7 @@ function ResetDialog({
             선택한 {accounts.length}개 계정({accounts.map((a) => a.name).join(", ")})의 담당자 정보와 로그인 수단을 지웁니다. 새 담당자는
             등록 신청을 거쳐야 합니다.
           </p>
+          <p>이미 승인한 청구를 포함해 저장한 서명과 승인 당시 서명 이미지·이메일·전화번호가 삭제됩니다. 승인 이름과 일시는 남습니다.</p>
           {chairLimits && (
             <p className="muted">위원장은 한 요청에 5개, 위원회마다 하루 5개까지 초기화할 수 있습니다. 넘으면 관리자에게 요청해 주세요.</p>
           )}

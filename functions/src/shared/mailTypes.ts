@@ -30,7 +30,7 @@ export const MAIL_TYPES = {
   deposited: "to: claimant. data: { checkNumber, claimNos[] }.",
   payment_void: "to: claimant. data: { checkNumber, claimNos[], reason }.",
 
-  signature_mode_changed: "Approval signature mode changed. data: { previousMode, mode, generation, reason }.",
+  signature_mode_changed: "Approval signature mode changed. data: { previousMode, mode, generation, changedAtMs, reason }.",
   signature_outage_reminder: "Active signature outage summary. data: { generation, days, unsignedApprovals }.",
   problem_report: "Internal problem report. data: { reportId, destinationVersion, expiresAt }. Load body at send time.",
 

@@ -30,8 +30,14 @@ describe("Q70 signature life cycle", () => {
     expect((await proof.get()).exists).toBe(true);
     await user.update({ status: "active", resettingFor: null });
     expect(await state()).toBe("active");
-    await db.doc(`signatureRestoreBlocks/${signatureSubjectHash("holder", "sig-leader", 1)}`).set({ reason: "journal_pending" });
+    const block = db.doc(`signatureRestoreBlocks/${signatureSubjectHash("holder", "sig-leader", 1)}`);
+    await block.set({ reason: "journal_pending" });
     expect(await state()).toBe("quarantined");
+    await block.set({ reason: "cancelled_review" });
+    expect(await state()).toBe("quarantined");
+    await block.set({ reason: "journal_confirmed" });
+    expect(await state()).toBe("revoked");
+    expect((await holderRevocationRef("sig-leader", 1).get()).exists).toBe(false);
   });
 
   it("retires up to 500 proofs per batch, preserves newer holders and other approvers, and resumes", async () => {
