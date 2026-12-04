@@ -63,7 +63,6 @@ export interface ApprovalProof {
   approvedAt: Timestamp;
   png: Buffer | null;
   hash: string | null;
-  sourceId: string | null;
   contact: ApprovalContact;
 }
 
@@ -181,7 +180,7 @@ export async function prepareApprovalProof(tx: Transaction, id: string, operatio
       const proof: ApprovalProof = {
         accountId: operation.accountId, holderRound: operation.holderRound, round: operation.round, restoreNo: operation.restoreNo,
         stage: operation.stage, mode: operation.mode, generation: operation.generation, outageId: operation.outageId,
-        approvedAt: Timestamp.fromMillis(record.at.toMillis()), png: operation.png, hash: operation.hash, sourceId: operation.sourceId, contact,
+        approvedAt: Timestamp.fromMillis(record.at.toMillis()), png: operation.png, hash: operation.hash, contact,
       };
       tx.create(claimRef(operation.claimId).collection("approvalProofs").doc(proofId), proof);
       const completed: CompletedApproval = {

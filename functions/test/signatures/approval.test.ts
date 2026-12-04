@@ -10,6 +10,7 @@ import { prepareClaimApprovalDef, prepareUnsignedClaimApprovalDef } from "../../
 import { getClaimApprovalProofsDef } from "../../src/signatures/proofs";
 import { enqueueSignatureOutageReminder, getClaimApprovalModeDef, setClaimApprovalModeDef } from "../../src/signatures/mode";
 import { holderRevocationRef } from "../../src/signatures/lifecycle";
+import { signatureSubjectHash } from "../../src/signatures/ledger";
 import { signatureLibraryRef } from "../../src/signatures/libraryData";
 import { sha256Hex } from "../../src/lib/links";
 import { pacificDate } from "../../src/shared/time";
@@ -148,6 +149,25 @@ describe("Q70 approval proof and mode integration", () => {
     const saved = await prepareClaimApprovalDef.handler(as(u.training, { claimId: id, stage: "dept", round: 1, source: { kind: "saved", signatureId } }));
     await saving.update({ deletionPending: true });
     expect(await reason(approve(u.training, id, "dept", saved.operationId))).toBe("signature_saved_missing");
+  });
+
+  it("retains a committed proof when its original library signature is deleted and blocked on restore", async () => {
+    const claimId = await makeClaim("10.2");
+    await setMode("required", 0);
+    const signatureId = randomUUID();
+    const png = Buffer.from((await prepare(u.training, claimId)).pngBase64!, "base64");
+    const item = signatureLibraryRef(deptAccount, 1, signatureId);
+    await item.set({ png, hash: sha256Hex(png) });
+    const saved = await prepareClaimApprovalDef.handler(as(u.training, {
+      claimId, stage: "dept", round: 1, source: { kind: "saved", signatureId },
+    }));
+    await approve(u.training, claimId, "dept", saved.operationId);
+    await item.delete();
+    await db.doc(`signatureRestoreBlocks/${signatureSubjectHash("saved", deptAccount, 1, signatureId)}`)
+      .set({ reason: "journal_confirmed" });
+    await expect(proof(u.evChair, claimId, "dept", "image")).resolves.toMatchObject({
+      status: "signed", pngBase64: saved.pngBase64,
+    });
   });
 
   it("rejects prepared requests after an A→B→A assignment and blocks both modes during restore hold", async () => {

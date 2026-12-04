@@ -8,7 +8,7 @@ import { writeAudit } from "../lib/audit";
 import { sha256Hex } from "../lib/links";
 import { LIMITS } from "../shared/constants";
 import type { Claim, ClaimEvent, ClaimRound, UserAccount } from "../shared/types";
-import { approvalProofId, isSavedSignatureRestoreBlocked, signatureStageSchema, type ApprovalProof, type SignatureStage } from "./approval";
+import { approvalProofId, signatureStageSchema, type ApprovalProof, type SignatureStage } from "./approval";
 import { proofHolderState, signatureRestoreHold } from "./lifecycle";
 import { signatureCallableOptions } from "./mode";
 
@@ -91,8 +91,7 @@ export const getClaimApprovalProofsDef = defineCallable({ schema: z.object({
     if (data.kind === "status") return { status, wasOutage, allowed };
     if (!allowed || (wasOutage && data.kind === "image")) return null;
     const proof = (await tx.get(claimRef(data.claimId).collection("approvalProofs").doc(expectedId))).data() as ApprovalProof | undefined;
-    if (!proof || !isSameVersionProof(proof, approval) || proof.stage !== data.stage || proof.round !== data.round || proof.restoreNo !== data.restoreNo ||
-      (proof.sourceId && await isSavedSignatureRestoreBlocked(tx, proof.accountId, proof.holderRound, proof.sourceId))) return null;
+    if (!proof || !isSameVersionProof(proof, approval) || proof.stage !== data.stage || proof.round !== data.round || proof.restoreNo !== data.restoreNo) return null;
     if (data.kind === "image" && (!Buffer.isBuffer(proof.png) || proof.hash !== sha256Hex(proof.png))) return null;
     writeAudit(tx, { action: "claim.approval_proof_read", actor: { accountId: session.accountId, authUid: session.uid }, target: `claims/${data.claimId}`,
       details: { round: data.round, restoreNo: data.restoreNo, stage: data.stage, kind: data.kind } });
@@ -108,7 +107,7 @@ export const getClaimApprovalProofsDef = defineCallable({ schema: z.object({
     if (!version || !canViewVersion(version, session) || !isSameVersionProof(proof, version.approvals[data.stage]) ||
       !mayReadMaterial(version, data.stage, session, user, data.restoreNo)) return false;
     const state = await proofHolderState(tx, proof.accountId, proof.holderRound);
-    return state === "active" && (!proof.sourceId || !await isSavedSignatureRestoreBlocked(tx, proof.accountId, proof.holderRound, proof.sourceId));
+    return state === "active";
   });
   if (!active || signatureRestoreHold()) return unavailable;
   return data.kind === "image" ? { status, wasOutage, allowed, pngBase64: proof.png!.toString("base64") }
