@@ -64,6 +64,14 @@ function paymentLinks(c: TemplateCtx): Block[] {
 }
 
 const T: Record<MailType, Template> = {
+  signature_mode_changed: (c) => ({
+    subject: c.data.mode === "outage" ? "서명 없이 승인 모드가 켜졌습니다" : "결재 서명 필수 모드가 적용되었습니다",
+    blocks: [{ p: "관리자가 결재 서명 모드를 변경했습니다." }, { p: `전환 사유: ${str(c.data.reason)}` }],
+  }),
+  signature_outage_reminder: (c) => ({
+    subject: "서명 없이 승인 모드가 계속 사용 중입니다",
+    blocks: [{ p: `장애 모드 지속 ${str(c.data.days)}일 · 서명 없는 승인 ${str(c.data.unsignedApprovals)}건` }],
+  }),
   // ---- claimant ----
   problem_report: () => ({ subject: "문제 신고", blocks: [] }),
   claimant_email_code: (c) => ({

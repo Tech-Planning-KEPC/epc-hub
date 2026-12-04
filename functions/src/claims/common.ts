@@ -10,6 +10,8 @@ import { notFound } from "../lib/errors";
 /** Claim document as read by this module (shared type; assignee.role includes "admin_queue", 6.7 Q25). */
 export type ClaimDoc = Claim;
 
+export const nextAssignmentVersion = (claim: Pick<Claim, "assignmentVersion">) => (claim.assignmentVersion ?? 0) + 1;
+
 export const claimRef = (id: string) => db.doc(`claims/${id}`) as DocumentReference;
 export const userRef = (accountId: string) => db.doc(`users/${accountId}`);
 export const roundRef = (claimId: string, round: number) => db.doc(`claims/${claimId}/rounds/${round}`);

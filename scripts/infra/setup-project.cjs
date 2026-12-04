@@ -32,21 +32,24 @@ const H = require("./iam-helpers.cjs");
 
 const { positional, flags } = H.parseArgs(process.argv.slice(2));
 const [P, APP_ID] = positional;
-const KNOWN = new Set(["vertex", "bind-eventarc", "ocr-url", "all", "remove-project-wide", "dry-run"]);
+const KNOWN = new Set(["vertex", "bind-eventarc", "ocr-url", "signature", "signature-url", "all", "remove-project-wide", "dry-run"]);
 const unknown = [...flags].filter((f) => !KNOWN.has(f));
 const doRemove = flags.has("remove-project-wide");
 const doAll = flags.has("all");
 const doVertex = doAll || flags.has("vertex");
 const doEventarc = doAll || flags.has("bind-eventarc");
 const doOcrUrl = flags.has("ocr-url");
-const doBase = doAll || (!doRemove && !flags.has("vertex") && !flags.has("bind-eventarc") && !doOcrUrl);
+const doSignature = flags.has("signature");
+const doSignatureUrl = flags.has("signature-url");
+const doBase = doAll || (!doRemove && !flags.has("vertex") && !flags.has("bind-eventarc") && !doOcrUrl && !doSignature && !doSignatureUrl);
 const dryRun = flags.has("dry-run");
-if (!P || unknown.length || (doBase && !APP_ID) || (doRemove && (doAll || doVertex || doEventarc || doOcrUrl)) || (dryRun && !doRemove)) {
+if (!P || unknown.length || (doBase && !APP_ID) || (doRemove && (doAll || doVertex || doEventarc || doOcrUrl || doSignature || doSignatureUrl)) || (dryRun && !doRemove)) {
   console.error(
     [
       "usage:",
       "  node scripts/infra/setup-project.cjs <projectId> <webAppId> [--all]",
       "  node scripts/infra/setup-project.cjs <projectId> [--vertex] [--bind-eventarc] [--ocr-url]",
+      "  node scripts/infra/setup-project.cjs epc-claims-dev [--signature] [--signature-url]",
       "  node scripts/infra/setup-project.cjs <projectId> --remove-project-wide [--dry-run]",
       unknown.length ? `unknown flag(s): ${unknown.map((f) => "--" + f).join(" ")}` : "",
     ].join("\n"),
@@ -70,7 +73,9 @@ const OCR_SA = "epc-fn-ocr";
 const OCR_SA_DISPLAY = "EPC receipt reading model caller";
 const OCR_ROLE_ID = "epcOcrPredict";
 const OCR_ROLE_PERMS = ["aiplatform.endpoints.predict"];
-const ALL_OUR_SAS = [...Object.keys(SAS), OCR_SA];
+const SIGNATURE_REQUEST = "epc-fn-signature";
+const SIGNATURE_AI = "epc-fn-signature-ai";
+const ALL_OUR_SAS = [...Object.keys(SAS), OCR_SA, SIGNATURE_REQUEST, SIGNATURE_AI];
 // Runtimes that enqueue Cloud Tasks (functions/src/lib/tasks.ts): default runtime and the mail-sending runtime.
 const TASK_ENQUEUERS = ["epc-fn-runtime", "epc-fn-mail-send"];
 
@@ -264,6 +269,67 @@ async function ocrUrl() {
   process.exitCode = 3;
 }
 
+async function signatureInfra() {
+  if (P !== "epc-claims-dev") throw new Error("Signature preview setup targets only epc-claims-dev.");
+  await ensureServiceAccount(SIGNATURE_REQUEST, "EPC signature extraction request");
+  await ensureServiceAccount(SIGNATURE_AI, "EPC signature location model");
+  await ensureCustomRole();
+  await addPolicy("signature runtimes", projectPolicy, {
+    "roles/datastore.user": [sa(SIGNATURE_REQUEST)],
+    "roles/logging.logWriter": [sa(SIGNATURE_REQUEST), sa(SIGNATURE_AI)],
+    "roles/firebaseappcheck.tokenVerifier": [sa(SIGNATURE_REQUEST)],
+    [`projects/${P}/roles/${OCR_ROLE_ID}`]: [sa(SIGNATURE_AI)],
+  });
+  const call = `https://iam.googleapis.com/v1/projects/${P}/serviceAccounts/${email(SIGNATURE_REQUEST)}`;
+  await addPolicy("signature caller self tokenCreator", {
+    get: { url: `${call}:getIamPolicy`, method: "POST" },
+    set: { url: `${call}:setIamPolicy`, method: "POST" },
+  }, { "roles/iam.serviceAccountTokenCreator": [sa(SIGNATURE_REQUEST)] });
+
+  const name = `${P}-signature-ledger`;
+  const retentionSeconds = 90 * 86_400;
+  const uri = `https://storage.googleapis.com/storage/v1/b/${name}`;
+  await api(`https://storage.googleapis.com/storage/v1/b?project=${P}`, {
+    method: "POST",
+    allow: [409],
+    body: JSON.stringify({
+      name, location: REGION.toUpperCase(),
+      iamConfiguration: { uniformBucketLevelAccess: { enabled: true }, publicAccessPrevention: "enforced" },
+      retentionPolicy: { retentionPeriod: retentionSeconds },
+    }),
+  });
+  const configured = await api(uri);
+  if (configured.location !== REGION.toUpperCase() ||
+      !configured.iamConfiguration?.uniformBucketLevelAccess?.enabled ||
+      configured.iamConfiguration?.publicAccessPrevention !== "enforced" ||
+      Number(configured.retentionPolicy?.retentionPeriod) < retentionSeconds) {
+    throw new Error("Signature ledger bucket access or retention settings differ from the development configuration.");
+  }
+  const policyUri = `${uri}/iam?optionsRequestedPolicyVersion=3`;
+  const { policy, changes } = H.mergeBindings(await api(policyUri), {
+    "roles/storage.objectCreator": [sa("epc-fn-runtime")],
+  });
+  if (changes.length) {
+    if (policy.bindings.some((binding) => binding.condition)) policy.version = 3;
+    delete policy.__status;
+    await api(`${uri}/iam`, { method: "PUT", body: JSON.stringify(policy) });
+  }
+  report("signature ledger writer", changes);
+  console.log("Signature ledger development bucket verified. Production retention lock requires its own operating decision.");
+}
+
+async function signatureUrl() {
+  if (P !== "epc-claims-dev") throw new Error("Signature preview setup targets only epc-claims-dev.");
+  const p = await api(`https://cloudfunctions.googleapis.com/v2/projects/${P}/locations/${REGION}/functions/signatureInfer`);
+  const url = p.serviceConfig?.uri;
+  if (!url || !/^https:\/\/[a-z0-9-]+\.a\.run\.app$/.test(url)) throw new Error("Signature inference service URL missing or invalid.");
+  const file = path.resolve(__dirname, "../..", "functions", `.env.${P}`);
+  const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const { text, changed } = H.setEnvLine(current, "SIGNATURE_INFER_URL", url);
+  if (changed) fs.writeFileSync(file, text);
+  console.log(changed ? "Signature inference URL saved. Redeploy extraction function." : "Signature inference URL already configured.");
+}
+
 // 6.9.6 migration step ④: remove only our accounts from project-wide run.invoker / tokenCreator bindings.
 async function removeProjectWide() {
   const members = ALL_OUR_SAS.map(sa);
@@ -284,6 +350,8 @@ async function removeProjectWide() {
   if (doVertex) await vertex();
   if (doEventarc) await bindEventarc();
   if (doOcrUrl) await ocrUrl();
+  if (doSignature) await signatureInfra();
+  if (doSignatureUrl) await signatureUrl();
 })().catch((e) => {
   console.error(e.message);
   process.exit(1);

@@ -1,3 +1,4 @@
+import { nextAssignmentVersion } from "../claims/common";
 // sendPayment: bundle check_pending claims into one check (design.md 5.7, 6.4, 6.7 "수표 발송", 8.2).
 import { z } from "zod";
 import { defineCallable } from "../lib/callable";
@@ -138,6 +139,7 @@ export const sendPaymentDef = defineCallable({ schema }, async (data, req) => {
         paymentId,
         assignee: null,
         currentAssigneeIds: [],
+        assignmentVersion: nextAssignmentVersion(c),
         updatedAt: FieldValue.serverTimestamp(),
       });
       addClaimEvent(tx, claimIds[i], {

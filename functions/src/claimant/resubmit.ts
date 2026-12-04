@@ -14,6 +14,7 @@ import { prepareReservations, type ReservationConflict } from "../duplicates/res
 import { ownDupCheckField, prepareOwnDuplicates } from "../duplicates/ownSubmit";
 import { queueScanJobInTx } from "../jobs/scanJobs";
 import { prepareDeptAssignment } from "../claims/routing";
+import { nextAssignmentVersion } from "../claims/common";
 import { signToken, verifyToken } from "../lib/links";
 import { notifyPreviousApprover } from "./changeNotice";
 import { draftIdSchema, draftRef, loadDraft, loadDraftInTx, requireVerified } from "./drafts";
@@ -99,6 +100,7 @@ export function roundSnapshot(c: Claim, movement: ClaimEvent[]): ClaimRound {
   }
   return {
     round: c.round,
+    restoreNo: c.restoreNo ?? 0,
     submittedAt: c.submittedAt,
     committeeCode: c.committeeCode,
     departmentCode: c.departmentCode,
@@ -343,6 +345,7 @@ async function resubmitTx(
     effectivePayee: form.effectivePayee,
     usedItemCodes: [...claim.usedItemCodes, ...firstUse],
     assignee: routed.assignee,
+    assignmentVersion: nextAssignmentVersion(claim),
     currentAssigneeIds: routed.currentAssigneeIds,
     // 새 회차의 배정으로 다시 채운다: the previous department's approvers no longer see the current claim.
     viewerIds: routed.viewerIds,

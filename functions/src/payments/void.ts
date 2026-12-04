@@ -1,3 +1,4 @@
+import { nextAssignmentVersion } from "../claims/common";
 // Check void and physical-status recording (design.md 5.7, 6.4 예외, 6.7 "수표 무효", 8.2 수표 무효).
 import { z } from "zod";
 import { defineCallable } from "../lib/callable";
@@ -52,6 +53,7 @@ export const voidPaymentDef = defineCallable({ schema: voidSchema }, async (data
         paymentId: null,
         assignee: { stage: "finance", accountId: null, role: "finance", via: "normal", redirectedFrom: null, since: at },
         currentAssigneeIds: [],
+        assignmentVersion: nextAssignmentVersion(c),
         updatedAt: FieldValue.serverTimestamp(),
       });
       addClaimEvent(tx, id, {

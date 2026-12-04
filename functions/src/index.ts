@@ -14,3 +14,4 @@ export * from "./mail";
 export * from "./jobs";
 export * from "./duplicates";
 export * from "./ocr";
+export { listMySignatures, saveMySignature, deleteMySignature, setMySignatureConsent, extractMySignature, configureSignatureAi, signatureInfer } from "./signatures";

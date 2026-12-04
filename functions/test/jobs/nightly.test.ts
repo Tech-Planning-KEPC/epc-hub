@@ -123,10 +123,24 @@ describe("nightlySweep (7.5.1 C)", () => {
     expect((await getClaim(c)).assignee.accountId).toBe("training-support");
   });
 
+  it("enqueues a single daily digest only while the outage generation is active", async () => {
+    const ctx = ctxNow();
+    const reminder = NIGHTLY_TASKS.find((task) => task.name === "signatureOutageReminder")!;
+    const mode = db.doc("settings/signature");
+    expect(await reminder.run(ctx)).toEqual({ enqueued: false });
+    await mode.set({ mode: "outage", generation: 4, outageStartedAt: Timestamp.fromMillis(ctx.nowMs), unsignedApprovals: 3 });
+    expect(await reminder.run(ctx)).toEqual({ enqueued: true });
+    expect(await reminder.run(ctx)).toEqual({ enqueued: false });
+    const event = (await db.collection("mailEvents").where("type", "==", "signature_outage_reminder").get()).docs[0];
+    expect(event.get("data")).toMatchObject({ generation: 4, days: 1, unsignedApprovals: 3 });
+    await mode.update({ mode: "required", generation: 5 });
+    expect(await reminder.run(ctx)).toEqual({ enqueued: false });
+  });
+
   it("dailyJobs no longer releases expired delegations (moved to nightlySweep)", () => {
     expect(DAILY_TASKS.map((t) => t.name)).not.toContain("expireRedirects");
     expect(DAILY_TASKS.map((t) => t.name)).toEqual(expect.arrayContaining(["nightlySweepCheck", "taskEnqueueFailures", "mailWaiting"]));
-    expect(NIGHTLY_TASKS.map((t) => t.name)).toEqual(["redirectOps", "redirectExpiry", "mail", "mailWaiting"]);
+    expect(NIGHTLY_TASKS.map((t) => t.name)).toEqual(["redirectOps", "redirectExpiry", "signatureOutageReminder", "mail", "mailWaiting"]);
   });
 });
 

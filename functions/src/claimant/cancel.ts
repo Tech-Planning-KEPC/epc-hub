@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { LIMITS } from "../shared/constants";
 import { claimantActions } from "../shared/claimRules";
-import { incOpen } from "../claims/common";
+import { incOpen, nextAssignmentVersion } from "../claims/common";
 import { notifyPreviousApprover } from "./changeNotice";
 import { db, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
@@ -45,6 +45,7 @@ export const cancelClaimDef = defineCallable({ schema }, async ({ token, draftId
       cancelled: { by: "claimant", reason: why ?? "", at: now, fromStatus: claim.status },
       linkVersion: claim.linkVersion + 1, // 이전 수정·취소 링크 무효
       assignee: null,
+      assignmentVersion: nextAssignmentVersion(claim),
       currentAssigneeIds: [],
       revisionDraftId: null,
       closedAt: now,

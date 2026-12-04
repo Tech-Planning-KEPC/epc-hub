@@ -25,6 +25,13 @@ const LOGINS = {
 } as const;
 type Login = keyof typeof LOGINS;
 
+const SIGNATURE_PATHS = [
+  "claims/c1/approvalProofs/1_0_dept", "settings/signature", "signatureOperations/o1",
+  "signatureQuotas/q1", "holderRevocations/new-life-evangelism_1", "signatureDeletions/d1",
+  "signatureRestoreBlocks/d1", "users/new-life-evangelism/holders/1/signatureLibrary/s1",
+  "users/new-life-evangelism/holders/1/signatureCounts/current", "users/new-life-evangelism/holders/1/signatureConsents/current",
+];
+
 const ts = (sec: number) => new Date(sec * 1000);
 
 beforeAll(async () => {
@@ -64,6 +71,7 @@ beforeAll(async () => {
     await w("claims/c1/finance/duplicateReview", { candidates: [] });
     await w("claims/c1/duplicateRefs/1", { round: 1, receipts: {} });
     await w("settings/features", { ownDuplicateCheck: true });
+    for (const path of SIGNATURE_PATHS) await w(path, { sample: true });
     await w("claims/c1/rounds/1", { round: 1, viewerIds: ["new-life-evangelism", "evangelism-chair"] });
 
     await w("users/new-life-evangelism", { accountId: "new-life-evangelism", status: "active" });
@@ -196,6 +204,16 @@ describe("claims", () => {
     for (const c of [as("fin"), as("admin"), as("dept")]) {
       await assertFails(c.collection("claims/c1/duplicateRefs").get());
       await assertFails(c.collectionGroup("duplicateRefs").get());
+    }
+  });
+
+  it("Q70: signed proof, signature library and control records require server access", async () => {
+    for (const client of [as("fin"), as("admin"), as("dept"), as("chair"), anon(), unauth()]) {
+      for (const path of SIGNATURE_PATHS) {
+        await cannotGet(client, path);
+        await assertFails(client.doc(path).set({ sample: false }));
+      }
+      await assertFails(client.collectionGroup("approvalProofs").get());
     }
   });
 

@@ -79,6 +79,12 @@ export async function cancelReason(job: JobDoc, ctx: SendContext): Promise<strin
   }
 
   switch (event.type) {
+    case "signature_outage_reminder": {
+      const mode = await db.doc("settings/signature").get();
+      if (mode.get("mode") !== "outage" || mode.get("generation") !== d.generation) return "signature_mode_changed";
+      ctx.live = { ...ctx.live, unsignedApprovals: mode.get("unsignedApprovals") ?? 0 };
+      return null;
+    }
     case "approval_request": {
       if (!claim) return "claim_missing";
       const stage = d.stage as Stage;

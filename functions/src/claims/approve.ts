@@ -1,8 +1,8 @@
 // approveClaim / rejectClaim (design.md 6 table, 6.1, 6.7, 7.1, 9.12).
 import { z } from "zod";
 import type { Transaction } from "firebase-admin/firestore";
-import { STAGE_STATUS, type ClaimStatus, type Stage } from "../shared/constants";
-import type { Actor, ApprovalRecord, Committee, Department, MailRecipient, UserAccount } from "../shared/types";
+import { type ClaimStatus, type Stage } from "../shared/constants";
+import type { Actor, ApprovalRecord, Committee, MailRecipient, UserAccount } from "../shared/types";
 import { isValidReason } from "../shared/claimRules";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { defineCallable } from "../lib/callable";
@@ -11,7 +11,9 @@ import { denied, invalid, precondition } from "../lib/errors";
 import { enqueueMail } from "../lib/mailEvents";
 import { checkFinanceApprovable } from "../duplicates/reserve";
 import { readProcessableTx } from "../accounts/processable";
-import { redirectInEffect } from "./redirect";
+import { assertNotDelegatedAway, checkTurn } from "./turn";
+import { approvalOperationIdSchema, approvalProofId, assertSignatureRestoreAvailable, lookupApprovalOperation, prepareApprovalProof } from "../signatures/approval";
+import { readSignatureMode, requireSignatureAppCheck } from "../signatures/mode";
 import {
   accountRecipient,
   claimRef,
@@ -20,6 +22,7 @@ import {
   getClaimTx,
   incOpen,
   newAssignee,
+  nextAssignmentVersion,
   stamp,
   union,
   userRef,
@@ -34,62 +37,55 @@ const turnFields = {
   round: z.number().int().min(1),
 };
 
-/** Common stage checks inside the transaction (6 규칙): status matches stage, caller is the assignee. */
-function checkTurn(claim: ClaimDoc, s: StaffSession, exp: { stage: Stage; round: number }): Stage {
-  const a = claim.assignee;
-  if (!a || STAGE_STATUS[a.stage] !== claim.status) precondition("not_pending", "결재할 차례인 청구가 아닙니다.");
-  if (exp.stage !== a.stage) precondition("claim_changed", "청구 상태가 바뀌었습니다.");
-  if (exp.round !== claim.round) precondition("claim_changed", "청구 상태가 바뀌었습니다.");
-  if (a.role === "admin_queue") denied("admin_queue", "관리자 재지정을 기다리는 청구입니다.");
-  if (a.stage === "finance") {
-    if (s.accountType !== "finance") denied("not_assignee");
-  } else if (a.accountId !== s.accountId) {
-    denied("not_assignee");
-  }
-  return a.stage;
-}
-
-/**
- * 9.14.10 F: while the department's redirect is in effect, claims left on the ORIGINAL leader account (moveExisting
- * off, or not moved yet) are "처리 대기 (위임 중)": the original holder may not approve or reject them. Checked in the
- * commit transaction (reads the department, so a release that commits first is seen). An admin reassignment lifts it.
- */
-export async function assertNotDelegatedAway(tx: Transaction, claim: ClaimDoc, s: StaffSession): Promise<void> {
-  const a = claim.assignee;
-  if (!a || a.stage !== "dept" || a.via === "reassign" || a.accountId !== s.accountId) return;
-  const dept = (await tx.get(db.doc(`departments/${claim.departmentCode}`))).data() as Department | undefined;
-  if (dept?.leaderId === s.accountId && redirectInEffect(dept.redirect) && dept.redirect.toId !== s.accountId) {
-    denied("delegated_away", "리다이렉트 중이라 이 부서 청구는 대신 맡은 부장이 처리합니다.");
-  }
-}
-
 // ---------------------------------------------------------------------------------------------------------
 
-export const approveClaimDef = defineCallable({ schema: z.object(turnFields) }, async (data, req) => {
-  const s = await requireStaff(req, { types: ["dept", "chair", "finance"] });
+export const approveClaimDef = defineCallable({ schema: z.object({ ...turnFields, operationId: approvalOperationIdSchema.optional() }) }, async (data, req) => {
+  const session = await requireStaff(req, { types: ["dept", "chair", "finance"] });
   return db.runTransaction(async (tx) => {
-    const claim = await getClaimTx(tx, data.claimId);
-    const me = await recheckStaffInTx(tx, s);
-    const stage = checkTurn(claim, s, data);
-    await assertNotDelegatedAway(tx, claim, s);
-    // Same account never approves two stages (6.7, Q25).
+    const me = await recheckStaffInTx(tx, session);
+    let proof: Awaited<ReturnType<typeof prepareApprovalProof>> | null = null;
+    let claim: ClaimDoc;
+    if (data.stage === "finance") {
+      claim = await getClaimTx(tx, data.claimId);
+    } else {
+      const target = { claimId: data.claimId, round: data.round, stage: data.stage };
+      assertSignatureRestoreAvailable();
+      if (data.operationId) requireSignatureAppCheck(req);
+      const operation = data.operationId ? await lookupApprovalOperation(tx, data.operationId, target, me) : null;
+      if (operation?.status === "completed") return { alreadyApproved: true, approvedAt: operation.approvedAt.toMillis() };
+      const settings = await readSignatureMode(tx);
+      if (settings.mode !== "legacy") {
+        requireSignatureAppCheck(req);
+        if (!operation) precondition("signature_prepare_required");
+      }
+      claim = await getClaimTx(tx, data.claimId);
+      if (operation && data.operationId) proof = await prepareApprovalProof(tx, data.operationId, operation, settings, claim, me, session);
+    }
+    const stage = checkTurn(claim, session, data);
+    await assertNotDelegatedAway(tx, claim, session);
     const prior = [claim.approvals?.dept, claim.approvals?.chair].filter(Boolean).map((x) => x!.accountId);
-    if (stage !== "dept" && prior.includes(s.accountId)) denied("same_account_twice");
+    if (stage !== "dept" && prior.includes(session.accountId)) denied("same_account_twice");
 
-    const actor = actorOf(s, me);
-    // Extra context on the approval record for screens and print (12.1): position label, and for redirects
-    // "OO부 대신 승인" (6.3).
+    const actor = actorOf(session, me);
     const record: ApprovalRecord = {
       ...stamp(actor),
       label: me.label,
       via: claim.assignee!.via,
       onBehalfOfDeptName: claim.assignee!.via === "redirect" ? claim.departmentName : null,
+      ...(proof ? { signatureEvidence: proof.evidence } : {}),
     };
-    if (stage === "dept") return approveDept(tx, data.claimId, claim, s, actor, record);
-    if (stage === "chair") return approveChair(tx, data.claimId, claim, actor, record);
-    return approveFinance(tx, data.claimId, claim, actor, record);
+    const result = stage === "dept" ? await approveDept(tx, data.claimId, claim, session, actor, record)
+      : stage === "chair" ? await approveChair(tx, data.claimId, claim, actor, record)
+      : await approveFinance(tx, data.claimId, claim, actor, record);
+    proof?.commit(record);
+    return result;
   });
 });
+
+function approvalEventDetails(claim: ClaimDoc, record: ApprovalRecord, stage: "dept" | "chair") {
+  const restoreNo = claim.restoreNo ?? 0;
+  return { restoreNo, ...(record.signatureEvidence ? { signatureEvidence: record.signatureEvidence, proofId: approvalProofId(claim.round, restoreNo, stage) } : {}) };
+}
 
 async function approveDept(tx: Transaction, claimId: string, claim: ClaimDoc, s: StaffSession, actor: Actor, record: ApprovalRecord) {
   const cSnap = await tx.get(db.doc(`committees/${claim.committeeCode}`));
@@ -102,6 +98,7 @@ async function approveDept(tx: Transaction, claimId: string, claim: ClaimDoc, s:
   const base = {
     status: "chair_review" as ClaimStatus,
     "approvals.dept": record,
+    assignmentVersion: nextAssignmentVersion(claim),
     updatedAt: FieldValue.serverTimestamp(),
   };
   incOpen(tx, s.accountId, -1);
@@ -127,7 +124,7 @@ async function approveDept(tx: Transaction, claimId: string, claim: ClaimDoc, s:
       actor,
       fromStatus: "dept_review",
       toStatus: "chair_review",
-      details: { adminQueue: true },
+      details: { ...approvalEventDetails(claim, record, "dept"), adminQueue: true },
     });
     return { status: "chair_review" as const, adminQueue: true };
   }
@@ -164,7 +161,7 @@ async function approveDept(tx: Transaction, claimId: string, claim: ClaimDoc, s:
       data: { claimNo: claim.claimNo, committeeName: claim.committeeName },
     });
   }
-  writeEvent(tx, claimId, { type: "approved", round: claim.round, stage: "dept", actor, fromStatus: "dept_review", toStatus: "chair_review" });
+  writeEvent(tx, claimId, { type: "approved", round: claim.round, stage: "dept", actor, fromStatus: "dept_review", toStatus: "chair_review", details: approvalEventDetails(claim, record, "dept") });
   return { status: "chair_review" as const, adminQueue: false };
 }
 
@@ -174,6 +171,7 @@ async function approveChair(tx: Transaction, claimId: string, claim: ClaimDoc, a
   tx.update(claimRef(claimId), {
     status: "finance_review",
     "approvals.chair": record,
+    assignmentVersion: nextAssignmentVersion(claim),
     assignee: newAssignee("finance", null, { role: "finance" }),
     currentAssigneeIds: [],
     updatedAt: FieldValue.serverTimestamp(),
@@ -187,7 +185,7 @@ async function approveChair(tx: Transaction, claimId: string, claim: ClaimDoc, a
     to,
     data: { claimNo: claim.claimNo, departmentName: claim.departmentName, totalCents: claim.totalCents },
   });
-  writeEvent(tx, claimId, { type: "approved", round: claim.round, stage: "chair", actor, fromStatus: "chair_review", toStatus: "finance_review" });
+  writeEvent(tx, claimId, { type: "approved", round: claim.round, stage: "chair", actor, fromStatus: "chair_review", toStatus: "finance_review", details: approvalEventDetails(claim, record, "chair") });
   return { status: "finance_review" as const, adminQueue: false };
 }
 
@@ -198,6 +196,7 @@ async function approveFinance(tx: Transaction, claimId: string, claim: ClaimDoc,
   tx.update(claimRef(claimId), {
     status: "check_pending",
     "approvals.finance": record,
+    assignmentVersion: nextAssignmentVersion(claim),
     assignee: newAssignee("finance", null, { role: "finance" }),
     currentAssigneeIds: [],
     updatedAt: FieldValue.serverTimestamp(),
@@ -259,8 +258,10 @@ export async function prepareRejection(tx: Transaction, claimId: string, claim: 
       tx2.update(claimRef(claimId), {
         status: "rejected",
         assignee: null,
+        assignmentVersion: nextAssignmentVersion(claim),
         currentAssigneeIds: [],
-        rejection: { stage, ...actor, reason, at: Timestamp.now() },
+        rejection: { stage, ...actor, reason, at: Timestamp.now(), restoreNo: claim.restoreNo ?? 0,
+          chairProofAccess: kind === "reject" && stage === "chair" && claim.assignee?.accountId === actor.accountId },
         updatedAt: FieldValue.serverTimestamp(),
       });
       if (reviewSnap.exists) {
@@ -291,7 +292,7 @@ export async function prepareRejection(tx: Transaction, claimId: string, claim: 
         reason,
         fromStatus,
         toStatus: "rejected",
-        ...(kind === "admin_queue" ? { details: { adminQueue: true } } : {}),
+        details: { restoreNo: claim.restoreNo ?? 0, ...(kind === "admin_queue" ? { adminQueue: true } : {}) },
       });
     },
   };

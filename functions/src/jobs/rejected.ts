@@ -1,3 +1,4 @@
+import { nextAssignmentVersion } from "../claims/common";
 // Rejected claims left alone (design.md 6.6 취소와 방치, 6.7 취소 복구 뒤 기한, 7.1, 7.4).
 // The clock is rejection.at (after an admin restore it is the restore time, 6.7). Deadlines are Pacific days:
 //   30 days -> claim_reject_reminder_30, 83 days -> claim_autocancel_warning_83, 90 days -> auto-cancel.
@@ -84,6 +85,7 @@ export async function autoCancelClaim(claimId: string, e: Expected, today: strin
       cancelled: { by: "auto", reason: AUTO_CANCEL_REASON, at: now, fromStatus: "rejected" },
       linkVersion: (claim.linkVersion ?? 0) + 1, // 이전 수정·취소 링크 무효
       assignee: null,
+      assignmentVersion: nextAssignmentVersion(claim),
       currentAssigneeIds: [],
       revisionDraftId: null,
       closedAt: now,

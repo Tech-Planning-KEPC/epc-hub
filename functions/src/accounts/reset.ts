@@ -32,6 +32,8 @@ import { ADMINS_RECIPIENT, accountRecipient, authAccountRef, committeeOfScope, g
 import { checkRevoke, commitRevoke, disableRetiredLogin, disableRetiredLoginsOf, readProcessableFinanceIdsTx, readRoleCounters } from "./revoke";
 import { prepareReleaseAllAliasesTx } from "./addressReservations";
 import { isProcessable } from "./processable";
+import { revokeHolderSignaturesTx } from "../signatures/lifecycle";
+import { cancelUncommittedSignatureDeletion, confirmSignatureDeletion, prepareSignatureDeletion, signatureDeletion, type SignatureDeletion } from "../signatures/ledger";
 /** 9.6/9.14.3: sensitive account actions need a sign-in within 5 minutes (same value as registration.ts). */
 const REAUTH_SECONDS = 300;
 
@@ -64,6 +66,7 @@ interface ResetOpDoc {
   reason: string;
   status: "started" | "done";
   holderRound: number;
+  signatureDeletionKey?: string;
   /** Previous login alias address, kept only until step 3 sends the "알림 수신 종료" mail. */
   aliasEmail: string | null;
   lastFinance: boolean;
@@ -115,10 +118,11 @@ async function isRedirectTargetTx(tx: Transaction, accountId: string): Promise<b
 
 type Step1 =
   | { kind: "done"; openAssignments: number }
-  | { kind: "go"; opId: string; retiredUid: string | null };
+  | { kind: "go"; opId: string; retiredUid: string | null }
+  | { kind: "prepare"; opId: string; holderRound: number };
 
 /** Step 1 (one transaction). Throws Skip for per-account outcomes. */
-async function step1(s: StaffSession, id: string, input: Required<ResetInput>): Promise<Step1> {
+async function step1(s: StaffSession, id: string, input: Required<ResetInput>, deletion?: SignatureDeletion): Promise<Step1> {
   const opId = resetOpIdOf(id, input.requestId);
   const today = pacificDate(new Date());
   return db.runTransaction(async (tx) => {
@@ -140,6 +144,14 @@ async function step1(s: StaffSession, id: string, input: Required<ResetInput>): 
     if (u.status === "resetting" && u.resettingFor === "reset" && (u.resetOpId || !isAdmin)) {
       const curOp = u.resetOpId ? ((await tx.get(resetOpRef(u.resetOpId))).data() as ResetOpDoc | undefined) : undefined;
       if (u.resetOpId && curOp && curOp.status === "started" && (u.resetOpId === opId || isAdmin)) {
+        if ((u.accountType === "dept" || u.accountType === "chair") && !curOp.signatureDeletionKey) {
+          if (!deletion) return { kind: "prepare", opId: u.resetOpId, holderRound: u.holderRound };
+          if (deletion.holderRound !== u.holderRound || deletion.key !== signatureDeletion("holder", u.resetOpId, id, u.holderRound).key) {
+            return failWith("reset_retry");
+          }
+          revokeHolderSignaturesTx(tx, deletion, "reset");
+          tx.update(resetOpRef(u.resetOpId), { signatureDeletionKey: deletion.key });
+        }
         return { kind: "go" as const, opId: u.resetOpId, retiredUid: null };
       }
       return skip("already_resetting");
@@ -159,7 +171,13 @@ async function step1(s: StaffSession, id: string, input: Required<ResetInput>): 
     const alias = await prepareReleaseAllAliasesTx(tx, id, u);
     const chk = checkRevoke(u, c, "reset", s.accountId, finance);
 
+    const tracksSignatures = u.accountType === "dept" || u.accountType === "chair";
+    if (tracksSignatures && !deletion) return { kind: "prepare", opId, holderRound: u.holderRound };
+    if (tracksSignatures && deletion && (deletion.holderRound !== u.holderRound ||
+        deletion.key !== signatureDeletion("holder", opId, id, u.holderRound).key)) return failWith("reset_retry");
+
     // ---- writes ----
+    if (tracksSignatures && deletion) revokeHolderSignaturesTx(tx, deletion, "reset");
     const actorRef = { accountId: s.accountId, authUid: s.uid };
     const { retiredUid } = commitRevoke(tx, u, c, {
       newStatus: "resetting",
@@ -180,6 +198,7 @@ async function step1(s: StaffSession, id: string, input: Required<ResetInput>): 
       reason: input.reason,
       status: "started",
       holderRound: u.holderRound,
+      ...(tracksSignatures && deletion ? { signatureDeletionKey: deletion.key } : {}),
       aliasEmail: u.loginAlias?.email ?? null,
       lastFinance: chk.lastFinance,
       createdAt: FieldValue.serverTimestamp(),
@@ -373,12 +392,24 @@ async function scrubHolderMailJobs(accountId: string, holderRound: number) {
 }
 
 async function resetOne(s: StaffSession, id: string, input: Required<ResetInput>): Promise<ResetResult> {
-  const r1 = await step1(s, id, input);
+  let r1 = await step1(s, id, input);
+  if (r1.kind === "prepare") {
+    const deletion = await prepareSignatureDeletion("holder", r1.opId, id, r1.holderRound);
+    try {
+      r1 = await step1(s, id, input, deletion);
+    } catch (e) {
+      if (e instanceof Skip) await cancelUncommittedSignatureDeletion(deletion);
+      throw e;
+    }
+  }
+  if (r1.kind === "prepare") return failWith("reset_retry");
   if (r1.kind === "done") return { accountId: id, outcome: "reset", openAssignments: r1.openAssignments };
+  const op = (await resetOpRef(r1.opId).get()).data() as ResetOpDoc | undefined;
+  const holderRound = op?.holderRound ?? null;
+  if (op?.signatureDeletionKey) await confirmSignatureDeletion(signatureDeletion("holder", r1.opId, id, op.holderRound));
   // Step 2: disable the retired Auth user(s). If this fails the account stays `resetting` (login blocked).
   const ok = (await disableRetiredLogin(r1.retiredUid)) && (await disableRetiredLoginsOf(id));
   if (!ok) failWith("reset_incomplete");
-  const holderRound = ((await resetOpRef(r1.opId).get()).get("holderRound") as number | undefined) ?? null;
   const openAssignments = await step3(s, id, r1.opId);
   if (holderRound !== null) await scrubHolderMailJobs(id, holderRound);
   return { accountId: id, outcome: "reset", openAssignments };

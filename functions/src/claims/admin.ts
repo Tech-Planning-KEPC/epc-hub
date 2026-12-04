@@ -21,6 +21,7 @@ import {
   incOpen,
   millis,
   newAssignee,
+  nextAssignmentVersion,
   orgIsActive,
   orgUsable,
   union,
@@ -164,6 +165,7 @@ export const adminReassignDef = defineCallable(
       tx.update(claimRef(data.claimId), {
         assignee: newAssignee(a.stage, target.accountId, { via: "reassign" }),
         currentAssigneeIds: [target.accountId],
+        assignmentVersion: nextAssignmentVersion(claim),
         // The previous assignee keeps read access (history), so viewerIds only grows (6.1).
         viewerIds: union(claim.viewerIds ?? [], target.accountId),
         updatedAt: FieldValue.serverTimestamp(),
@@ -406,6 +408,7 @@ export const adminRestoreCancelledClaimDef = defineCallable(
         assignee: null,
         currentAssigneeIds: [],
         restoreNo,
+        assignmentVersion: nextAssignmentVersion(claim),
         linkVersion: (claim.linkVersion ?? 1) + 1,
         cancelled: null,
         // The claim is live again: a stale cancel-time closedAt would make "ended N days ago" checks (deposit
@@ -424,7 +427,7 @@ export const adminRestoreCancelledClaimDef = defineCallable(
         reason,
         fromStatus: "cancelled",
         toStatus: "rejected",
-        details: { approvals: claim.approvals },
+        details: { restoreNo: claim.restoreNo ?? 0, approvals: claim.approvals, rejection: claim.rejection, viewerIds: claim.viewerIds ?? [] },
       });
       writeAudit(tx, {
         action: "claim.restore",

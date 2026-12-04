@@ -155,17 +155,17 @@ describe("cleanupJobs", () => {
     });
   });
 
-  it("deletes docs past expiresAt in submitDecisions / claimantLimits / verifiedDevices / rateLimits only", async () => {
+  it("deletes expired temporary records, including signature operations and quotas", async () => {
     const past = Timestamp.fromMillis(Date.now() - 1000);
     const future = Timestamp.fromMillis(Date.now() + DAY);
-    for (const col of ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits", "draftRequests"]) {
+    for (const col of ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits", "draftRequests", "signatureOperations", "signatureQuotas"]) {
       await db.doc(`${col}/old`).set({ expiresAt: past });
       await db.doc(`${col}/new`).set({ expiresAt: future });
     }
     await db.doc("drafts/untouched").set({ expiresAt: Timestamp.fromMillis(Date.now() + DAY) });
     const r = await cleanupExpiredRecords({ nowMs: Date.now(), today: "x" });
-    expect(r).toEqual({ submitDecisions: 1, claimantLimits: 1, verifiedDevices: 1, rateLimits: 1, draftRequests: 1, ocrQuota: 0 });
-    for (const col of ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits", "draftRequests"]) {
+    expect(r).toEqual({ submitDecisions: 1, claimantLimits: 1, verifiedDevices: 1, rateLimits: 1, draftRequests: 1, ocrQuota: 0, signatureOperations: 1, signatureQuotas: 1 });
+    for (const col of ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits", "draftRequests", "signatureOperations", "signatureQuotas"]) {
       expect(await has(`${col}/old`)).toBe(false);
       expect(await has(`${col}/new`)).toBe(true);
     }

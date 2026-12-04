@@ -289,7 +289,7 @@ export async function cleanupDraftOrphansMonthly(ctx: JobCtx) {
 
 // draftRequests: createDraft's idempotency keys (8.1 첫 화면), expiring with their draft.
 // ocrQuota: auto-read counters, expiresAt = creation + 40 days (6.9.8; drafts/{id}/ocr/* go with the draft above).
-export const EXPIRING_COLLECTIONS = ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits", "draftRequests", "ocrQuota"] as const;
+export const EXPIRING_COLLECTIONS = ["submitDecisions", "claimantLimits", "verifiedDevices", "rateLimits", "draftRequests", "ocrQuota", "signatureOperations", "signatureQuotas"] as const;
 
 /** Delete docs whose expiresAt has passed; each delete is conditioned on the doc being unchanged since read. */
 async function deleteWithPrecondition(docs: QueryDocumentSnapshot[]): Promise<number> {
@@ -462,7 +462,7 @@ export async function cleanupCancelledDuplicates(ctx: JobCtx) {
  * Subcollections that belong to a claim and go with it when the claim is deleted after its retention period.
  * duplicateRefs (6.10, server-only own-duplicate refs per round) is part of this scope.
  */
-export const CLAIM_SUBCOLLECTIONS = ["files", "rounds", "events", "private", "finance", "duplicateRefs"] as const;
+export const CLAIM_SUBCOLLECTIONS = ["files", "rounds", "events", "private", "finance", "duplicateRefs", "approvalProofs"] as const;
 
 /**
  * Delete one ended claim with every subcollection (recursively, so rounds/{n}/private too). Not scheduled: the

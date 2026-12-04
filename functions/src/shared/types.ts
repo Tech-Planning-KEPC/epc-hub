@@ -162,6 +162,8 @@ export interface ApprovalRecord extends StampedActor {
   label?: string;
   via?: "normal" | "redirect" | "reassign";
   onBehalfOfDeptName?: string | null;
+  /** Status of approval evidence. Its deterministic document key is resolved only by the server. */
+  signatureEvidence?: { mode: "required" | "outage"; generation: number; outageId: string | null };
 }
 
 export interface Allocation {
@@ -219,6 +221,8 @@ export interface Claim {
     prevSubmittedAt?: Ts;
   }[];
   restoreNo: number;
+  /** Bumped on every assignment mutation; older claims default to zero. */
+  assignmentVersion?: number;
   duplicateScan: { round: number; status: "pending" | "done" | "partial" | "failed"; at: Ts } | null;
   claimant: { nameKo: string; nameEn: string; email: string; delivery: Delivery };
   payee: { nameEn: string } | null;
@@ -230,7 +234,7 @@ export interface Claim {
   viewerIds: string[];
   approvals: { dept: ApprovalRecord | null; chair: ApprovalRecord | null; finance: ApprovalRecord | null };
   /** `at` is the rejection time used for 30/83/90-day timers; after a restore it is the restore time and the original is in rejectedAt. */
-  rejection: (StampedActor & { stage: Stage; reason: string; rejectedAt?: Ts | null }) | null;
+  rejection: (StampedActor & { stage: Stage; reason: string; rejectedAt?: Ts | null; chairProofAccess?: boolean; restoreNo?: number }) | null;
   cancelled: { by: "claimant" | "auto" | { accountId: string; authUid: string }; reason: string; at: Ts; fromStatus?: ClaimStatus } | null;
   restoreInfo?: { restoredAt: Ts; reason: string; fromStatus: ClaimStatus | null } | null;
   paymentId: string | null;
@@ -292,6 +296,7 @@ export interface ClaimFile {
 
 export interface ClaimRound {
   round: number;
+  restoreNo?: number;
   submittedAt: Ts;
   committeeCode: string;
   departmentCode: string;

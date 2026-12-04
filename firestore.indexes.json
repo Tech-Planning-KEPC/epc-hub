@@ -1,5 +1,7 @@
 {
   "indexes": [
+    { "collectionGroup": "approvalProofs", "queryScope": "COLLECTION_GROUP", "fields": [{ "fieldPath": "accountId", "order": "ASCENDING" }, { "fieldPath": "holderRound", "order": "ASCENDING" }] },
+    { "collectionGroup": "signatureOperations", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "accountId", "order": "ASCENDING" }, { "fieldPath": "holderRound", "order": "ASCENDING" }] },
     { "collectionGroup": "claims", "queryScope": "COLLECTION", "fields": [{ "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "restoreInfo.restoredAt", "order": "ASCENDING" }] },
     {
       "collectionGroup": "ocr",
@@ -572,6 +574,21 @@
     }
   ],
   "fieldOverrides": [
+    {"collectionGroup":"approvalProofs","fieldPath":"png","indexes":[]},
+    {"collectionGroup":"approvalProofs","fieldPath":"pngBase64","indexes":[]},
+    {"collectionGroup":"approvalProofs","fieldPath":"imageHash","indexes":[]},
+    {"collectionGroup":"approvalProofs","fieldPath":"contact","indexes":[]},
+    {"collectionGroup":"signatureOperations","fieldPath":"png","indexes":[]},
+    {"collectionGroup":"signatureOperations","fieldPath":"pngBase64","indexes":[]},
+    {"collectionGroup":"signatureOperations","fieldPath":"hash","indexes":[]},
+    {"collectionGroup":"signatureOperations","fieldPath":"inputHash","indexes":[]},
+    {"collectionGroup":"signatureOperations","fieldPath":"photoHash","indexes":[]},
+    {"collectionGroup":"signatureOperations","fieldPath":"sourceHash","indexes":[]},
+    {"collectionGroup":"signatureOperations","fieldPath":"contact","indexes":[]},
+    {"collectionGroup":"signatureOperations","fieldPath":"contactHash","indexes":[]},
+    {"collectionGroup":"signatureLibrary","fieldPath":"png","indexes":[]},
+    {"collectionGroup":"signatureLibrary","fieldPath":"pngBase64","indexes":[]},
+    {"collectionGroup":"signatureLibrary","fieldPath":"hash","indexes":[]},
     {
       "collectionGroup": "receiptMetaKeys",
       "fieldPath": "merchantCounts",

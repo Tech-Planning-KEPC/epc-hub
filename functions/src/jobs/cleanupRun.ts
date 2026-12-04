@@ -19,6 +19,7 @@ import { enqueuePlain, QUEUE } from "../lib/tasks";
 import { addDays, pacificDate } from "../shared/time";
 import { cleanupAnonymousUsersPage, runCleanupAuthAccounts } from "../accounts/cleanup";
 import { runExpireAdminSetPasswords } from "../accounts/adminPasswords";
+import { cleanupSignatureDeletions } from "../signatures/lifecycle";
 import {
   cleanupCancelledDuplicates,
   cleanupDraftOrphansMonthly,
@@ -84,6 +85,7 @@ export const CLEANUP_STEPS: CleanupStep[] = [
   whole("draftOrphans", cleanupDraftOrphansMonthly),
   whole("expiredRecords", cleanupExpiredRecords),
   whole("oldMail", cleanupOldMail),
+  { name: "signatureDeletions", run: (b) => cleanupSignatureDeletions(b.ctx.nowMs, b.cap) },
   {
     name: "problemReports",
     async run(b) {

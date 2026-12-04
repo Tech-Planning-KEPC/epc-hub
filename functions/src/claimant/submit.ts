@@ -308,6 +308,7 @@ async function submitTx(
     claimantEmailKey: emailKey,
     usedItemCodes,
     assignee: routed.assignee,
+    assignmentVersion: 1,
     currentAssigneeIds: routed.currentAssigneeIds,
     viewerIds: routed.viewerIds,
     approvals: { dept: null, chair: null, finance: null },

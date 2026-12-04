@@ -20,6 +20,8 @@ import { LIMITS } from "../shared/constants";
 import type { UserAccount } from "../shared/types";
 import { prepareClosePositionAccount } from "../accounts/contract";
 import { disableRetiredLogin } from "../accounts/revoke";
+import { holderRevocationRef, revokeHolderSignaturesTx } from "../signatures/lifecycle";
+import { cancelUncommittedSignatureDeletion, confirmSignatureDeletion, prepareSignatureDeletion, signatureDeletionRef, type SignatureDeletion } from "../signatures/ledger";
 import {
   COMMITTEE_CODE_RE,
   DEPARTMENT_CODE_RE,
@@ -74,7 +76,7 @@ async function toClosing(s: StaffSession, input: Input): Promise<{ org: Committe
   });
 }
 
-async function tryClose(s: StaffSession, input: Input): Promise<DeactivateResult & { retiredUid: string | null }> {
+async function tryClose(s: StaffSession, input: Input, deletion?: SignatureDeletion): Promise<DeactivateResult & { retiredUid: string | null }> {
   return db.runTransaction(async (tx) => {
     // READS (all before any write).
     const ref = db.doc(`${collectionOf(input.kind)}/${input.code}`);
@@ -106,8 +108,15 @@ async function tryClose(s: StaffSession, input: Input): Promise<DeactivateResult
     }
     // Common login-revocation transition owned by accounts (9.12); reads users/{id}, roles/finance, settings/admins.
     const closePrep = accountId ? await prepareClosePositionAccount(tx, accountId) : null;
+    // An account in the middle of a reset already has a durable revocation for this holder.
+    const sameRoundRevoked = user && accountId ? (await tx.get(holderRevocationRef(accountId, user.holderRound))).exists : false;
+    if (closePrep?.needed && user && !sameRoundRevoked &&
+        (!deletion || deletion.accountId !== accountId || deletion.holderRound !== user.holderRound)) {
+      return { status, blockers, accountId, retiredUid: null };
+    }
 
     // WRITES.
+    if (closePrep?.needed && deletion && !sameRoundRevoked) revokeHolderSignaturesTx(tx, deletion, "closed");
     const actor = { accountId: s.accountId, authUid: s.uid };
     tx.update(ref, { status: "closed", closedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), updatedBy: s.accountId });
     writeAudit(tx, { action: `code.${input.kind}.close`, actor, target: `${collectionOf(input.kind)}/${input.code}` });
@@ -120,9 +129,21 @@ const empty = () => ({ unfinishedClaims: 0, openAssignments: 0, redirectsFrom: [
 
 export const adminDeactivateDef = defineCallable({ schema }, async (data, req): Promise<DeactivateResult> => {
   const s = await requireStaff(req, { types: ["admin"] });
-  const { changed } = await toClosing(s, data);
+  const { changed, org } = await toClosing(s, data);
   if (changed) clearPublicCodesCache();
-  const r = await tryClose(s, data);
+  // Test readiness in the same transaction that would close the code before writing a ledger entry.
+  // With no prepared entry, an otherwise closable account remains in closing until the next step.
+  let r = await tryClose(s, data);
+  const accountId = data.kind === "committee" ? (org as CommitteeDoc).chairId : (org as DepartmentDoc).leaderId;
+  if (r.status === "closing" && accountId && !r.blockers.unfinishedClaims && !r.blockers.openAssignments && !r.blockers.redirectsFrom.length) {
+    const holderRound = (await db.doc(`users/${accountId}`).get()).get("holderRound") as number | undefined;
+    if (typeof holderRound === "number") {
+      const deletion = await prepareSignatureDeletion("holder", `close:${data.kind}:${data.code}`, accountId, holderRound);
+      r = await tryClose(s, data, deletion);
+      if ((await signatureDeletionRef(deletion.key).get()).exists) await confirmSignatureDeletion(deletion);
+      else await cancelUncommittedSignatureDeletion(deletion);
+    }
+  }
   if (r.retiredUid) {
     // Cleanup after the transaction (9.12). On failure authAccounts.needsAuthDisable stays true for the cleanup job.
     if (!(await disableRetiredLogin(r.retiredUid))) logger.warn("disable retired login failed", { accountId: r.accountId });

@@ -45,6 +45,7 @@ import {
   isActiveUser,
   millis,
   newAssignee,
+  nextAssignmentVersion,
   orgIsActive,
   union,
   userRef,
@@ -686,6 +687,7 @@ async function moveOne(claimId: string, move: RedirectMove): Promise<"moved" | "
         redirectedFrom: { deptCode: move.deptCode, accountId: move.fromAccountId, redirectVersion: move.redirectVersion },
       }),
       currentAssigneeIds: [move.toAccountId],
+      assignmentVersion: nextAssignmentVersion(claim),
       viewerIds: union(claim.viewerIds ?? [], move.toAccountId),
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -791,6 +793,7 @@ async function returnOne(
     tx.update(claimRef(claimId), {
       assignee: newAssignee("dept", ret.toAccountId),
       currentAssigneeIds: [ret.toAccountId],
+      assignmentVersion: nextAssignmentVersion(claim),
       viewerIds: union(claim.viewerIds ?? [], ret.toAccountId),
       updatedAt: FieldValue.serverTimestamp(),
     });

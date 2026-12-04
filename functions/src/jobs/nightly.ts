@@ -8,6 +8,7 @@
 // Recorded in jobRuns/nightlySweep-{start} (runner); dailyJobs at 08:00 alerts when it did not finish.
 import { expireRedirects, releaseUnavailableRedirects, resumeStalledRedirectMoves } from "../claims/redirect";
 import { runMailSweep } from "../mail/worker";
+import { enqueueSignatureOutageReminder } from "../signatures/mode";
 import { mailWaitingCheck } from "./alerts";
 import { PartialFailure, type JobCtx, type Task } from "./runner";
 
@@ -33,6 +34,7 @@ export const NIGHTLY_TASKS: Task[] = [
   { name: "redirectOps", run: redirectOpsSweep },
   // Before the mail part: the release mails (notBefore 08:00) and return approval mails get their jobs tonight.
   { name: "redirectExpiry", run: redirectExpiry },
+  { name: "signatureOutageReminder", run: enqueueSignatureOutageReminder },
   { name: "mail", run: mailSweep },
   { name: "mailWaiting", run: mailWaitingCheck },
 ];
