@@ -33,7 +33,7 @@ test("approval chain, check sent, claimant confirms deposit", async ({ page, bro
   const leader = await newActor(browser, info);
   await login(leader, ACCOUNTS.leader);
   await openFromQueue(leader, claimNo);
-  await expect(leader.getByText(`청구 합계 ${fmt(total)}`)).toBeVisible();
+  await expect(leader.locator(".wf-summary .wf-total")).toHaveText(fmt(total));
   await expectThumbsLoaded(leader, 2);
   await approve(leader, claimNo);
   await expect.poll(async () => (await getClaim(claimId)).status).toBe("chair_review");

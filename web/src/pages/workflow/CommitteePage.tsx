@@ -483,7 +483,7 @@ function ResetDialog({
   }
 
   return (
-    <Modal title="부장 계정 초기화" onClose={() => !busy && onClose(!!results)}>
+    <Modal title="부장 계정 초기화" busy={busy} destructive onClose={() => onClose(!!results)}>
       {results ? (
         <Stack gap="field">
           <div className="ui-table-scroll table-wrap">

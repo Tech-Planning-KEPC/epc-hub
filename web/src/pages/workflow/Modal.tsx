@@ -1,19 +1,11 @@
-// Small modal used by approve/reject/reassign dialogs. Same look as ui/Sheet (bottom sheet on phones, centered
-// dialog on larger screens); content and buttons come from the caller. Esc and backdrop click close it.
-import { useEffect, type ReactNode } from "react";
+// Preserve custom controls while sharing the common dialog behavior.
+import type { ReactNode } from "react";
+import { Sheet } from "../../ui";
 
-export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return (
-    <div className="ui-sheet-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="ui-sheet wf-modal" role="dialog" aria-modal="true" aria-label={title}>
-        <h2>{title}</h2>
-        {children}
-      </div>
-    </div>
-  );
+export function Modal({ title, children, onClose, busy, destructive }: {
+  title: string; children: ReactNode; onClose: () => void; busy?: boolean; destructive?: boolean;
+}) {
+  return <Sheet open title={title} onCancel={onClose} busy={busy} destructive={destructive} className="wf-modal" footer={<></>}>
+    {children}
+  </Sheet>;
 }

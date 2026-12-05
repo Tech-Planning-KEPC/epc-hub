@@ -272,8 +272,13 @@ const SCREENS: Screen[] = [
         await go(p, `/app/claims/${seed.dept.id}`, seed.dept.no);
         await p.locator(".wf-detail-actions").getByRole("button", { name: "승인", exact: true }).click();
         const dialog = p.getByRole("dialog");
-        await dialog.getByLabel("직접 서명", { exact: true }).check();
-        await expect(dialog.getByLabel("서명 입력 영역")).toBeVisible();
+        const direct = dialog.getByRole("radio", { name: "직접 서명", exact: true });
+        const register = dialog.getByRole("link", { name: "서명 등록하기", exact: true });
+        await expect(direct.or(register)).toBeVisible();
+        if (await direct.isVisible()) {
+          await direct.check();
+          await expect(dialog.getByLabel("서명 입력 영역")).toBeVisible();
+        }
         await check(p, { scope: '[role="dialog"]', full: false });
         await dialog.getByRole("button", { name: "닫기" }).click();
       } finally {

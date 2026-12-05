@@ -34,6 +34,28 @@ interface SheetProps {
   footer?: ReactNode;
   /** Element id inside the sheet to focus first (overrides the default rule). */
   initialFocusId?: string;
+  className?: string;
+  dismissible?: boolean;
+}
+
+interface SheetLayer {
+  backdrop: HTMLDivElement;
+  dialog: HTMLDivElement;
+  focusInitial: () => void;
+}
+
+const layers: SheetLayer[] = [];
+let appWasInert = false;
+const topLayer = () => layers.at(-1);
+
+function updateActiveLayer() {
+  const app = document.getElementById("root");
+  if (app) app.inert = layers.length > 0 || appWasInert;
+  const top = topLayer();
+  for (const layer of layers) {
+    layer.backdrop.inert = layer !== top;
+    if (layer === top) layer.backdrop.removeAttribute("aria-hidden");
+  }
 }
 
 export function Sheet(props: SheetProps) {
@@ -43,59 +65,85 @@ export function Sheet(props: SheetProps) {
 
 function SheetDialog({
   title, children, onCancel, onConfirm, confirmLabel, cancelLabel, destructive, confirmVariant,
-  busy, confirmDisabled, fallbackFocus, footer, initialFocusId,
+  busy, confirmDisabled, fallbackFocus, footer, initialFocusId, className, dismissible = true,
 }: SheetProps) {
   const t = useT();
   const ref = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const layerRef = useRef<SheetLayer | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const opener = useRef<Element | null>(null);
-  const latest = useRef({ onCancel, busy, fallbackFocus });
-  latest.current = { onCancel, busy, fallbackFocus };
+  const latest = useRef({ onCancel, busy, fallbackFocus, dismissible });
+  latest.current = { onCancel, busy, fallbackFocus, dismissible };
 
-  // Remember the opener, make the app behind inert, set the initial focus; undo all on close.
   useLayoutEffect(() => {
-    opener.current = document.activeElement;
-    const app = document.getElementById("root");
-    const wasInert = app?.inert ?? false;
-    if (app) app.inert = true;
     const root = ref.current!;
-    const byId = initialFocusId ? document.getElementById(initialFocusId) : null;
-    const body = root.querySelector<HTMLElement>(".ui-sheet-body");
-    const firstField = body ? focusables(body)[0] : undefined;
-    const target = byId ?? (destructive ? cancelRef.current : firstField ?? confirmRef.current ?? cancelRef.current);
-    target?.focus();
+    const previous = document.activeElement;
+    if (!root.contains(previous)) opener.current = previous;
+    const layer: SheetLayer = {
+      dialog: root,
+      backdrop: backdrop.current!,
+      focusInitial: () => {
+        const byId = initialFocusId ? document.getElementById(initialFocusId) : null;
+        const body = root.querySelector<HTMLElement>(".ui-sheet-body");
+        const firstField = body ? focusables(body)[0] : undefined;
+        const target = [byId, destructive ? cancelRef.current : firstField, confirmRef.current, cancelRef.current, heading.current]
+          .find((element) => canFocus(element ?? null) && root.contains(element!));
+        target?.focus();
+      },
+    };
+    if (layers.length === 0) appWasInert = document.getElementById("root")?.inert ?? false;
+    layerRef.current = layer;
+    layers.push(layer);
+    updateActiveLayer();
+    layer.focusInitial();
+    for (const lowerLayer of layers.slice(0, -1)) lowerLayer.backdrop.setAttribute("aria-hidden", "true");
     return () => {
-      if (app) app.inert = wasInert;
-      const back = opener.current;
-      // After React commits the parent's update (the opener may have re-rendered or been removed).
+      const wasTop = topLayer() === layer;
+      const index = layers.indexOf(layer);
+      if (index >= 0) layers.splice(index, 1);
+      layerRef.current = null;
+      updateActiveLayer();
+      if (!wasTop) return;
+      const next = topLayer();
       requestAnimationFrame(() => {
-        const el = canFocus(back) ? back : latest.current.fallbackFocus?.();
-        el?.focus();
+        if (topLayer() !== next) return;
+        const back = opener.current;
+        const fallback = latest.current.fallbackFocus?.() ?? null;
+        const target = [back, fallback].find((element) => canFocus(element) && (!next || next.dialog.contains(element)));
+        if (target && canFocus(target)) target.focus();
+        else if (next && !next.dialog.contains(document.activeElement)) next.focusInitial();
       });
     };
   }, []);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !latest.current.busy) {
-        e.stopPropagation();
-        latest.current.onCancel();
-      } else if (ref.current) trapTab(e, ref.current);
+    const onKey = (event: KeyboardEvent) => {
+      const layer = layerRef.current;
+      if (!layer || topLayer() !== layer) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (latest.current.dismissible && !latest.current.busy) latest.current.onCancel();
+      } else trapTab(event, layer.dialog);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
   return (
-    <div className="ui-sheet-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onCancel(); }}>
-      <div ref={ref} className="ui-sheet" role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <h2 id={titleId}>{title}</h2>
+    <div ref={backdrop} className="ui-sheet-backdrop" onMouseDown={(e) => {
+      if (e.target === e.currentTarget && topLayer() === layerRef.current && dismissible && !busy) onCancel();
+    }}>
+      <div ref={ref} className={className ? `ui-sheet ${className}` : "ui-sheet"} role="dialog" aria-modal="true" aria-labelledby={titleId}>
+        <h2 ref={heading} id={titleId} tabIndex={-1}>{title}</h2>
         <div className="ui-sheet-body">{children}</div>
         {footer ?? (
           <div className="ui-sheet-actions">
-            <Button ref={cancelRef} variant="secondary" onClick={onCancel} disabled={busy}>
+            <Button ref={cancelRef} variant="secondary" onClick={onCancel} disabled={busy || !dismissible}>
               {cancelLabel ?? (onConfirm ? t("kit.cancel") : t("kit.close"))}
             </Button>
             {onConfirm ? (

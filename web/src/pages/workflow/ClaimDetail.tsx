@@ -186,6 +186,10 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
         {/* Three summary lines: department, claimant, total. */}
         <dl className="wf-summary">
           <div>
+            <dt>합계</dt>
+            <dd><strong className="wf-total">{formatCents(claim.totalCents)}</strong> (영수증 {claim.entries.length}장)</dd>
+          </div>
+          <div>
             <dt>부서</dt>
             <dd>{claim.committeeName} / {claim.departmentName}</dd>
           </div>
@@ -196,10 +200,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
               {staffAll && contact?.claimantPhone ? ` · ${contact.claimantPhone}` : ""}
             </dd>
           </div>
-          <div>
-            <dt>합계</dt>
-            <dd><strong className="wf-total">{formatCents(claim.totalCents)}</strong> (영수증 {claim.entries.length}장)</dd>
-          </div>
+
         </dl>
         <p className="muted wf-meta">
           제출 {fmtDateTime(claim.submittedAt)}
@@ -269,9 +270,7 @@ export function ClaimDetail({ claim, me }: { claim: WorkflowClaim; me: MyAccount
           warnings={claim.duplicateWarnings}
           txn={txn}
         />
-        <div className="wf-claim-total">
-          <strong>청구 합계 {formatCents(claim.totalCents)}</strong>
-        </div>
+
         {removed.length > 0 && diff && (
           <div className="wf-removed">
             <Button variant="text" onClick={() => setShowRemoved((v) => !v)} aria-expanded={showRemoved}>

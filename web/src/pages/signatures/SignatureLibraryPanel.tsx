@@ -4,7 +4,7 @@ import { Button, Field, Notice, Section, Sheet } from "../../ui";
 import { fmtDate } from "../workflow/format";
 import { loadSignatureLibrary, pngDataUrl, signatureError, signatureReason, type SignatureItem, type SignatureLibrary } from "./api";
 import { SignatureCanvas } from "./SignatureCanvas";
-import { drawCrop, FULL_CROP, loadSignaturePhoto, photoBase64, rotatePhoto, SIGNATURE_FILE_TYPES, type Crop } from "./photo";
+import { drawCrop, FULL_CROP, loadSignaturePhoto, loadSignaturePng, photoBase64, rotatePhoto, SIGNATURE_FILE_TYPES, type Crop } from "./photo";
 
 type ExtractResult = { status: "pending" | "done" | "failed" | "cancelled"; pngBase64?: string; expiresAt?: number; reason?: string };
 const cancelExtraction = (operationId: string) =>
@@ -47,12 +47,13 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
   onSaveUncertain: () => void;
   onConsent: (agreed: boolean) => void;
 }) {
-  const [mode, setMode] = useState<"direct" | "photo" | null>(null);
+  const [mode, setMode] = useState<"direct" | "photo" | "png" | null>(null);
   const [alias, setAlias] = useState("");
   const [png, setPng] = useState<string | null>(null);
   const [photo, setPhoto] = useState<HTMLCanvasElement | null>(null);
   const [crop, setCrop] = useState<Crop>(FULL_CROP);
   const [checked, setChecked] = useState(false);
+  const [ownPng, setOwnPng] = useState(false);
   const [previewExpiry, setPreviewExpiry] = useState<number | null>(null);
   const [busy, setBusy] = useState<"photo" | "extract" | "save" | null>(null);
   const [error, setError] = useState("");
@@ -85,6 +86,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
     setPreviewExpiry(null);
     setCanCheckOperation(false);
     setChecked(false);
+    setOwnPng(false);
     setError("");
     setBusy(null);
     return version;
@@ -101,6 +103,25 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
       if (version === selection.current) setPhoto(ready);
     } catch (e) {
       if (version === selection.current) setError(formatPhotoError(e));
+    } finally {
+      if (version === selection.current) setBusy(null);
+    }
+  }
+
+  async function pickPng(file: File) {
+    const version = invalidate();
+    setMode("png");
+    setPhoto(null);
+    setBusy("photo");
+    try {
+      const value = await loadSignaturePng(file);
+      if (version === selection.current) setPng(value);
+    } catch (error) {
+      if (version === selection.current) {
+        const oversized = error instanceof Error && error.message === "signature_png_size";
+        setError(oversized ? "서명 PNG는 1.5 MiB 이하, 긴 변 1,600px 이하여야 합니다."
+          : "서명 PNG를 열 수 없습니다. 서명만 잘라 저장한 정적 PNG를 다시 선택해 주세요.");
+      }
     } finally {
       if (version === selection.current) setBusy(null);
     }
@@ -164,7 +185,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
   }
 
   async function save() {
-    if (working.current !== null || !png || (mode === "photo" && (!op.current || (previewExpiry !== null && previewExpiry <= Date.now())))) return;
+    if (working.current !== null || !png || (mode === "png" && !ownPng) || (mode === "photo" && (!op.current || (previewExpiry !== null && previewExpiry <= Date.now())))) return;
     const version = selection.current;
     working.current = version;
     setError("");
@@ -206,7 +227,14 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
       </>}
     </div>
     {view.ai.enabled ? <p className="muted">흰 종이에 검은색이나 진한 색 펜으로 본인 서명 하나만 쓰고, 다른 글자나 표시 없이 밝은 곳에서 찍어 주세요. 카메라가 열리지 않으면 파일이나 사진첩을 선택해 주세요.</p>
-      : <p className="muted">현재는 화면에 직접 서명해 추가할 수 있습니다.</p>}
+      : <p className="muted">화면에서 직접 서명하거나 잘라낸 PNG를 불러올 수 있습니다.</p>}
+    <Field label="서명 PNG 불러오기" hint="투명하거나 흰 배경에 본인 서명만 잘라낸 PNG를 선택하세요.">
+      <input type="file" accept="image/png,.png" disabled={busy === "save"} onChange={(event) => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = "";
+        if (file) void pickPng(file);
+      }} />
+    </Field>
     {mode === "direct" && <SignatureCanvas disabled={busy === "save"} onChange={setPng} />}
     {busy === "photo" && <p role="status">사진을 불러오는 중…</p>}
     {mode === "photo" && photo && <>
@@ -233,10 +261,17 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
       <img className="signature-preview" src={pngDataUrl(png)} alt="저장할 서명 미리보기" />
       <p>획이 잘리거나 다른 표시가 섞였으면 다시 자르거나 촬영해 주세요.</p>
     </>}
+    {mode === "png" && png && <>
+      <img className="signature-preview" src={pngDataUrl(png)} alt="불러온 서명 PNG 미리보기" />
+      <label className="row">
+        <input type="checkbox" checked={ownPng} disabled={busy === "save"} onChange={(event) => setOwnPng(event.target.checked)} />
+        선택한 이미지는 본인 서명입니다.
+      </label>
+    </>}
     <Field label="별칭 (선택)"><input value={alias} maxLength={30} onChange={(e) => setAlias(e.target.value)} disabled={busy === "save"} /></Field>
     {error && <Notice tone="error" live>{error}</Notice>}
     <div className="signature-actions">
-      <Button variant="primary" onClick={() => void save()} busy={busy === "save"} disabled={!png || busy !== null}>저장</Button>
+      <Button variant="primary" onClick={() => void save()} busy={busy === "save"} disabled={!png || busy !== null || (mode === "png" && !ownPng)}>저장</Button>
       <Button variant="secondary" onClick={onClose} disabled={busy === "save"}>취소</Button>
     </div>
   </div>;

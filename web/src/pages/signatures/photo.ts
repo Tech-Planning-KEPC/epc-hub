@@ -88,6 +88,27 @@ export async function loadSignaturePhoto(file: File) {
   }
 }
 
+/** The saved-signature PNG path does not invoke the photo extraction service. */
+export async function loadSignaturePng(file: File): Promise<string> {
+  if (file.size > MAX_PHOTO_BYTES) throw new Error("signature_png_size");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (imageKind(bytes) !== "png") throw new Error("signature_png_format");
+  const image = await decode(file);
+  try {
+    if (!image.width || !image.height || Math.max(image.width, image.height) > MAX_EDGE) {
+      throw new Error("signature_png_size");
+    }
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",")[1]);
+      reader.onerror = () => reject(new Error("image_unreadable"));
+      reader.readAsDataURL(new Blob([bytes], { type: "image/png" }));
+    });
+  } finally {
+    if ("close" in image) image.close();
+  }
+}
+
 export function rotatePhoto(source: HTMLCanvasElement) {
   const result = makePhotoCanvas(source.height, source.width);
   const ctx = result.getContext("2d")!;

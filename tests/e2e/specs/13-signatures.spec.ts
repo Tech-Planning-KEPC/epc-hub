@@ -57,16 +57,42 @@ async function clearLeaderLibrary() {
   await batch.commit();
 }
 
-async function registerFromApproval(leader: Page) {
+async function registerFromApproval(leader: Page, fromPng = false) {
   await leader.locator(".wf-detail-actions").getByRole("button", { name: "승인", exact: true }).click();
   const dialog = leader.getByRole("dialog");
   await expect(dialog.getByRole("button", { name: "승인 내용 확인" })).toBeDisabled();
   await expect(dialog.getByLabel("직접 서명", { exact: true })).toHaveCount(0);
   await dialog.getByRole("link", { name: "서명 등록하기" }).click();
-  await leader.getByRole("button", { name: "화면에 서명", exact: true }).click();
-  await draw(leader);
   const library = leader.getByRole("region", { name: "내 서명" });
-  await expect(library.getByRole("img", { name: "저장할 서명 미리보기" })).toHaveCount(0);
+  if (fromPng) {
+    const samplePng = await leader.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 230;
+      canvas.height = 80;
+      const pen = canvas.getContext("2d")!;
+      pen.lineWidth = 4;
+      pen.beginPath();
+      pen.moveTo(25, 58); pen.lineTo(85, 20); pen.lineTo(125, 56); pen.lineTo(200, 30);
+      pen.stroke();
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    const file = library.getByLabel("서명 PNG 불러오기");
+    await expect(library.getByRole("button", { name: "사진 찍기" })).toHaveCount(0);
+    await file.focus();
+    await expect(file).toBeFocused();
+    await file.setInputFiles({ name: "synthetic-signature.png", mimeType: "image/png", buffer: Buffer.from(samplePng, "base64") });
+    await expect(library.getByRole("img", { name: "불러온 서명 PNG 미리보기" })).toBeVisible();
+    const save = library.getByRole("button", { name: "저장", exact: true });
+    await expect(save).toBeDisabled();
+    const attest = library.getByRole("checkbox", { name: "선택한 이미지는 본인 서명입니다." });
+    await attest.focus();
+    await leader.keyboard.press("Space");
+    await expect(save).toBeEnabled();
+  } else {
+    await leader.getByRole("button", { name: "화면에 서명", exact: true }).click();
+    await draw(leader);
+    await expect(library.getByRole("img", { name: "저장할 서명 미리보기" })).toHaveCount(0);
+  }
   await leader.getByLabel("별칭 (선택)").fill("첫 등록 서명");
   await library.getByRole("button", { name: "저장", exact: true }).click();
   await expect(library.getByRole("img", { name: "저장한 서명", exact: true })).toHaveCount(1);
@@ -82,8 +108,9 @@ test.afterEach(async () => {
   else await modeDoc().delete();
 });
 
-test("부장은 손으로 서명하고 위원장은 저장본으로 승인하며 재정부는 증빙을 확인한다", async ({ page, browser }, info) => {
+test("부장은 AI 없이 PNG 등록 후 승인하고 위원장은 저장본으로 승인하며 재정부는 증빙을 확인한다", async ({ page, browser }, info) => {
   await setMode("required", 101);
+  await modeDoc().set({ aiEnabled: false }, { merge: true });
   await clearLeaderLibrary();
   const { claimNo, claimId } = await submit(page, `q70-${info.project.name}`);
 
@@ -91,7 +118,7 @@ test("부장은 손으로 서명하고 위원장은 저장본으로 승인하며
   await withEmulatorAppCheck(dept, signatureFunctions);
   await login(dept, ACCOUNTS.leader);
   await openFromQueue(dept, claimNo);
-  await registerFromApproval(dept);
+  await registerFromApproval(dept, true);
   await dept.getByRole("button", { name: "청구서로 돌아가 승인 계속" }).click();
   const deptDialog = dept.getByRole("dialog");
   await expect(deptDialog).toBeVisible();

@@ -30,7 +30,7 @@
 .wf-meta { margin: var(--space-2) 0 var(--space-3); }
 .wf-detail .ui-section + .ui-notice, .wf-detail .ui-section + details, .wf-detail details + .card { margin-top: var(--card-gap); }
 .wf-detail .ui-notice + .ui-section { margin-top: 0; }
-.wf-claim-total { display: flex; justify-content: flex-end; margin-top: var(--space-3); font-size: var(--font-body); }
+.wf-summary .wf-total { font-size: var(--font-section); font-variant-numeric: tabular-nums; }
 .wf-removed { margin-top: var(--space-3); }
 .wf-payee { background: var(--color-bg); border-color: transparent; }
 .wf-diff-list { padding-left: var(--space-5); }

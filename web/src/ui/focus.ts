@@ -1,12 +1,12 @@
 // Focus helpers for Sheet and Menu.
 
 const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 /** Focusable, visible elements inside `root`, in tab order. */
 export function focusables(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-    (el) => !el.hasAttribute("inert") && !el.closest("[hidden]") && el.getClientRects().length > 0,
+    (el) => !el.closest("[hidden],[inert]") && el.getClientRects().length > 0,
   );
 }
 
@@ -21,10 +21,11 @@ export function trapTab(e: { key: string; shiftKey: boolean; preventDefault: () 
   const first = list[0];
   const last = list[list.length - 1];
   const active = document.activeElement;
-  if (e.shiftKey && (active === first || !root.contains(active))) {
+  const activeIndex = list.findIndex((el) => el === active);
+  if (e.shiftKey && (activeIndex <= 0)) {
     e.preventDefault();
     last.focus();
-  } else if (!e.shiftKey && (active === last || !root.contains(active))) {
+  } else if (!e.shiftKey && (activeIndex === -1 || activeIndex === list.length - 1)) {
     e.preventDefault();
     first.focus();
   }
