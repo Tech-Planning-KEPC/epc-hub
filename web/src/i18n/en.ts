@@ -143,6 +143,9 @@ export const en: Record<MsgKey, string> = {
   "links.get": "Email me the links",
 
   // ---- claim form ----
+  "form.publicDraft": "Form details and attachments will not be saved on this shared device.",
+  "form.localDraft": "Entered details may be saved on this device. Reattach your files when you return to the form.",
+  "form.receiptsHeading": "Receipts",
   "form.fixBelow": "Please check these fields",
   "form.attachmentsWorking": "Processing attachments…",
   "form.attachmentsChecking": "Checking attachments…",
@@ -212,6 +215,12 @@ export const en: Record<MsgKey, string> = {
   "conf.same_file_in_claim": "Another receipt card in this claim has the same file. Remove it from one card.",
   "conf.same_info": "A receipt already claimed has the same date, amount and merchant. If it's a different purchase, tap [This is a different receipt].",
   "conf.same_info_in_claim": "Another card in this claim has the same date, amount and merchant. If it's a different purchase, tap [This is a different receipt].",
+  "rc.expandNamed": "Expand receipt {n}",
+  "rc.collapseNamed": "Collapse receipt {n}",
+  "rc.collapse": "Collapse",
+  "rc.expand": "Expand",
+  "rc.noAttachments": "No attachments",
+  "rc.processing": "Preparing attachment",
   "rc.title": "Receipt {n}",
   "rc.options": "Receipt {n} options",
   "rc.up": "Move up",
@@ -310,7 +319,7 @@ export const en: Record<MsgKey, string> = {
   "sc.cornerAria": "{name} corner (move with arrow keys)",
 
   // ---- claimant card ----
-  "cs.title": "Claimant",
+  "cs.title": "Claimant and delivery",
   "cs.aria": "Claimant information",
   "cs.verified": "Verified",
   "cs.nameKo": "Korean name",
@@ -326,6 +335,8 @@ export const en: Record<MsgKey, string> = {
   "cs.zip": "ZIP code",
 
   // ---- review ----
+  "rv.editReceipt": "Edit this receipt",
+  "rv.editReceiptNamed": "Edit this receipt · Receipt {n}",
   "rv.aria": "Review your claim",
   "rv.payee": "Check payee",
   "rv.where": "Delivery",
@@ -409,6 +420,9 @@ export const en: Record<MsgKey, string> = {
   "view.stepWait": "Waiting for {name} approval",
   "view.stepCheckPending": "Preparing the check",
   "view.stepCheckSent": "Check sent. Waiting for deposit",
+  "det.deposited": "Deposited",
+  "det.overview": "Claim summary",
+  "det.nextCheck": "Finance is preparing your check.",
   "det.loadFail": "Couldn't load the claim. Please try again shortly.",
   "det.fileFail": "Couldn't open the receipt.",
   "det.list": "List",

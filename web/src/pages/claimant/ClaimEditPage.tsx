@@ -18,7 +18,8 @@ import { ReviewPanel } from "./components/ReviewPanel";
 import { KakaoNotice } from "./components/KakaoNotice";
 import { RequestLinks } from "./components/RequestLinks";
 import type { ConflictKind } from "./components/ReceiptCard";
-import { conflictKindsByCard, submitErrorText, type SubmitResult } from "./lib/submitResult";
+import { conflictKindsByCard, invalidFormTargets, submitErrorText, unavailableFormTargets, type SubmitResult } from "./lib/submitResult";
+import { useClaimStageFocus, type ClaimFocus } from "./lib/useClaimStageFocus";
 import { getAttachmentState } from "./lib/upload";
 import { rebindReview, reviewSnapshot, type ReviewSnapshot } from "./lib/reviewSnapshot";
 import { useT, type MsgKey } from "../../i18n";
@@ -107,12 +108,16 @@ export default function ClaimEditPage() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<string | null>(null);
   const [notice, setNotice] = useState<MsgKey | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formTargets, setFormTargets] = useState<ClaimFocus[]>([]);
+  const main = useClaimStageFocus(step, formTargets[0] ?? null);
   const [doneRound, setDoneRound] = useState<number | null>(null);
   const [review, setReview] = useState<ReviewSnapshot | null>(null);
   const [verifyRound, setVerifyRound] = useState(0);
   const submitting = useRef(false);
 
-  function backToForm() {
+  function backToForm(targets: ClaimFocus[] = []) {
+    setFormTargets(targets);
     setConfirmation(null);
     setReview(null);
     setStep("form");
@@ -186,7 +191,7 @@ export default function ClaimEditPage() {
       if (r.reason === "duplicate") {
         setConflicts(conflictKindsByCard<ConflictKind>(r.conflicts));
         setNotice("c.dupNotice");
-        return backToForm();
+        return backToForm(r.conflicts.map(({ receiptId }) => ({ receiptId })));
       }
       setSubmitError(t("c.dupLimit"));
       setStep("review");
@@ -213,9 +218,15 @@ export default function ClaimEditPage() {
         return backToForm();
       }
       if (e instanceof ApiError && e.reason === "item_unavailable") {
-        setBadItems(new Set((e.details?.items ?? []).map((x: { itemCode: string }) => x.itemCode)));
+        const items = e.details?.items ?? [];
+        setBadItems(new Set(items.map((x: { itemCode: string }) => x.itemCode)));
         setNotice("c.itemUnavailable");
-        return backToForm();
+        return backToForm(unavailableFormTargets(items, review.form));
+      }
+      if (e instanceof ApiError && e.reason === "form_invalid") {
+        setFormError(submitErrorText(e, t));
+        const targets = invalidFormTargets(e);
+        return backToForm(targets.filter((target) => target.fieldId || target.receiptId));
       }
       setSubmitError(submitErrorText(e, t));
       setStep("review");
@@ -242,9 +253,9 @@ export default function ClaimEditPage() {
     <>
       {/* 수정 중에는 로고를 링크로 만들지 않는다 (8.0). */}
       <AppHeader linkTo={step === "done" ? PATHS.home : undefined} />
-      <main className="page narrow claimant-page">
+      <main ref={main} className="page narrow claimant-page">
         {step !== "done" && (
-          <PageTitle sub={step === "form" ? t("c.requiredHint") : undefined}>{t("edit.title")}</PageTitle>
+          <PageTitle sub={step === "form" ? t("c.requiredHint") : undefined}>{t(step === "review" ? "new.reviewTitle" : "edit.title")}</PageTitle>
         )}
         <KakaoNotice />
         {startErr && (
@@ -279,7 +290,9 @@ export default function ClaimEditPage() {
             <EmailVerify key={verifyRound} mode="revision" draftId={start.draftId} maskedEmail={start.maskedEmail} onVerified={(r) => void onVerified(r)} />
           </>
         )}
-        {notice && step === "form" && <Notice tone="warn">{t(notice)}</Notice>}
+        {step === "form" && (formError || notice) && (
+          <Notice id="claim-return-notice" tone={formError ? "error" : "warn"} live>{formError ?? (notice && t(notice))}</Notice>
+        )}
         {/* Kept mounted (hidden) on the review step so auto-read and own-claim state survive [고치기]. */}
         {!stale && start && form && (step === "form" || step === "review" || step === "reverify") && (
           <div hidden={step !== "form"}>
@@ -293,11 +306,14 @@ export default function ClaimEditPage() {
               email={email}
               onOpenFile={openFile}
               editing={step === "form"}
+              revealReceipts={formTargets}
               revision
               onNext={(next, duplicates, attachmentState) => {
                 setReview(reviewSnapshot(next, duplicates, attachmentState));
                 setSubmitError(null);
                 setNotice(null);
+                setFormError(null);
+                setFormTargets([]);
                 setStep("review");
                 window.scrollTo({ top: 0 });
               }}
@@ -307,7 +323,17 @@ export default function ClaimEditPage() {
           </div>
         )}
         {!stale && review && step === "review" && (
-          <ReviewPanel form={review.form} codes={codes} busy={busy} submitLabel={t("edit.submit")} onBack={backToForm} onSubmit={() => void submit()} error={submitError} ownDup={review.ownDup} />
+          <ReviewPanel
+            form={review.form}
+            codes={codes}
+            busy={busy}
+            submitLabel={t("edit.submit")}
+            onBack={() => backToForm()}
+            onEditReceipt={(receiptId) => backToForm([{ receiptId }])}
+            onSubmit={() => void submit()}
+            error={submitError}
+            ownDup={review.ownDup}
+          />
         )}
         {step === "done" && (
           <section className="done-card" aria-labelledby="done-title">

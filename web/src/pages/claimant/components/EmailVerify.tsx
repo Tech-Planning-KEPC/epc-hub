@@ -195,10 +195,6 @@ export function EmailVerify(p: Props) {
           {hint ? <p className="ui-field-hint" id="cl-email-hint">{hint}</p> : null}
         </div>
       )}
-      {isNew && p.onPublicDeviceChange ? (
-        <DeviceSettings publicDevice={publicDevice} onPublicDeviceChange={p.onPublicDeviceChange} showNotice={!sent} />
-      ) : null}
-
       {!sent && (
         <Button variant="primary" onClick={() => void sendCode()} disabled={!ready || !emailOk || (mode === "report" && left > 0)} busy={busy}>
           {!ready ? t("ev.preparing") : t("ev.send")}
@@ -206,6 +202,9 @@ export function EmailVerify(p: Props) {
         </Button>
       )}
       {p.status}
+      {isNew && p.onPublicDeviceChange ? (
+        <DeviceSettings publicDevice={publicDevice} onPublicDeviceChange={p.onPublicDeviceChange} showNotice={!sent} />
+      ) : null}
 
       {sent && (
         <div className="code-step">

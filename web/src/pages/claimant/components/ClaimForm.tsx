@@ -32,6 +32,7 @@ import { useReceiptOcr } from "../lib/useReceiptOcr";
 import { runRefForSubmit } from "../lib/ocrState";
 import { ClaimantSection } from "./ClaimantSection";
 import { dropIndex, moveTo } from "../lib/reorder";
+import type { ClaimFocus } from "../lib/useClaimStageFocus";
 import { useT } from "../../../i18n";
 
 interface Props {
@@ -47,6 +48,7 @@ interface Props {
   revision?: boolean;
   publicDevice?: boolean;
   editing: boolean;
+  revealReceipts?: ClaimFocus[];
   onNext: (form: UiForm, ownDup: Record<string, OwnCheckResult | null>, state: AttachmentState) => void;
   nextLabel: string;
   /** 6.9.1 기능 표시: ocrAvailable from createDraft / startClaimRevision / getClaimForEdit (false or missing: off). */
@@ -75,7 +77,7 @@ function focusField(target?: string, fallback?: string) {
   const el = (target && document.getElementById(target)) || (fallback && document.getElementById(fallback));
   if (!el) return;
   const focusable = el as HTMLElement;
-  if ((focusable as HTMLInputElement).disabled) {
+  if (focusable.closest("[hidden], :disabled")) {
     const card = fallback ? document.getElementById(fallback) : null;
     card?.focus();
     card?.scrollIntoView({ block: "center" });
@@ -329,7 +331,9 @@ export function ClaimForm(p: Props) {
       exceptionReason: r.exceptionReason,
     })),
   );
+  const [checkedDupInput, setCheckedDupInput] = useState("");
   useEffect(() => {
+    let active = true;
     const receipts = JSON.parse(dupInput) as { receiptDate: string; receiptAmount: string; fileHashes: string[] }[];
     if (receipts.length < 2) {
       setDraftConflicts({});
@@ -340,11 +344,12 @@ export function ClaimForm(p: Props) {
         .then((r) => {
           const m: Record<string, ConflictKind[]> = {};
           r.conflicts.forEach((c) => (m[c.receiptId] = [...(m[c.receiptId] ?? []), c.kind]));
-          setDraftConflicts(m);
+          if (active) setDraftConflicts(m);
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => { if (active) setCheckedDupInput(dupInput); });
     }, 800);
-    return () => clearTimeout(t);
+    return () => { active = false; clearTimeout(t); };
   }, [dupInput, p.draftId]);
 
   // 6.10 본인 청구 중복 확인: 1 second after a card's date, amount and merchant (or [상호 없음]) are all filled or
@@ -424,6 +429,9 @@ export function ClaimForm(p: Props) {
     problems.push({ text: t("c.itemUnavailable"), target: bad ?? undefined });
   }
   const total = totalCents(form);
+  const [attachedOnce, setAttachedOnce] = useState(false);
+  const hasFiles = form.receipts.some((r) => r.files.length > 0);
+  useEffect(() => { if (hasFiles) setAttachedOnce(true); }, [hasFiles]);
   const conflictsFor = (rid: string) => [...new Set([...(p.serverConflicts[rid] ?? []), ...(draftConflicts[rid] ?? [])])];
   const claimantErrors = showErrors
     ? Object.fromEntries(problems.filter((x) => x.target?.startsWith("cl-")).map((x) => [x.target!, x.text]))
@@ -514,6 +522,12 @@ export function ClaimForm(p: Props) {
         </Field>
       </Section>
 
+      <div className="claim-receipts-heading">
+        <h2>{t("form.receiptsHeading")}</h2>
+        {!p.revision && (hasFiles || attachedOnce) && (
+          <p>{t(p.publicDevice ? "form.publicDraft" : "form.localDraft")}</p>
+        )}
+      </div>
       {form.receipts.map((r, i) => (
         <ReceiptCard
           key={r.receiptId}
@@ -525,6 +539,10 @@ export function ClaimForm(p: Props) {
           conflicts={conflictsFor(r.receiptId)}
           unavailableItems={unavailable}
           showErrors={showErrors}
+          revealRequest={p.revealReceipts?.find((target) => target.receiptId === r.receiptId)}
+          checking={checking || attachmentWork > 0 || attachmentError ||
+            (form.receipts.length > 1 && checkedDupInput !== dupInput) ||
+            (!ownOff && ownDupReady(r) && !ownFor(r))}
           onChange={(update) => updateReceipt(r.receiptId, update)}
           onRemove={() => removeReceipt(r, i)}
           fallbackFocus={focusAfterRemove(i)}

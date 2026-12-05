@@ -50,7 +50,7 @@ export interface MyClaim {
 /** Status badge that also carries the legacy `.badge` class (E2E: `.badge` with "완료"). */
 export function ClaimBadge({ status }: { status: ClaimStatus }) {
   const t = useT();
-  return <span className={`ui-badge badge ${CLAIM_STATUS_TONE[status] ?? "cancelled"}`}>{statusLabel(t, status)}</span>;
+  return <span className={`ui-badge badge ${CLAIM_STATUS_TONE[status] ?? "cancelled"}`}>{status === "deposited" ? t("det.deposited") : statusLabel(t, status)}</span>;
 }
 
 /** Reasons that mean the list-origin token ran out (or the list was replaced). */
@@ -174,63 +174,68 @@ export function ClaimDetail({ token, source, onBack, onListExpired, onLinkRevoke
     <div className="view-detail">
       {back}
 
-      <div className="view-head">
-        <strong className="view-claimno">{c.claimNo}</strong>
-        <ClaimBadge status={c.status} />
-        {c.round > 1 && <Badge tone="cancelled">{t("c.round", { n: c.round })}</Badge>}
-      </div>
-
-      {c.status === "deposited" ? <Steps status="deposited" /> : stepIdx != null && label && <Steps current={stepIdx} label={label} />}
-
-      {(c.actions.editToken || c.actions.cancelToken) && (
-        <div className="view-claim-controls">
-          {(c.rejection || c.restored || c.actions.lastChance || !c.actions.canRevise) && (
-            <Notice tone={c.rejection ? "error" : "info"} title={c.rejection ? t("det.reason") : c.restored ? t("det.restored") : undefined} className="view-action">
-              {(c.restored || c.rejection) && <p className="view-reason">{c.restored?.reason ?? c.rejection?.reason}</p>}
-              {c.actions.lastChance && <p className="view-strong">{t("c.lastChance")}</p>}
-              {!c.actions.canRevise && <p>{t("det.noRevise")}</p>}
-            </Notice>
-          )}
-          <div className="view-claim-actions">
-            {c.actions.editToken && (
-              <LinkButton variant="primary" to={tokenHref(PATHS.claimEdit, c.actions.editToken)}>{t(c.status === "rejected" ? "det.edit" : "det.editPending")}</LinkButton>
-            )}
-            {c.actions.cancelToken && (
-              <LinkButton variant="danger" to={tokenHref(PATHS.claimCancel, c.actions.cancelToken)}>{t("det.cancel")}</LinkButton>
-            )}
-          </div>
+      <Section className="view-overview" aria-label={t("det.overview")}>
+        <div className="view-head">
+          <h2 className="view-claimno">{c.claimNo}</h2>
+          <ClaimBadge status={c.status} />
+          {c.round > 1 && <Badge tone="cancelled">{t("c.round", { n: c.round })}</Badge>}
         </div>
-      )}
-
-      {c.actions.depositToken && c.payment && (
-        <Notice tone="info" title={t("det.checkSent")} className="view-action">
-          <p>{t("det.checkNo")} <strong>{c.payment.checkNumber}</strong> · {t("det.thisClaim")} <strong>{formatCents(c.totalCents)}</strong></p>
-          <p>{t("det.depositAsk")}</p>
-          <div className="view-action-buttons">
-            <LinkButton variant="primary" to={tokenHref(PATHS.claimDeposit, c.actions.depositToken)}>{t("det.deposit")}</LinkButton>
-          </div>
-        </Notice>
-      )}
-
-      {c.payment?.status === "void" && c.status !== "deposited" && (
-        <Notice tone="warn">{t("det.void")}</Notice>
-      )}
-
-      {c.status === "cancelled" && (
-        <Notice tone="info">
-          {t("det.cancelled")}{c.cancelled?.reason ? ` (${c.cancelled.reason})` : ""}
-        </Notice>
-      )}
-
-      <Section className="view-summary">
         <div className="view-total">{t("det.total")} <strong>{formatCents(c.totalCents)}</strong></div>
-        <div className="muted">{c.committeeName} · {c.departmentName}</div>
-        {c.payment && (
-          <div className="muted">
-            {t("det.check", { no: c.payment.checkNumber })} · {t("det.issued", { date: formatDate(t.lang, c.payment.issuedDate) })} ·{" "}
-            {c.payment.status === "void" ? t("det.voided") : c.payment.status === "deposited" ? t("det.deposit") : c.payment.delivery === "mail" ? t("det.mailed") : t("det.pickedUp")}
+        {c.status === "deposited" ? <Steps status="deposited" /> : stepIdx != null && label && <Steps current={stepIdx} label={label} />}
+
+        {c.status === "check_pending" && c.payment?.status !== "void" && <p className="view-next muted">{t("det.nextCheck")}</p>}
+
+        {(c.rejection || c.restored || c.actions.editToken || c.actions.cancelToken) && (
+          <div className="view-claim-controls">
+            {(c.rejection || c.restored || c.actions.lastChance || !c.actions.canRevise) && (
+              <Notice tone={c.rejection ? "error" : "info"} title={c.rejection ? t("det.reason") : c.restored ? t("det.restored") : undefined} className="view-action">
+                {(c.restored || c.rejection) && <p className="view-reason">{c.restored?.reason ?? c.rejection?.reason}</p>}
+                {c.actions.lastChance && <p className="view-strong">{t("c.lastChance")}</p>}
+                {!c.actions.canRevise && <p>{t("det.noRevise")}</p>}
+              </Notice>
+            )}
+            {(c.actions.editToken || c.actions.cancelToken) && (
+              <div className="view-claim-actions">
+                {c.actions.editToken && (
+                  <LinkButton variant="primary" to={tokenHref(PATHS.claimEdit, c.actions.editToken)}>{t(c.status === "rejected" ? "det.edit" : "det.editPending")}</LinkButton>
+                )}
+                {c.actions.cancelToken && (
+                  <LinkButton variant="danger" to={tokenHref(PATHS.claimCancel, c.actions.cancelToken)}>{t("det.cancel")}</LinkButton>
+                )}
+              </div>
+            )}
           </div>
         )}
+
+        {c.payment && (
+          <div className="view-payment">
+            <p className="muted">
+              {t("det.check", { no: c.payment.checkNumber })} · {t("det.issued", { date: formatDate(t.lang, c.payment.issuedDate) })} ·{" "}
+              {c.payment.status === "void" ? t("det.voided") : c.payment.status === "deposited" ? t("det.deposited") : c.payment.delivery === "mail" ? t("det.mailed") : t("det.pickedUp")}
+            </p>
+            {c.actions.depositToken && (
+              <Notice tone="info" title={t("det.checkSent")} className="view-action">
+                <p>{t("det.depositAsk")}</p>
+                <div className="view-action-buttons">
+                  <LinkButton variant="primary" to={tokenHref(PATHS.claimDeposit, c.actions.depositToken)}>{t("det.deposit")}</LinkButton>
+                </div>
+              </Notice>
+            )}
+            {c.payment.status === "void" && c.status !== "deposited" && (
+              <Notice tone="warn">{t("det.void")}</Notice>
+            )}
+          </div>
+        )}
+
+        {c.status === "cancelled" && (
+          <Notice tone="info">
+            {t("det.cancelled")}{c.cancelled?.reason ? ` (${c.cancelled.reason})` : ""}
+          </Notice>
+        )}
+      </Section>
+
+      <Section className="view-summary">
+        <div className="muted">{c.committeeName} · {c.departmentName}</div>
         <hr className="ui-divider" />
         <dl className="view-dl">
           <dt>{t("det.claimant")}</dt>

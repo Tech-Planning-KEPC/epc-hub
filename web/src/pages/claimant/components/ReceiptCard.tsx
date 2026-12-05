@@ -9,7 +9,7 @@
 //   - Deleting the last photo/PDF of a card with values asks first (I8), since the card values are cleared with it.
 //   - 일부만 청구 under the amount, 항목 나누기 under the item: small text buttons; [전액 청구로 되돌리기] / [나누기 취소]
 //     appear in the same place.
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import { LIMITS } from "@shared/constants";
 import { formatCents, parseDollarsToCents } from "@shared/money";
 import { addDays, pacificDate } from "@shared/time";
@@ -33,6 +33,7 @@ import { isOcrBusy, markManual } from "../lib/ocrState";
 import { warmOcr } from "../lib/ocrWarm";
 import { ScannerEntry } from "./ScannerEntry";
 import { finishTiming, startTiming } from "../../../lib/performance";
+import type { ClaimFocus } from "../lib/useClaimStageFocus";
 import { useT, type MsgKey } from "../../../i18n";
 import { reasonText } from "../../../i18n/errors";
 
@@ -57,6 +58,8 @@ interface Props {
   conflicts: ConflictKind[];
   unavailableItems: Set<string>;
   showErrors: boolean;
+  checking: boolean;
+  revealRequest?: ClaimFocus;
   onChange: (update: (r: UiReceipt) => UiReceipt) => void;
   /** Drop the card (the only card is replaced by an empty one). Called after the confirm sheet when needed. */
   onRemove: () => void;
@@ -141,8 +144,8 @@ export function ReceiptCard(p: Props) {
   const [askFile, setAskFile] = useState<UiFile | null>(null);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const today = pacificDate(new Date());
-  const problems = p.showErrors ? receiptProblems(r, today, t) : [];
-  const errorOf = (field: string) => problems.find((x) => x.field === field)?.text;
+  const problems = receiptProblems(r, today, t);
+  const errorOf = (field: string) => p.showErrors ? problems.find((x) => x.field === field)?.text : undefined;
   // The OCR status is informational. Users can edit the fields throughout reading.
   const busy = isOcrBusy(r, !!p.ocrHint);
   const receiptCents = parseDollarsToCents(r.receiptAmount);
@@ -155,6 +158,26 @@ export function ReceiptCard(p: Props) {
   const canAddFile = r.files.length === 0 && queue.length === 0;
   const infoConflict = p.conflicts.includes("same_info") || p.conflicts.includes("same_info_in_claim");
   const id = (s: string) => `${rid}-${s}`;
+  const body = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const canCollapse = !problems.length && !queue.length && !busy && !p.checking &&
+    !p.conflicts.length && !p.revealRequest?.invalid && !own && !r.ocrAckReset && !askDelete && !askFile && !privacyOpen &&
+    !r.allocations.some((a) => p.unavailableItems.has(a.itemCode));
+  useLayoutEffect(() => {
+    if (!canCollapse || p.revealRequest) setCollapsed(false);
+  }, [canCollapse, p.revealRequest]);
+  const hidden = collapsed && canCollapse;
+  const attachmentStatus = queue.length ? t("rc.processing") :
+    r.files.some((f) => f.status === "error") ? t("rc.error") :
+    r.files.some((f) => f.status === "uploading") ? t("rc.uploading") :
+    r.files.length ? t("rv.files", { n: r.files.length }) : t("rc.noAttachments");
+
+  function toggleBody() {
+    if (!hidden && body.current?.contains(document.activeElement)) toggle.current?.focus();
+    setCollapsed(!hidden);
+  }
+
 
   useEffect(() => {
     const area = attachmentArea.current;
@@ -275,6 +298,21 @@ export function ReceiptCard(p: Props) {
         p.onCardDrop?.(isAfter(e));
       }}
     >
+      <div className="receipt-overview">
+        <div className="receipt-overview-text">
+          {(r.noMerchant || r.merchant.trim()) && <strong>{r.noMerchant ? t("c.noMerchantTag") : r.merchant}</strong>}
+          {claimed > 0 && <strong className="receipt-overview-amount">{formatCents(claimed)}</strong>}
+          <span className="receipt-overview-attachments">{attachmentStatus}</span>
+        </div>
+        {canCollapse && (
+          <Button ref={toggle} variant="text" className="receipt-disclosure"
+            aria-controls={id("content")} aria-expanded={!hidden}
+            aria-label={t(hidden ? "rc.expandNamed" : "rc.collapseNamed", { n })} onClick={toggleBody}>
+            {t(hidden ? "rc.expand" : "rc.collapse")}
+          </Button>
+        )}
+      </div>
+      <div ref={body} id={id("content")} hidden={hidden}>
       {p.conflicts.map((k) => (
         <Notice key={k} tone="error" className="conflict-text">
           {t(CONFLICT_KEY[k])}
@@ -570,6 +608,8 @@ export function ReceiptCard(p: Props) {
             {t("rc.claimed")} <strong>{formatCents(claimed)}</strong>
           </p>
         )}
+      </div>
+
       </div>
 
       {job && (

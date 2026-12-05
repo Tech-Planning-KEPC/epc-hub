@@ -1,6 +1,5 @@
-// Review screen (design.md 8.1 step 7, 8.3.4 ④): one card laid out like a paper claim — check payee, how it is
-// received and the mailing address shown large; classification; one line per receipt (date, merchant, amount, then
-// item — description); total 28px/700. Bottom bar [고치기] / [제출하기].
+// Review screen (design.md 8.5.2): total, payee and delivery, then receipt details and individual edit buttons.
+// The bottom bar keeps the whole-form edit and submit actions.
 // When a prefilled mail address or a different payee is in effect, the check line "이번 수표도 이 수취인·주소로
 // 받습니다" must be checked before [제출하기] (bound to the payee/method/address combination by the page, Q52 F5).
 // Cards with an own-claim notice show it with the [계속 청구] reason (6.10). Dates are shown as "2026년 3월 4일".
@@ -18,13 +17,14 @@ interface Props {
   busy: boolean;
   submitLabel: string;
   onBack: () => void;
+  onEditReceipt: (receiptId: string) => void;
   onSubmit: () => void;
   error: string | null;
   /** "이번 수표도 이 수취인·주소로 받습니다": null = not asked. */
   payeeConfirm?: { checked: boolean; onChange: (checked: boolean) => void } | null;
 }
 
-export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, error, ownDup, payeeConfirm }: Props) {
+export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onEditReceipt, onSubmit, error, ownDup, payeeConfirm }: Props) {
   const t = useT();
   const committee = codes.find((c) => c.code === form.committeeCode);
   const dept = committee?.departments.find((d) => d.code === form.departmentCode);
@@ -38,6 +38,11 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
   return (
     <div className="review">
       <Section className="review-card" aria-label={t("rv.aria")}>
+        <div className="review-total">
+          <span>{t("rv.total")}</span>
+          <strong className="total-big">{formatCents(totalCents(form))}</strong>
+        </div>
+        <hr className="ui-divider" />
         <dl className="payee-confirm">
           <div>
             <dt>{t("rv.payee")}</dt>
@@ -72,10 +77,13 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
             return (
               <li key={r.receiptId} className="review-receipt">
                 <div className="review-line">
-                  <span className="review-no">{i + 1}</span>
-                  <span className="review-date">{longDate(t, r.receiptDate)}</span>
                   <span className="review-merchant">{r.noMerchant ? t("c.noMerchantTag") : r.merchant}</span>
                   <strong className="review-amount">{formatCents(claimed)}</strong>
+                </div>
+                <div className="review-receipt-meta review-meta">
+                  <span>{longDate(t, r.receiptDate)}</span>
+                  <span>{t("rc.title", { n: i + 1 })}</span>
+                  <span>{t("rv.files", { n: r.files.length })}</span>
                 </div>
                 <ul className="review-allocs">
                   {r.allocations.map((al, j) => (
@@ -85,11 +93,8 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
                     </li>
                   ))}
                 </ul>
-                <p className="review-meta">
-                  {t("rv.files", { n: r.files.length })}
-                  {claimed < receipt && ` · ${t("rv.partial", { amount: formatCents(receipt), reason: r.partialReason })}`}
-                  {r.exceptionReason && ` · ${t("rv.exception", { reason: r.exceptionReason })}`}
-                </p>
+                {claimed < receipt && <p className="review-meta">{t("rv.partial", { amount: formatCents(receipt), reason: r.partialReason })}</p>}
+                {r.exceptionReason && <p className="review-meta">{t("rv.exception", { reason: r.exceptionReason })}</p>}
                 {own && (
                   <div className="own-dup-notice review-meta">
                     {own.lines.map((line) => (
@@ -98,6 +103,15 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
                   </div>
                 )}
                 {r.duplicateAck?.reason.trim() && <p className="review-meta">{t("rv.dupAck", { reason: r.duplicateAck.reason })}</p>}
+                <Button
+                  variant="text"
+                  className="review-edit-receipt"
+                  aria-label={t("rv.editReceiptNamed", { n: i + 1 })}
+                  onClick={() => onEditReceipt(r.receiptId)}
+                  disabled={busy}
+                >
+                  {t("rv.editReceipt")}
+                </Button>
               </li>
             );
           })}
@@ -106,10 +120,6 @@ export function ReviewPanel({ form, codes, busy, submitLabel, onBack, onSubmit, 
         <p className="review-claimant">
           {t("rv.claimant", { ko: form.claimant.nameKo, en: form.claimant.nameEn })}
         </p>
-        <div className="review-total">
-          <span>{t("rv.total")}</span>
-          <strong className="total-big">{formatCents(totalCents(form))}</strong>
-        </div>
       </Section>
       {error && (
         <Notice tone="error" live>

@@ -133,7 +133,19 @@ export default function Scanner(p: ScannerProps) {
     let src: ScanSource | null = null;
     try {
       // Let the first preview and processing message paint before the potentially heavy canvas preparation.
-      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      await new Promise<void>((resolve) => {
+        let frame = requestAnimationFrame(() => {
+          frame = requestAnimationFrame(() => {
+            window.clearTimeout(timeout);
+            resolve();
+          });
+        });
+        // Some browsers suspend animation frames when a native photo picker dismisses.
+        const timeout = window.setTimeout(() => {
+          cancelAnimationFrame(frame);
+          resolve();
+        }, 150);
+      });
       if (!isCurrent()) return;
       const decode = startTiming();
       src = await loadSource(file).finally(() => finishTiming("photo-decode", decode));

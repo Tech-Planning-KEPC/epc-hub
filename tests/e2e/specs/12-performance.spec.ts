@@ -123,7 +123,7 @@ test("a late OCR result preserves typed values and the review snapshot", async (
     await (await delivered).finished();
     await expect(page.locator(".review-merchant")).toHaveText("Typed merchant");
     await expect(page.locator(".review-amount")).toHaveText("$32.54");
-    await page.getByRole("button", { name: "고치기" }).click();
+    await page.getByRole("button", { name: "고치기", exact: true }).click();
     await expect(merchant).toHaveValue("Typed merchant");
     await expect(card.getByPlaceholder("0.00").first()).toHaveValue("32.54");
   } finally {

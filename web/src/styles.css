@@ -555,6 +555,9 @@ table.table td.num, table.table th.num { text-align: right; font-variant-numeric
 /* Home (design 8.3.4 ①) */
 .home-page { position: relative; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; max-width: var(--width-claimant); margin: 0 auto; padding: 0 var(--gutter) calc(var(--space-5) + var(--safe-bottom)); }
 .home-main { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-bottom: 12vh; }
+@media (max-width: 639px) {
+  .home-main { justify-content: flex-start; padding-top: clamp(var(--space-4), 8dvh, var(--space-7)); padding-bottom: var(--space-6); }
+}
 .home-main h1 { text-align: center; margin: var(--space-4) 0 var(--space-6); }
 .home-actions { display: flex; flex-direction: column; gap: var(--space-3); }
 .home-footer { display: flex; flex-wrap: wrap; justify-content: center; }

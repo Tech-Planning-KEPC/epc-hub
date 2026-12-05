@@ -6,9 +6,11 @@
 /* ← 목록 */
 .view-back { align-self: flex-start; gap: var(--space-1); min-height: var(--touch-min); }
 
-/* claim no. + badge */
+/* Claim overview */
+.view-overview, .view-payment { display: grid; gap: var(--space-3); min-width: 0; }
+.view-next, .view-payment > p { margin: 0; overflow-wrap: anywhere; }
 .view-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
-.view-claimno { font-size: var(--font-big); font-weight: var(--weight-bold); line-height: var(--line-height-heading); }
+.view-claimno { margin: 0; font-size: var(--font-big); font-weight: var(--weight-bold); line-height: var(--line-height-heading); }
 
 /* action box (반려 / 입금 대기) */
 .view-action p { margin: 0 0 var(--space-2); }
@@ -17,7 +19,7 @@
 .view-action-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin-top: var(--space-3); }
 .view-claim-controls { display: grid; gap: var(--space-2); }
 .view-claim-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); }
-.view-claim-actions > .btn { justify-content: center; min-width: 0; text-align: center; white-space: normal; word-break: keep-all; }
+.view-claim-actions > .btn { justify-content: center; min-width: 0; text-align: center; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
 @media (min-width: 640px) {
   .view-claim-actions { justify-self: start; grid-auto-columns: 1fr; }
 }
@@ -27,7 +29,7 @@
 
 /* totals / people */
 .view-total { font-size: var(--font-body); }
-.view-total strong { font-size: var(--font-section); }
+.view-total strong { font-size: var(--font-section); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .view-dl { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); margin: 0; }
 .view-dl dt { color: var(--color-text-muted); font-size: var(--font-secondary); }
 .view-dl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

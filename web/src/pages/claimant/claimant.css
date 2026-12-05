@@ -26,6 +26,7 @@
 /* ---------- ② 이메일 확인 ---------- */
 .email-verify .email-fixed { margin: 0 0 var(--field-gap); font-weight: var(--weight-label); }
 .email-verify .ui-field { margin-bottom: var(--space-3); }
+.email-verify .device-settings { margin-top: var(--space-4); margin-bottom: 0; }
 .device-settings { margin: 0 0 var(--space-4); font-size: var(--font-secondary); color: var(--color-text-muted); }
 .device-notice { margin: 0 0 var(--space-2); font-size: var(--font-secondary); color: var(--color-text-muted); }
 .device-settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
@@ -69,6 +70,14 @@
 .add-receipt:hover { background: var(--color-primary-weak); }
 
 /* Receipt card */
+.claim-receipts-heading { margin: var(--space-5) 0 var(--space-2); }
+.claim-receipts-heading h2 { margin: 0; font-size: var(--font-section); }
+.claim-receipts-heading p { margin: var(--space-1) 0 0; color: var(--color-text-muted); font-size: var(--font-secondary); }
+.receipt-overview { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); margin-bottom: var(--space-2); }
+.receipt-overview-text { display: flex; flex: 1 1 12rem; min-width: 0; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); overflow-wrap: anywhere; }
+.receipt-overview-amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.receipt-overview-attachments { color: var(--color-text-muted); font-size: var(--font-secondary); }
+.receipt-disclosure { margin-left: auto; }
 .receipt-card.has-conflict { border-color: var(--color-danger); }
 .receipt-card:focus { outline: var(--focus-ring); outline-offset: 2px; }
 .receipt-card-actions { display: flex; align-items: center; gap: var(--space-1); }
@@ -108,10 +117,15 @@
 }
 
 .claim-total { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); }
-.claim-total > * { white-space: nowrap; }
+.claim-total strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .claim-total-status { font-size: var(--font-small); }
 .claim-total-status:not(:empty) { margin-top: var(--space-1); }
-.claim-total-bar .ui-bottombar-actions .btn { white-space: nowrap; }
+.claim-total-bar .ui-bottombar-actions .btn { white-space: normal; }
+@media (max-width: 359px) {
+  .claim-total-bar.ui-bottombar { flex-wrap: wrap; row-gap: var(--space-2); }
+  .claim-total-bar .ui-bottombar-summary,
+  .claim-total-bar.is-fixed .ui-bottombar-summary + .ui-bottombar-actions { flex: 1 0 100%; }
+}
 .photo-tile {
   width: 72px; height: 96px; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: var(--space-1); padding: var(--space-1); border: 2px dashed var(--color-input-border); border-radius: var(--radius-thumb);
@@ -190,15 +204,17 @@
 .review-org { margin: 0 0 var(--space-3); font-weight: var(--weight-label); }
 .review-receipts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
 .review-line { display: flex; gap: var(--space-2); align-items: baseline; flex-wrap: wrap; }
-.review-no { color: var(--color-text-muted); min-width: 1.2em; }
-.review-date { color: var(--color-text-muted); }
-.review-merchant { flex: 1; min-width: 0; }
-.review-amount { font-variant-numeric: tabular-nums; }
-.review-allocs { margin: var(--space-1) 0 0; padding-left: var(--space-5); list-style: none; font-size: var(--font-secondary); }
-.review-meta { margin: var(--space-1) 0 0 var(--space-5); font-size: var(--font-secondary); color: var(--color-text-muted); }
+.review-merchant { flex: 1 1 8rem; min-width: 0; overflow-wrap: anywhere; font-weight: var(--weight-label); }
+.review-amount { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.review-receipt + .review-receipt { padding-top: var(--space-3); border-top: 1px solid var(--color-line); }
+.review-receipt-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.review-allocs { margin: var(--space-1) 0 0; padding: 0; list-style: none; font-size: var(--font-secondary); overflow-wrap: anywhere; }
+.review-meta { margin: var(--space-1) 0 0; font-size: var(--font-secondary); color: var(--color-text-muted); overflow-wrap: anywhere; }
 .review-meta p { margin: 0; }
 .review-claimant { margin: 0 0 var(--space-2); font-size: var(--font-secondary); color: var(--color-text-muted); }
-.review-total { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+.review-total { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.review-total strong { margin-left: auto; white-space: nowrap; }
+.review-edit-receipt { margin-top: var(--space-1); padding-inline: 0; }
 .review-total span { font-weight: var(--weight-label); }
 .total-big { font-size: var(--font-big); font-weight: var(--weight-bold); font-variant-numeric: tabular-nums; }
 

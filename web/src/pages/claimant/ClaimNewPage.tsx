@@ -37,7 +37,8 @@ import { ReviewPanel } from "./components/ReviewPanel";
 import { BlockedNotice } from "./components/BlockedNotice";
 import { KakaoNotice } from "./components/KakaoNotice";
 import type { ConflictKind } from "./components/ReceiptCard";
-import { conflictKindsByCard, submitErrorText, type SubmitResult } from "./lib/submitResult";
+import { conflictKindsByCard, invalidFormTargets, submitErrorText, unavailableFormTargets, type SubmitResult } from "./lib/submitResult";
+import { useClaimStageFocus, type ClaimFocus } from "./lib/useClaimStageFocus";
 import { getAttachmentState } from "./lib/upload";
 import { rebindReview, reviewSnapshot, type ReviewSnapshot } from "./lib/reviewSnapshot";
 import { useT, type MsgKey } from "../../i18n";
@@ -93,6 +94,9 @@ export default function ClaimNewPage() {
   const [busy, setBusy] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [notice, setNotice] = useState<MsgKey | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formTargets, setFormTargets] = useState<ClaimFocus[]>([]);
+  const main = useClaimStageFocus(step, formTargets[0] ?? null);
   const [done, setDone] = useState<{ claimNo: string } | null>(null);
   // 6.9.1 기능 표시: createDraft's ocrAvailable (missing = false: photos are not read).
   const [ocrAvailable, setOcrAvailable] = useState(false);
@@ -106,7 +110,8 @@ export default function ClaimNewPage() {
     setReview(next);
   }
 
-  function backToForm() {
+  function backToForm(targets: ClaimFocus[] = []) {
+    setFormTargets(targets);
     selectReview(null);
     setStep("form");
   }
@@ -297,7 +302,7 @@ export default function ClaimNewPage() {
       if (r.reason === "duplicate") {
         setConflicts(conflictKindsByCard<ConflictKind>(r.conflicts));
         setNotice("c.dupNotice");
-        backToForm();
+        backToForm(r.conflicts.map(({ receiptId }) => ({ receiptId })));
       } else {
         setSubmitError(t("c.dupLimit"));
       }
@@ -312,9 +317,15 @@ export default function ClaimNewPage() {
         return backToForm();
       }
       if (e instanceof ApiError && e.reason === "item_unavailable") {
-        setBadItems(new Set((e.details?.items ?? []).map((x: { itemCode: string }) => x.itemCode)));
+        const items = e.details?.items ?? [];
+        setBadItems(new Set(items.map((x: { itemCode: string }) => x.itemCode)));
         setNotice("c.itemUnavailable");
-        return backToForm();
+        return backToForm(unavailableFormTargets(items, review.form));
+      }
+      if (e instanceof ApiError && e.reason === "form_invalid") {
+        setFormError(submitErrorText(e, t));
+        const targets = invalidFormTargets(e);
+        return backToForm(targets.filter((target) => target.fieldId || target.receiptId));
       }
       setSubmitError(submitErrorText(e, t));
     } finally {
@@ -337,7 +348,7 @@ export default function ClaimNewPage() {
     <>
       {/* 작성 중에는 로고를 링크로 만들지 않는다 (8.0). */}
       <AppHeader linkTo={step === "done" ? PATHS.home : undefined} />
-      <main className="page narrow claimant-page">
+      <main ref={main} className="page narrow claimant-page">
         {step !== "done" && (
           <PageTitle sub={step === "form" ? t("c.requiredHint") : undefined}>
             {step === "review" ? t("new.reviewTitle") : t("new.title")}
@@ -368,7 +379,9 @@ export default function ClaimNewPage() {
         )}
         {step === "preparing-form" && <Notice tone="info" live>{t("new.prefillLoading")}</Notice>}
         {draftId && step === "blocked" && <BlockedNotice draftId={draftId} />}
-        {notice && step === "form" && <Notice tone="warn">{t(notice)}</Notice>}
+        {step === "form" && (formError || notice) && (
+          <Notice id="claim-return-notice" tone={formError ? "error" : "warn"} live>{formError ?? (notice && t(notice))}</Notice>
+        )}
         {step === "form" && codesState !== "ok" && (
           <Notice tone={codesState === "error" ? "error" : "info"} live>
             {codesState === "loading" ? (
@@ -394,12 +407,15 @@ export default function ClaimNewPage() {
               email={email}
               onOpenFile={openFile}
               editing={step === "form"}
+              revealReceipts={formTargets}
               publicDevice={publicDevice}
               onNext={(next, duplicates, attachmentState) => {
                 const payeeKey = needsPayeeConfirm(next, prefilledRef.current) ? payeeConfirmKey(next) : null;
                 selectReview({ ...reviewSnapshot(next, duplicates, attachmentState), payeeKey });
                 setSubmitError(null);
                 setNotice(null);
+                setFormError(null);
+                setFormTargets([]);
                 setStep("review");
                 reviewedAt.current = startTiming();
                 if (lastWarm.current === null || reviewedAt.current - lastWarm.current >= 5 * 60 * 1000) {
@@ -421,7 +437,8 @@ export default function ClaimNewPage() {
             codes={codes}
             busy={busy}
             submitLabel={t("new.submit")}
-            onBack={backToForm}
+            onBack={() => backToForm()}
+            onEditReceipt={(receiptId) => backToForm([{ receiptId }])}
             onSubmit={() => void submit()}
             error={submitError}
             ownDup={review.ownDup}

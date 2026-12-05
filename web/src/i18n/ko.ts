@@ -143,6 +143,9 @@ export const ko = {
   "links.get": "이메일로 링크 받기",
 
   // ---- claim form ----
+  "form.publicDraft": "공용 기기에서는 입력한 내용과 첨부 파일을 이 기기에 임시 저장하지 않습니다.",
+  "form.localDraft": "입력한 내용은 이 기기에 임시 저장될 수 있습니다. 나중에 이어서 작성할 때는 파일을 다시 첨부해 주세요.",
+  "form.receiptsHeading": "영수증",
   "form.fixBelow": "아래 칸을 확인해 주세요",
   "form.attachmentsWorking": "첨부 처리 중…",
   "form.attachmentsChecking": "첨부 확인 중…",
@@ -212,6 +215,12 @@ export const ko = {
   "conf.same_file_in_claim": "이 청구서의 다른 영수증 카드와 같은 파일입니다. 한 카드에서 빼 주세요.",
   "conf.same_info": "이미 청구된 영수증과 날짜·금액·상호가 같습니다. 다른 거래라면 [다른 영수증입니다]를 눌러 주세요.",
   "conf.same_info_in_claim": "이 청구서의 다른 카드와 날짜·금액·상호가 같습니다. 다른 거래라면 [다른 영수증입니다]를 눌러 주세요.",
+  "rc.expandNamed": "영수증 {n} 펼치기",
+  "rc.collapseNamed": "영수증 {n} 접기",
+  "rc.collapse": "접기",
+  "rc.expand": "펼치기",
+  "rc.noAttachments": "첨부 없음",
+  "rc.processing": "첨부 준비 중",
   "rc.title": "영수증 {n}",
   "rc.options": "영수증 {n} 옵션",
   "rc.up": "위로 옮기기",
@@ -310,7 +319,7 @@ export const ko = {
   "sc.cornerAria": "{name} 모서리 (화살표 키로 옮기기)",
 
   // ---- claimant card ----
-  "cs.title": "청구인",
+  "cs.title": "청구인·수령 방법",
   "cs.aria": "청구인 정보",
   "cs.verified": "확인됨",
   "cs.nameKo": "한글 이름",
@@ -326,6 +335,8 @@ export const ko = {
   "cs.zip": "우편번호",
 
   // ---- review ----
+  "rv.editReceipt": "이 영수증 고치기",
+  "rv.editReceiptNamed": "이 영수증 고치기 · 영수증 {n}",
   "rv.aria": "청구 내용 확인",
   "rv.payee": "수표 수취인",
   "rv.where": "받는 곳",
@@ -409,6 +420,9 @@ export const ko = {
   "view.stepWait": "{name} 승인을 기다리는 중",
   "view.stepCheckPending": "수표를 준비하는 중",
   "view.stepCheckSent": "수표를 보냈어요. 입금을 기다리는 중",
+  "det.deposited": "입금 완료",
+  "det.overview": "청구 요약",
+  "det.nextCheck": "재정부에서 수표를 준비하고 있습니다.",
   "det.loadFail": "청구서를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.",
   "det.fileFail": "영수증을 열지 못했습니다.",
   "det.list": "목록",
