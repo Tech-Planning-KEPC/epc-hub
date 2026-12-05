@@ -138,7 +138,7 @@ export default function AdminHomePage() {
         <nav className="adm-tiles" aria-label="관리 화면">
           <Tile to={PATHS.approverHistory} icon="search" label="청구서 검색" />
           <Tile to={PATHS.adminQueue} icon="inbox" label="관리자 대기열·처리자 없음" />
-          <Tile to={PATHS.committeeDepartments} icon="list" label="위원회 부서·리다이렉트 이력" />
+          <Tile to={PATHS.committeeDepartments} icon="list" label="부장 결재 위임" />
           <Tile to={PATHS.adminAccounts} icon="users" label="계정" />
           <Tile to={PATHS.registrations} icon="user" label="등록 승인" />
           <Tile to={PATHS.adminCodes} icon="grid" label="위원회·부서" />

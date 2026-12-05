@@ -85,17 +85,18 @@ test("chair delegation of an active dept: pending claim moves, release returns i
 
   const chair = await newActor(browser, info);
   await login(chair, ACCOUNTS.chair);
+  if (info.project.name === "phone") await chair.setViewportSize({ width: 320, height: 700 });
   await chair.goto("/app/committee");
-  await expect(chair.getByRole("heading", { name: "우리 위원회 부서", level: 1 })).toBeVisible();
-  const row = chair.locator("tr", { hasText: `${COMMITTEE.deptCode} ` }).first();
+  await expect(chair.getByRole("heading", { name: "부장 결재 위임", level: 1 })).toBeVisible();
+  const row = chair.getByRole("article", { name: `${COMMITTEE.deptCode} ` });
   try {
-    await row.getByRole("button", { name: "리다이렉트 설정" }).click();
+    await row.getByRole("button", { name: "위임 설정" }).click();
     const dlg = chair.getByRole("dialog");
-    await expect(dlg.getByText("담당자가 있습니다.", { exact: false })).toBeVisible();
+    await expect(dlg.getByText("위임 기간에는 이 부서의 결재 요청이", { exact: false })).toBeVisible();
     await dlg.locator("select").selectOption({ label: `미디어부 · ${ACCOUNTS.media.holderName}` });
     await dlg.getByPlaceholder(/예:/).fill("부장 해외 출장 (E2E)");
     await expect(dlg.getByLabel("대기 중인 건도 넘기기")).toBeChecked();
-    await dlg.getByRole("button", { name: "설정" }).click();
+    await dlg.getByRole("button", { name: "위임 설정", exact: true }).click();
     await expect(chair.getByText("대기 중이던 청구도 곧 넘어갑니다.", { exact: false })).toBeVisible();
     await expect.poll(async () => (await db.doc(`departments/${COMMITTEE.deptCode}`).get()).get("redirect.kind")).toBe("delegation");
     await waitFor("claim moved to the delegate", async () => (await getClaim(claimId)).assignee?.accountId === ACCOUNTS.media.accountId);
@@ -107,11 +108,16 @@ test("chair delegation of an active dept: pending claim moves, release returns i
 
     // Release with [넘어간 대기 건 되돌리기] on.
     await chair.reload();
-    await row.getByRole("button", { name: "변경·해제" }).click();
+    await row.getByRole("button", { name: "위임 관리" }).click();
+    await expect(dlg.getByText("현재 위임 · 미디어부")).toBeVisible();
+    await dlg.getByRole("button", { name: "위임 해제" }).click();
+    const releaseReason = dlg.getByLabel("해제 사유 (5자 이상)");
+    await expect(releaseReason).toBeFocused();
+    await expect(dlg.getByLabel("대신 맡을 부장")).toHaveCount(0);
     await expect(dlg.getByLabel("넘어간 대기 건 되돌리기")).toBeChecked();
-    await dlg.getByPlaceholder(/예:/).fill("출장에서 돌아옴 (E2E)");
-    await dlg.getByRole("button", { name: "리다이렉트 해제" }).click();
-    await expect(chair.getByText("리다이렉트를 해제했습니다.", { exact: false })).toBeVisible();
+    await releaseReason.fill("출장에서 돌아옴 (E2E)");
+    await dlg.getByRole("button", { name: "위임 해제" }).click();
+    await expect(chair.getByText("위임을 해제했습니다.", { exact: false })).toBeVisible();
     await waitFor("claim returned to the leader", async () => (await getClaim(claimId)).assignee?.accountId === ACCOUNTS.leader.accountId);
   } finally {
     // Never leave 2.1 redirected for the other scenarios.

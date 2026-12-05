@@ -82,7 +82,6 @@
 
 /* Admin QR sheet (/admin/qr): on screen a preview, in print the only content on the page. */
 .wf-qr-actions { margin: var(--space-3) 0; }
-.wf-committee-pick { margin-bottom: var(--space-4); }
 .wf-qr-sheet { text-align: center; border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; background: #fff; max-width: 520px; }
 .wf-qr-sheet img { width: 100%; max-width: 360px; height: auto; image-rendering: pixelated; }
 .wf-qr-url { word-break: break-all; font-size: 0.95rem; }
@@ -133,3 +132,30 @@
 .adm-tile:hover { border-color: var(--color-primary); }
 .adm-tile .ui-icon { color: var(--color-primary); }
 @media (max-width: 639px) { .adm-tiles { grid-template-columns: 1fr 1fr; } }
+
+
+/* Chair delegation */
+.wf-committee-pick { margin-bottom: var(--space-4); }
+.wf-delegation h2, .wf-delegation-card h3 { margin: 0; }
+.wf-delegation-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: var(--space-3); }
+.wf-delegation-card { min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); overflow-wrap: anywhere; }
+.wf-delegation-heading, .wf-delegation-card-actions, .wf-delegation-current {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2) var(--space-3);
+}
+.wf-delegation-heading h3, .wf-delegation-heading strong, .wf-delegation-current > div { flex: 1 1 11rem; min-width: 0; }
+.wf-delegation-card p, .wf-delegation-sheet p { margin: 0; }
+.wf-delegation-status, .wf-delegation-current { padding: var(--space-2) var(--space-3); background: var(--color-bg); border-radius: var(--radius-thumb); }
+.wf-delegation-status p + p { margin-top: var(--space-1); }
+.wf-delegation-card-actions { margin-top: auto; }
+.wf-delegation-card-actions .btn, .wf-delegation-current .btn { margin-inline-start: auto; }
+.wf-delegation-check { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; }
+.wf-delegation-check input { flex: 0 0 auto; }
+.wf-delegation-sheet { overflow-wrap: anywhere; }
+.wf-delegation-sheet .ui-sheet-body { margin-bottom: var(--space-3); }
+.wf-delegation-fields { display: grid; gap: var(--space-2) var(--space-3); }
+.wf-delegation-fields > * { min-width: 0; }
+.wf-delegation-fields input, .wf-delegation-fields select { min-width: 0; width: 100%; }
+@media (min-width: 640px) {
+  .ui-sheet.wf-delegation-sheet { width: min(100%, 35rem); }
+  .wf-delegation-fields { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; }
+}

@@ -292,15 +292,15 @@ const SCREENS: Screen[] = [
   { id: "chair-queue", run: async ({ actor, seed }, check) => { const p = await actor(ACCOUNTS.chair); await go(p, "/app", "결재 대기", sees(seed.chair.no)); await check(p); } },
   { id: "chair-history", run: async ({ actor, seed }, check) => { const p = await actor(ACCOUNTS.chair); await go(p, "/app/history", "청구 이력", sees(seed.long.no)); await check(p, { focus: FOCUS_SEL }); } },
   { id: "chair-claim", run: async ({ actor, seed }, check) => { const p = await actor(ACCOUNTS.chair); await go(p, `/app/claims/${seed.chair.id}`, seed.chair.no); await check(p); } },
-  { id: "chair-committee", run: async ({ actor }, check) => { const p = await actor(ACCOUNTS.chair); await go(p, "/app/committee", "우리 위원회 부서", sees("2.1")); await check(p); } },
+  { id: "chair-committee", run: async ({ actor }, check) => { const p = await actor(ACCOUNTS.chair); await go(p, "/app/committee", "부장 결재 위임", sees("2.1")); await check(p); } },
   {
     id: "chair-committee-redirect-dialog",
     run: async ({ actor }, check) => {
       const p = await actor(ACCOUNTS.chair);
-      await go(p, "/app/committee", "우리 위원회 부서", sees("2.1"));
-      await p.locator("tr", { hasText: `${COMMITTEE.deptCode} ` }).first().getByRole("button", { name: "리다이렉트 설정" }).click();
+      await go(p, "/app/committee", "부장 결재 위임", sees("2.1"));
+      await p.getByRole("article", { name: `${COMMITTEE.deptCode} ` }).getByRole("button", { name: "위임 설정" }).click();
       const dlg = p.getByRole("dialog");
-      await expect(dlg.getByRole("button", { name: "설정" })).toBeVisible();
+      await expect(dlg.getByRole("button", { name: "위임 설정" })).toBeVisible();
       await check(p, { scope: '[role="dialog"]', full: false, focus: '[role="dialog"] input[type="date"], [role="dialog"] select' });
       await p.keyboard.press("Escape");
       await expect(dlg).toHaveCount(0);
@@ -310,7 +310,7 @@ const SCREENS: Screen[] = [
     id: "chair-committee-reset-dialog",
     run: async ({ actor }, check) => {
       const p = await actor(ACCOUNTS.chair);
-      await go(p, "/app/committee", "우리 위원회 부서", sees("2.1"));
+      await go(p, "/app/committee", "부장 결재 위임", sees("2.1"));
       const box = p.getByRole("checkbox").first();
       await box.check();
       await p.getByRole("button", { name: "초기화", exact: true }).click();

@@ -5,7 +5,7 @@ import { login } from "../helpers/staff";
 test("재인증 중에는 위의 대화상자만 키보드를 받고 기존 입력이 남는다", async ({ page }) => {
   await login(page, ACCOUNTS.chair);
   await page.goto("/app/committee");
-  await expect(page.getByRole("heading", { name: "우리 위원회 부서" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "부장 결재 위임" })).toBeVisible();
   await page.getByRole("checkbox").first().check();
   await page.getByRole("button", { name: "초기화", exact: true }).click();
 

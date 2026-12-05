@@ -26,7 +26,7 @@ interface Dest {
 const D = {
   queue: { to: PATHS.approverQueue, label: "결재 대기" },
   history: { to: PATHS.approverHistory, label: "청구 이력" },
-  committee: { to: PATHS.committeeDepartments, label: "우리 위원회 부서" },
+  committee: { to: PATHS.committeeDepartments, label: "부장 결재 위임" },
   registrations: { to: PATHS.registrations, label: "등록 승인" },
   payments: { to: PATHS.financePayments, label: "수표 발송" },
   financeCodes: { to: PATHS.financeCodes, label: "항목 코드" },

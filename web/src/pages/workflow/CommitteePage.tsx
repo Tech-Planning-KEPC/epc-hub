@@ -1,9 +1,9 @@
-// /app/committee — 우리 위원회 부서 (design 6.3, 8.2, 9.14.1, 9.14.3): leader account status, set/release approval
+// /app/committee — 부장 결재 위임 (design 6.3, 8.2, 9.14.1, 9.14.3): leader account status, set/release approval
 // redirect on any department (빈자리 or 임시 위임 when the leader is active: 끝나는 날, 대기 건 넘기기, 해제 때
 // 되돌리기), and [초기화] of the committee's dept accounts (checkboxes, reason, re-auth, per-account results).
-// Chairs see their committee; admins pick any committee. Below the table: redirect history (period, moved/routed/
+// Chairs see their committee; admins pick any committee. Below the departments: redirect history (period, moved/routed/
 // returned counts, who set it) so load piling up on one leader can be noticed (6.3, 8.2 리다이렉트 이력).
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addDays, pacificDate } from "@shared/time";
 import { StaffLayout } from "../../components/StaffLayout";
 import { useSession } from "../../lib/session";
@@ -13,7 +13,7 @@ import "../accounts/errorTexts";
 import { Modal } from "./Modal";
 import { ACCOUNT_STATUS_LABEL } from "./adminApi";
 import { fmtDate, fmtDateTime } from "./format";
-import { Button, Field, FormGrid, Notice, PageTitle, Stack } from "../../ui";
+import { Button, Field, FormGrid, Notice, PageTitle, Sheet, Stack } from "../../ui";
 import { isCancelled, useReauth } from "../accounts/components";
 
 interface DeptView {
@@ -86,7 +86,7 @@ export function RedirectHistory({ committeeCode, refreshKey }: { committeeCode?:
   }, [committeeCode, refreshKey]);
   if (err) return <p className="error">{err}</p>;
   if (!items) return <p className="muted">불러오는 중…</p>;
-  if (!items.length) return <p className="muted">리다이렉트 이력이 없습니다.</p>;
+  if (!items.length) return <p className="muted">위임 이력이 없습니다.</p>;
   // Load per target leader over the listed periods (to spot one leader absorbing many departments).
   const load = new Map<string, number>();
   for (const i of items) load.set(i.toId, (load.get(i.toId) ?? 0) + i.movedCount + i.routedCount);
@@ -182,7 +182,7 @@ export default function CommitteePage() {
   return (
     <StaffLayout allow={["chair", "admin"]}>
       <main className="page">
-        <PageTitle>우리 위원회 부서</PageTitle>
+        <PageTitle>부장 결재 위임</PageTitle>
         {isAdmin && data && (
           <FormGrid className="wf-committee-pick">
             <Field label="위원회">
@@ -199,87 +199,18 @@ export default function CommitteePage() {
         {msg && <p className="ok">{msg}</p>}
         {data?.committee && (
           <>
-            <p className="muted">
-              부서로 온 승인 요청을 같은 위원회의 다른 부장에게 넘길 수 있습니다(리다이렉트). 부장이 있어도 출장 등으로 한동안 결재를
-              못 하면 임시로 맡길 수 있습니다. 새 부장이 등록을 마치면 자동으로 풀립니다.
-            </p>
-            <div className="ui-table-scroll table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th aria-label="초기화 선택"></th>
-                    <th>부서</th>
-                    <th>부장 계정</th>
-                    <th>상태</th>
-                    <th className="hide-phone">담당자</th>
-                    <th>리다이렉트</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.departments.map((d) => {
-                    const leaderActive = d.leader?.status === "active";
-                    const r = d.redirect;
-                    return (
-                      <tr key={d.code}>
-                        <td>
-                          {d.leader && resettable(d) && (
-                            <input
-                              type="checkbox"
-                              aria-label={`${d.name} 부장 계정 선택`}
-                              checked={checked.has(d.leader.accountId)}
-                              onChange={(e) => toggle(d.leader!.accountId, e.target.checked)}
-                            />
-                          )}
-                        </td>
-                        <td>
-                          {d.code} {d.name}
-                          {!d.active && <span className="badge">사용 중지</span>}
-                        </td>
-                        <td>{d.leader?.accountId ?? "—"}</td>
-                        <td>
-                          <span className={`badge ${leaderActive ? "ok" : "warn"}`}>
-                            {d.leader ? ACCOUNT_STATUS_LABEL[d.leader.status] ?? d.leader.status : "없음"}
-                          </span>
-                          {leaderActive && d.leader && !d.leader.processable && <div className="muted">비밀번호 변경 전</div>}
-                          {!leaderActive && d.leader && d.leader.openAssignments > 0 && !r && (
-                            <div className="warn">대기 중인 청구 {d.leader.openAssignments}건</div>
-                          )}
-                        </td>
-                        <td className="hide-phone">{d.leader?.holderName ?? ""}</td>
-                        <td>
-                          {r ? (
-                            <>
-                              → {r.toDeptName} <span className="badge">{KIND_LABEL[r.kind] ?? r.kind}</span>
-                              <div className="muted">
-                                {r.reason}
-                                {r.setAt ? ` · ${fmtDate(r.setAt)}` : ""}
-                                {r.endsOn ? ` · ${r.endsOn}까지` : ""}
-                                {!r.inEffect && " · 끝나는 날 지남(곧 해제)"}
-                              </div>
-                              {r.pendingOnOriginal > 0 && (
-                                <div className="warn">처리 대기 (위임 중) {r.pendingOnOriginal}건: 원래 부장에게 남아 있습니다</div>
-                              )}
-                            </>
-                          ) : d.receivesFrom.length ? (
-                            <span className="muted">{d.receivesFrom.map((x) => x.name).join(", ")}의 요청을 받는 중</span>
-                          ) : (
-                            <span className="muted">없음</span>
-                          )}
-                        </td>
-                        <td>
-                          {(r || (d.active && d.leader)) && (
-                            <button className="btn" onClick={() => setEditing(d)}>
-                              {r ? "변경·해제" : "리다이렉트 설정"}
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <section className="wf-delegation stack" aria-labelledby="delegation-depts">
+              <div>
+                <h2 id="delegation-depts">{data.committee.name} 부서</h2>
+                <p className="muted">부장 자리가 비었거나 부장이 잠시 결재하기 어려우면 같은 위원회의 다른 부장에게 결재를 맡길 수 있습니다.</p>
+              </div>
+              <div className="wf-delegation-grid">
+                {data.departments.map((dept) => (
+                  <DepartmentDelegation key={dept.code} dept={dept} checked={checked}
+                    onSelect={toggle} onEdit={() => setEditing(dept)} />
+                ))}
+              </div>
+            </section>
             <div className="row wf-mt">
               <span className="muted">선택한 부장 계정 {checked.size}개</span>
               <span className="spacer" />
@@ -290,30 +221,29 @@ export default function CommitteePage() {
             {!isAdmin && (
               <p className="muted">위원장은 한 요청에 5개, 위원회마다 하루 5개까지 초기화할 수 있습니다. 더 필요하면 관리자에게 요청해 주세요.</p>
             )}
-            <h2>리다이렉트 이력</h2>
+            <h2>위임 이력</h2>
             <p className="muted">기간마다 대신 받은 부장에게 넘어간 청구 수(대기 중이던 청구 이동 + 새로 들어온 청구)와 해제 때 되돌린 수입니다.</p>
             <RedirectHistory committeeCode={data.committee.code} refreshKey={historyKey} />
           </>
         )}
         {isAdmin && !code && data && (
           <>
-            <h2>전체 리다이렉트 이력</h2>
+            <h2>전체 위임 이력</h2>
             <RedirectHistory refreshKey={historyKey} />
           </>
         )}
         {editing && data && (
-          <Modal title={`${editing.name} 리다이렉트`} onClose={() => setEditing(null)}>
-            <RedirectForm
-              dept={editing}
-              all={data.departments}
-              onDone={(m) => {
-                setEditing(null);
-                setMsg(m);
-                load();
-                setHistoryKey((k) => k + 1);
-              }}
-            />
-          </Modal>
+          <RedirectDialog
+            dept={editing}
+            all={data.departments}
+            onClose={() => setEditing(null)}
+            onDone={(message) => {
+              setEditing(null);
+              setMsg(message);
+              load();
+              setHistoryKey((key) => key + 1);
+            }}
+          />
         )}
         {resetting && data && (
           <ResetDialog
@@ -335,9 +265,71 @@ export default function CommitteePage() {
   );
 }
 
-function RedirectForm({ dept, all, onDone }: { dept: DeptView; all: DeptView[]; onDone: (msg: string) => void }) {
-  // Targets: other open departments of the committee whose leader can process now and that are not redirected (6.3,
-  // 9.14.10 C). The server re-checks everything, including the chain rules.
+function DepartmentDelegation({ dept, checked, onSelect, onEdit }: {
+  dept: DeptView;
+  checked: Set<string>;
+  onSelect: (id: string, on: boolean) => void;
+  onEdit: () => void;
+}) {
+  const { leader, redirect } = dept;
+  const leaderActive = leader?.status === "active";
+  return (
+    <article className="card wf-delegation-card" aria-labelledby={`delegation-dept-${dept.code}`}>
+      <div className="wf-delegation-heading">
+        <h3 id={`delegation-dept-${dept.code}`}>{dept.code} {dept.name}</h3>
+        {!dept.active && <span className="badge">부서 사용 중지</span>}
+        <span className={`badge ${leaderActive ? "ok" : "warn"}`}>
+          {leader ? ACCOUNT_STATUS_LABEL[leader.status] ?? leader.status : "부장 없음"}
+        </span>
+      </div>
+      {leader && <p className="muted">{leader.holderName ? `${leader.holderName} · ` : ""}{leader.accountId}
+        {leaderActive && !leader.processable && " · 비밀번호 변경 전"}</p>}
+      {!leaderActive && leader && leader.openAssignments > 0 && !redirect && (
+        <p className="warn">대기 중인 청구 {leader.openAssignments}건</p>
+      )}
+      <div className="wf-delegation-status">
+        {redirect ? <>
+          <div className="wf-delegation-heading">
+            <strong>받는 부서 · {redirect.toDeptName}</strong>
+            <span className="badge">{KIND_LABEL[redirect.kind] ?? redirect.kind}</span>
+          </div>
+          <p className="muted">{redirect.reason}
+            {redirect.setAt ? ` · ${fmtDate(redirect.setAt)} 시작` : ""}
+            {redirect.endsOn ? ` · ${redirect.endsOn}까지` : ""}
+            {!redirect.inEffect && " · 위임 기간 만료"}</p>
+          {redirect.pendingOnOriginal > 0 && (
+            <p className="warn">원래 부장에게 대기 {redirect.pendingOnOriginal}건이 남아 있습니다.</p>
+          )}
+        </> : <p className="muted">위임한 결재 없음</p>}
+        {dept.receivesFrom.length > 0 && (
+          <p className="muted">대신 결재 중 · {dept.receivesFrom.map(({ name }) => name).join(", ")}</p>
+        )}
+      </div>
+      <div className="wf-delegation-card-actions">
+        {leader && resettable(dept) && (
+          <label className="wf-delegation-check">
+            <input type="checkbox" aria-label={`${dept.name} 부장 계정 선택`}
+              checked={checked.has(leader.accountId)} onChange={(event) => onSelect(leader.accountId, event.target.checked)} />
+            계정 선택
+          </label>
+        )}
+        {(redirect || (dept.active && leader)) && (
+          <Button variant={redirect ? "secondary" : "primary"} block={false} onClick={onEdit}>
+            {redirect ? "위임 관리" : "위임 설정"}
+          </Button>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function RedirectDialog({ dept, all, onClose, onDone }: {
+  dept: DeptView;
+  all: DeptView[];
+  onClose: () => void;
+  onDone: (msg: string) => void;
+}) {
+  // The server checks the target and the current assignment again before changing it.
   const targets = all.filter((d) => d.code !== dept.code && d.active && d.leader?.processable && !d.redirect);
   const today = useMemo(() => pacificDate(new Date()), []);
   const maxDay = useMemo(() => addDays(today, 90), [today]);
@@ -345,95 +337,110 @@ function RedirectForm({ dept, all, onDone }: { dept: DeptView; all: DeptView[]; 
   const [reason, setReason] = useState("");
   const [endsOn, setEndsOn] = useState(dept.redirect?.endsOn ?? "");
   const [moveExisting, setMoveExisting] = useState(true);
+  const [releasing, setReleasing] = useState(false);
+  const [releaseReason, setReleaseReason] = useState("");
   const [returnMoved, setReturnMoved] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const releaseInput = useRef<HTMLInputElement>(null);
+  const releaseButton = useRef<HTMLButtonElement>(null);
+  const focusStep = useRef(false);
   const leaderActive = dept.leader?.status === "active";
   const endsOnBad = !!endsOn && (endsOn < today || endsOn > maxDay);
+  const inputReason = releasing ? releaseReason : reason;
+  const noChange = to === dept.redirect?.toDeptCode && (endsOn || null) === (dept.redirect?.endsOn ?? null);
+  const cannotConfirm = inputReason.trim().length < 5 || (!releasing && (!to || endsOnBad || noChange));
 
-  async function run(toDeptCode: string | null) {
+  useEffect(() => {
+    if (!focusStep.current) return;
+    focusStep.current = false;
+    (releasing ? releaseInput.current : releaseButton.current)?.focus();
+  }, [releasing]);
+
+  function changeStep(release: boolean) {
+    focusStep.current = true;
+    setErr(null);
+    setReleasing(release);
+  }
+
+  async function submit() {
+    if (busy || cannotConfirm) return;
     setBusy(true);
     setErr(null);
     try {
-      if (toDeptCode) {
-        await call("setLeaderRedirect", { deptCode: dept.code, toDeptCode, reason: reason.trim(), endsOn: endsOn || null, moveExisting });
+      if (releasing) {
+        await call("setLeaderRedirect", { deptCode: dept.code, toDeptCode: null, reason: releaseReason.trim(), returnMoved });
+        onDone(`${dept.name}의 위임을 해제했습니다.${returnMoved ? " 넘어간 대기 건은 곧 원래 부장에게 돌아갑니다." : ""}`);
       } else {
-        await call("setLeaderRedirect", { deptCode: dept.code, toDeptCode: null, reason: reason.trim(), returnMoved });
+        await call("setLeaderRedirect", { deptCode: dept.code, toDeptCode: to, reason: reason.trim(), endsOn: endsOn || null, moveExisting });
+        const name = all.find((d) => d.code === to)?.name;
+        onDone(`${dept.name}의 승인 요청을 ${name}(으)로 보냅니다.${moveExisting ? " 대기 중이던 청구도 곧 넘어갑니다." : ""}`);
       }
-      const name = all.find((d) => d.code === toDeptCode)?.name;
-      onDone(
-        toDeptCode
-          ? `${dept.name}의 승인 요청을 ${name}(으)로 보냅니다.${moveExisting ? " 대기 중이던 청구도 곧 넘어갑니다." : ""}`
-          : `${dept.name}의 리다이렉트를 해제했습니다.${returnMoved ? " 넘어간 대기 건은 곧 원래 부장에게 돌아갑니다." : ""}`,
-      );
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "위임을 처리하지 못했습니다.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Stack gap="field">
-      {leaderActive && (
-        <Notice tone="warn">담당자가 있습니다. 리다이렉트하면 이 부서의 결재가 대상 부장에게 갑니다.</Notice>
-      )}
-      <Field label="대신 받을 부서 (처리할 수 있는 부장)" hint={targets.length === 0 ? "고를 수 있는 부서가 없습니다. 관리자에게 결재자 재지정을 요청해 주세요." : undefined}>
-        <select value={to} onChange={(e) => setTo(e.target.value)}>
-          <option value="">고르세요</option>
-          {targets.map((t) => (
-            <option key={t.code} value={t.code}>
-              {t.name} · {t.leader?.holderName ?? t.leader?.accountId}
-            </option>
-          ))}
-        </select>
-      </Field>
-      <Field label="사유 (5자 이상)">
-        <input value={reason} maxLength={200} placeholder={leaderActive ? "예: 부장 해외 출장" : "예: 2027년 부장 미선출"} onChange={(e) => setReason(e.target.value)} />
-      </Field>
-      <Field label="끝나는 날(이 날까지 위임)" optional hint={`비워 두면 직접 풀 때까지 이어집니다. 오늘부터 90일(${maxDay}) 안.`} error={endsOnBad ? "오늘부터 90일 안의 날짜를 골라 주세요." : undefined}>
-        <input type="date" value={endsOn} min={today} max={maxDay} onChange={(e) => setEndsOn(e.target.value)} />
-      </Field>
-      <label className="row">
-        <input type="checkbox" checked={moveExisting} onChange={(e) => setMoveExisting(e.target.checked)} />
-        대기 중인 건도 넘기기
-      </label>
-      {!moveExisting && (
-        <p className="muted">원래 부장에게 남은 건은 "처리 대기 (위임 중)"이 되어 리다이렉트가 풀릴 때까지 처리할 수 없습니다.</p>
-      )}
-      {dept.redirect && (
-        <div className="card">
-          <Stack gap="small">
-            <strong>리다이렉트 해제</strong>
-            <label className="row">
-              <input type="checkbox" checked={returnMoved} onChange={(e) => setReturnMoved(e.target.checked)} />
-              넘어간 대기 건 되돌리기
-            </label>
-            <p className="muted">켜면 이 리다이렉트로 넘어가 아직 부장 단계인 건을 원래 부장에게 돌려보냅니다. 원래 부장이 처리할 수 없으면 그대로 둡니다.</p>
-          </Stack>
-        </div>
-      )}
-      {err && <p className="error">{err}</p>}
-      <div className="row">
-        {dept.redirect && (
-          <button className="btn danger" disabled={busy} onClick={() => void run(null)}>리다이렉트 해제</button>
-        )}
-        <span className="spacer" />
-        <button
-          className="btn primary"
-          disabled={
-            busy ||
-            !to ||
-            reason.trim().length < 5 ||
-            endsOnBad ||
-            (to === dept.redirect?.toDeptCode && (endsOn || null) === (dept.redirect?.endsOn ?? null))
-          }
-          onClick={() => void run(to)}
-        >
-          {busy ? "처리 중…" : "설정"}
-        </button>
-      </div>
-    </Stack>
+    <Sheet open className="wf-delegation-sheet" title={`${dept.name} ${releasing ? "위임 해제" : "결재 위임"}`}
+      onCancel={() => releasing ? changeStep(false) : onClose()} cancelLabel={releasing ? "이전" : "닫기"}
+      onConfirm={() => void submit()} confirmLabel={releasing ? "위임 해제" : dept.redirect ? "변경 저장" : "위임 설정"}
+      busy={busy} confirmDisabled={cannotConfirm} destructive={releasing}>
+      <Stack gap="small">
+        {releasing ? <>
+          <p className="muted">위임을 해제하면 새 청구는 원래 부서의 결재 배정 기준을 따릅니다.</p>
+          <Field label="해제 사유 (5자 이상)">
+            <input ref={releaseInput} value={releaseReason} maxLength={200} placeholder="예: 부장 복귀"
+              disabled={busy} onChange={(event) => setReleaseReason(event.target.value)} />
+          </Field>
+          <label className="wf-delegation-check">
+            <input type="checkbox" checked={returnMoved} disabled={busy} onChange={(event) => setReturnMoved(event.target.checked)} />
+            넘어간 대기 건 되돌리기
+          </label>
+          {returnMoved && <p className="muted">아직 부장 결재를 기다리는 건만 돌아갑니다. 원래 부장이 처리할 수 없으면 기존 배정을 유지합니다.</p>}
+        </> : <>
+          {dept.redirect ? (
+            <div className="wf-delegation-current">
+              <div><strong>현재 위임 · {dept.redirect.toDeptName}</strong>
+                {dept.redirect.endsOn && <p className="muted">{dept.redirect.endsOn}까지</p>}</div>
+              <Button ref={releaseButton} variant="danger" block={false} disabled={busy}
+                onClick={() => changeStep(true)}>위임 해제</Button>
+            </div>
+          ) : <p className="muted">{leaderActive
+            ? "위임 기간에는 이 부서의 결재 요청이 대신 맡을 부장에게 갑니다."
+            : "새 부장이 등록할 때까지 다른 부장에게 결재를 맡길 수 있습니다."}</p>}
+          <div className="wf-delegation-fields">
+            <Field label="대신 맡을 부장" hint={targets.length === 0 ? "맡길 수 있는 부장이 없습니다. 관리자에게 결재자 재지정을 요청해 주세요." : undefined}>
+              <select value={to} disabled={busy} onChange={(event) => setTo(event.target.value)}>
+                <option value="">부서·담당자 선택</option>
+                {targets.map((target) => (
+                  <option key={target.code} value={target.code}>
+                    {target.name} · {target.leader?.holderName ?? target.leader?.accountId}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="종료일" optional hint="비워 두면 직접 해제할 때까지 유지됩니다."
+              error={endsOnBad ? "오늘부터 90일 안의 날짜를 골라 주세요." : undefined}>
+              <input type="date" value={endsOn} min={today} max={maxDay} disabled={busy}
+                onChange={(event) => setEndsOn(event.target.value)} />
+            </Field>
+          </div>
+          <Field label="위임 사유 (5자 이상)">
+            <input value={reason} maxLength={200} disabled={busy} placeholder={leaderActive ? "예: 부장 출장" : "예: 부장 미선출"}
+              onChange={(event) => setReason(event.target.value)} />
+          </Field>
+          <label className="wf-delegation-check">
+            <input type="checkbox" checked={moveExisting} disabled={busy} onChange={(event) => setMoveExisting(event.target.checked)} />
+            대기 중인 건도 넘기기
+          </label>
+          {!moveExisting && <p className="muted">대기 건은 원래 부장에게 남고, 위임을 해제하면 다시 처리할 수 있습니다.</p>}
+        </>}
+        {err && <Notice tone="error" live>{err}</Notice>}
+      </Stack>
+    </Sheet>
   );
 }
 
@@ -512,7 +519,7 @@ function ResetDialog({
               </tbody>
             </table>
           </div>
-          <p className="muted">배정된 청구는 그대로 남습니다. 필요하면 리다이렉트를 설정해 주세요.</p>
+          <p className="muted">배정된 청구는 그대로 남습니다. 필요하면 부장 결재 위임을 설정해 주세요.</p>
           <div className="row">
             <span className="spacer" />
             {results.some((r) => r.reason === "signature_ledger_pending" || r.reason === "reset_incomplete") && (
