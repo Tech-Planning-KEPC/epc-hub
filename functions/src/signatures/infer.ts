@@ -68,7 +68,10 @@ export async function runSignatureInference(body: unknown): Promise<SignatureInf
           responseMimeType: "application/json",
           responseSchema: { type: "OBJECT", properties: { box: { type: "ARRAY", nullable: true,
             minItems: 4, maxItems: 4, items: { type: "INTEGER", minimum: 0, maximum: 1000 } } }, required: ["box"] },
-          maxOutputTokens: 128,
+          // Gemini 3 counts reasoning against the output budget even for a short JSON response.
+          ...(model === "gemini-3.8-flash"
+            ? { thinkingConfig: { thinkingLevel: "LOW" }, maxOutputTokens: 768 }
+            : { maxOutputTokens: 128 }),
           temperature: 0,
           candidateCount: 1,
         },

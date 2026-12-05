@@ -24,7 +24,7 @@ export function approvedSignatureModel(): string | null {
 export function signatureInferUrl(): string | null {
   try {
     const url = new URL(process.env.SIGNATURE_INFER_URL ?? "");
-    return url.protocol === "https:" && /^[a-z0-9-]+\.run\.app$/.test(url.hostname) &&
+    return url.protocol === "https:" && /^[a-z0-9-]+\.(?:a\.)?run\.app$/.test(url.hostname) &&
       !url.port && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash
       ? url.origin : null;
   } catch {
