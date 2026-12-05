@@ -38,6 +38,17 @@ test("scanner opens in the corner editor; next page from the album; tiles hidden
   const [tl, tr, br, bl] = (await outline.getAttribute("points"))!.split(" ").map((point) => point.split(","));
   expect([tl[1], tr[0], br[1], bl[0]]).toEqual([tr[1], br[0], bl[1], tl[0]]);
   expect(br.join(",")).toBe(initial!.split(" ")[2]);
+  const selected = await outline.getAttribute("points");
+  const original = dlg.getByLabel("원래 사진", { exact: true });
+  const originalWidth = await original.evaluate((canvas: HTMLCanvasElement) => canvas.width);
+  await dlg.getByRole("button", { name: "자른 영역 보기", exact: true }).click();
+  const cropped = dlg.getByLabel("자른 영수증 미리보기", { exact: true });
+  await expect(cropped).toBeVisible();
+  await expect(original).toHaveCount(0);
+  await expect.poll(() => cropped.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBeLessThan(originalWidth);
+  await dlg.getByRole("button", { name: "원본으로 돌아가기", exact: true }).click();
+  await expect(original).toBeVisible();
+  await expect(outline).toHaveAttribute("points", selected!);
 
   // [다음 장 추가] from the album: a file chooser opens and the second page joins the same receipt.
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), dlg.getByRole("button", { name: "다음 장 추가" }).click()]);

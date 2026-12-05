@@ -16,7 +16,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { trapTab } from "../../../ui/focus";
 import { enclosingRectangle, fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
-import { detectCorners, exportPage, loadSource, releaseSource, type ScanSource } from "../lib/scanImage";
+import { detectCorners, exportPage, loadSource, releaseSource, warpCanvas, type ScanSource } from "../lib/scanImage";
 import { CanvasView, PhotoCornerEditor } from "../../../components/PhotoCornerEditor";
 import { finishTiming, startTiming } from "../../../lib/performance";
 import { useT, type MsgKey } from "../../../i18n";
@@ -37,7 +37,7 @@ export interface ScannerProps {
   onClose: () => void;
 }
 
-type View = "adjust" | "original";
+type View = "adjust" | "original" | "cropped";
 
 interface Current {
   src: ScanSource;
@@ -64,6 +64,7 @@ export default function Scanner(p: ScannerProps) {
   const [cur, setCur] = useState<Current | null>(null);
   const [pages, setPages] = useState<File[]>([]);
   const [view, setView] = useState<View>("adjust");
+  const [cropPreview, setCropPreview] = useState<HTMLCanvasElement | null>(null);
   const [busy, setBusy] = useState<MsgKey | null>("sc.reading");
   const [note, setNote] = useState<MsgKey | null>(null);
   const camRef = useRef<HTMLInputElement>(null);
@@ -72,6 +73,26 @@ export default function Scanner(p: ScannerProps) {
   const generation = useRef(0);
   const activeUrl = useRef<string | null>(null);
   const [photoPreview, setPhotoPreview] = useState<{ url: string; receivedAt: number; initial: boolean } | null>(null);
+
+  useEffect(() => () => {
+    if (cropPreview) cropPreview.width = cropPreview.height = 0;
+  }, [cropPreview]);
+
+  function toggleCropPreview() {
+    if (view === "cropped") {
+      setCropPreview(null);
+      setView("adjust");
+      return;
+    }
+    if (!cur) return;
+    try {
+      setCropPreview(warpCanvas(cur.src.view, cur.quad, { short: 1000, long: 1000 }));
+      setNote((previous) => previous === "sc.previewFailed" ? null : previous);
+      setView("cropped");
+    } catch {
+      setNote("sc.previewFailed");
+    }
+  }
 
   function freePreview() {
     if (activeUrl.current) URL.revokeObjectURL(activeUrl.current);
@@ -128,6 +149,7 @@ export default function Scanner(p: ScannerProps) {
     const url = initial && p.initialPreview ? p.initialPreview : URL.createObjectURL(file);
     if (url !== p.initialPreview) activeUrl.current = url;
     setPhotoPreview({ url, receivedAt, initial });
+    setCropPreview(null);
     setBusy("sc.corners");
     setNote(null);
     let src: ScanSource | null = null;
@@ -192,6 +214,7 @@ export default function Scanner(p: ScannerProps) {
     const next = [...pages, file];
     setPages(next);
     setCurrent(null);
+    setCropPreview(null);
     setBusy(null);
     return next;
   }
@@ -227,7 +250,7 @@ export default function Scanner(p: ScannerProps) {
         </button>
       </div>
       {camera && <p style={{ margin: "0 0.75rem", fontSize: "0.9rem" }}>{t("sc.tip")}</p>}
-      {note && <p style={{ margin: "0.25rem 0.75rem", color: "#ffd479", fontSize: "0.9rem" }}>{t(note)}</p>}
+      {note && view !== "cropped" && <p style={{ margin: "0.25rem 0.75rem", color: "#ffd479", fontSize: "0.9rem" }}>{t(note)}</p>}
 
       <div style={stage}>
         {busy && (
@@ -235,6 +258,9 @@ export default function Scanner(p: ScannerProps) {
             <p role="status">{t(busy)}</p>
             {photoPreview && <img src={photoPreview.url} alt={t("sc.original")} style={{ minHeight: 0, maxWidth: "100%", maxHeight: "85%", objectFit: "contain" }} onLoad={() => photoPreview.initial ? p.onInitialPreview?.() : finishTiming("photo-preview", photoPreview.receivedAt)} />}
           </div>
+        )}
+        {!busy && view === "cropped" && cropPreview && (
+          <CanvasView canvas={cropPreview} label={t("sc.croppedPhoto")} fill />
         )}
         {!busy && cur && view === "original" && <CanvasView canvas={cur.src.view} label={t("sc.original")} />}
         {!busy && cur && view === "adjust" && (
@@ -265,9 +291,16 @@ export default function Scanner(p: ScannerProps) {
       <div style={bar}>
         {cur && !busy && (
           <>
-            <button className="btn" onClick={() => setView(view === "original" ? "adjust" : "original")}>
-              {view === "original" ? t("sc.showCorners") : t("sc.showOriginal")}
-            </button>
+            {view !== "cropped" && (
+              <button className="btn" onClick={() => setView(view === "original" ? "adjust" : "original")}>
+                {view === "original" ? t("sc.showCorners") : t("sc.showOriginal")}
+              </button>
+            )}
+            {view !== "original" && (
+              <button className="btn" disabled={!cornersOk} onClick={toggleCropPreview}>
+                {view === "cropped" ? t("sc.restorePhoto") : t("sc.showCrop")}
+              </button>
+            )}
             <button className="btn" onClick={() => takePhoto("replace")}>{camera ? t("sc.retake") : t("sc.repick")}</button>
             {canAddPage && (
               <button className="btn" disabled={!cornersOk} onClick={() => takePhoto("next")}>{t("sc.nextPage")}</button>
@@ -288,5 +321,3 @@ export default function Scanner(p: ScannerProps) {
     document.body,
   );
 }
-
-/** Shows a canvas (copied into a display canvas so the source is never resized by layout). */

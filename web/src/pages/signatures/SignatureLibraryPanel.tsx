@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, call } from "../../lib/api";
 import { Button, Field, Notice, Section, Sheet } from "../../ui";
 import { fmtDate } from "../workflow/format";
 import { loadSignatureLibrary, pngDataUrl, signatureError, signatureReason, type SignatureItem, type SignatureLibrary } from "./api";
 import { SignatureCanvas } from "./SignatureCanvas";
-import { canCropSignature, initialSignatureCorners, loadSignaturePhoto, loadSignaturePng, photoBase64, rotatePhoto, SIGNATURE_FILE_TYPES } from "./photo";
-import { PhotoCornerEditor } from "../../components/PhotoCornerEditor";
+import { canCropSignature, cropSignaturePhoto, initialSignatureCorners, loadSignaturePhoto, loadSignaturePng, photoBase64, rotatePhoto } from "./photo";
+import { CanvasView, PhotoCornerEditor } from "../../components/PhotoCornerEditor";
 import type { Quad } from "../claimant/lib/scanGeometry";
 
 type ExtractResult = { status: "pending" | "done" | "failed" | "cancelled"; pngBase64?: string; expiresAt?: number; reason?: string };
@@ -28,7 +28,9 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
   const [alias, setAlias] = useState("");
   const [png, setPng] = useState<string | null>(null);
   const [photo, setPhoto] = useState<HTMLCanvasElement | null>(null);
+  const [directPng, setDirectPng] = useState<File | null>(null);
   const [corners, setCorners] = useState<Quad | null>(null);
+  const [cropPreview, setCropPreview] = useState<HTMLCanvasElement | null>(null);
   const [checked, setChecked] = useState(false);
   const [ownPng, setOwnPng] = useState(false);
   const [previewExpiry, setPreviewExpiry] = useState<number | null>(null);
@@ -36,8 +38,6 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
   const [error, setError] = useState("");
   const [canCheckOperation, setCanCheckOperation] = useState(false);
   const selectedFile = useRef<HTMLInputElement>(null);
-  const cameraFile = useRef<HTMLInputElement>(null);
-  const galleryFile = useRef<HTMLInputElement>(null);
   const op = useRef<string | null>(null);
   const selection = useRef(0);
   const working = useRef<number | null>(null);
@@ -62,6 +62,10 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
     photoHeading.current?.focus();
   }, [photo, mode]);
 
+  useEffect(() => () => {
+    if (cropPreview) cropPreview.width = cropPreview.height = 0;
+  }, [cropPreview]);
+
   const cropValid = !!photo && !!corners && canCropSignature(photo, corners);
 
   function invalidate() {
@@ -82,8 +86,10 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
   async function picked(file: File) {
     const version = invalidate();
     setMode("photo");
+    setDirectPng((file.type === "image/png" || /\.png$/i.test(file.name)) ? file : null);
     setPhoto(null);
     setCorners(null);
+    setCropPreview(null);
     setBusy("photo");
     try {
       const ready = await loadSignaturePhoto(file);
@@ -103,6 +109,8 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
     const version = invalidate();
     setMode("png");
     setPhoto(null);
+    setDirectPng(null);
+    setCropPreview(null);
     setBusy("photo");
     try {
       const value = await loadSignaturePng(file);
@@ -115,6 +123,20 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
       }
     } finally {
       if (version === selection.current) setBusy(null);
+    }
+  }
+
+  function toggleCropPreview() {
+    if (busy || !photo || !corners || !cropValid) return;
+    if (cropPreview) {
+      setCropPreview(null);
+      return;
+    }
+    try {
+      setCropPreview(cropSignaturePhoto(photo, corners));
+      setError("");
+    } catch {
+      setError("자른 영역을 미리 볼 수 없습니다. 모서리를 다시 맞춰 주세요.");
     }
   }
 
@@ -138,7 +160,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
   }
 
   async function extract(resume: boolean) {
-    if (working.current !== null || !photo || !corners || !cropValid || !checked || !view.ai.enabled) return;
+    if (working.current !== null || !cropPreview || !checked || !view.ai.enabled) return;
     const version = selection.current;
     working.current = version;
     setBusy("extract");
@@ -153,7 +175,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
         return;
       }
       if (op.current) await cancelExtraction(op.current);
-      const base64 = await photoBase64(photo, corners);
+      const base64 = await photoBase64(cropPreview);
       if (version !== selection.current) return;
       if (!view.ai.agreed) {
         await call("setMySignatureConsent", { noticeVersion: view.ai.noticeVersion, agreed: true });
@@ -176,7 +198,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
   }
 
   async function save() {
-    if (working.current !== null || !png || (mode === "png" && !ownPng) || (mode === "photo" && (!op.current || (previewExpiry !== null && previewExpiry <= Date.now())))) return;
+    if (working.current !== null || !png || (mode === "png" && !ownPng) || (mode === "photo" && (!cropPreview || !op.current || (previewExpiry !== null && previewExpiry <= Date.now())))) return;
     const version = selection.current;
     working.current = version;
     setError("");
@@ -200,67 +222,81 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
     }
   }
 
-  const fileInput = (ref: RefObject<HTMLInputElement | null>, label: string, accept: string, capture?: "environment") =>
-    <input ref={ref} type="file" accept={accept} capture={capture} hidden aria-label={label}
-      onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void picked(file); }} />;
-
   return <div className="signature-library-item stack">
     <h3>서명 추가</h3>
     <div className="signature-actions">
-      <Button variant="secondary" disabled={busy === "save"} onClick={() => { invalidate(); setPhoto(null); setMode("direct"); }}>화면에 서명</Button>
-      {view.ai.enabled && <>
-        <Button variant="secondary" disabled={busy === "save"} onClick={() => selectedFile.current?.click()}>파일에서 불러오기</Button>
-        <Button variant="secondary" disabled={busy === "save"} onClick={() => cameraFile.current?.click()}>사진 찍기</Button>
-        <Button variant="secondary" disabled={busy === "save"} onClick={() => galleryFile.current?.click()}>사진첩에서 불러오기</Button>
-        {fileInput(selectedFile, "서명 파일", SIGNATURE_FILE_TYPES)}
-        {fileInput(cameraFile, "서명 사진 찍기", "image/*", "environment")}
-        {fileInput(galleryFile, "서명 사진첩", SIGNATURE_FILE_TYPES)}
-      </>}
+      <Button variant="secondary" disabled={busy === "save"} onClick={() => {
+        invalidate();
+        setPhoto(null);
+        setDirectPng(null);
+        setCropPreview(null);
+        setMode("direct");
+      }}>화면에 서명</Button>
+      <Button variant="secondary" disabled={busy === "save"} onClick={() => selectedFile.current?.click()}>
+        <span className="only-phone">휴대폰에서 가져오기</span>
+        <span className="hide-phone">사진 가져오기</span>
+      </Button>
+      <input ref={selectedFile} type="file" accept={view.ai.enabled ? "image/*,.heic,.heif" : "image/png,.png"}
+        hidden aria-label="서명 파일" onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void (view.ai.enabled ? picked(file) : pickPng(file));
+        }} />
     </div>
-    {view.ai.enabled ? <p className="muted">흰 종이에 검은색이나 진한 색 펜으로 본인 서명 하나만 쓰고, 다른 글자나 표시 없이 밝은 곳에서 찍어 주세요. 카메라가 열리지 않으면 파일이나 사진첩을 선택해 주세요.</p>
+    {view.ai.enabled ? <p className="muted">흰 종이에 검은색이나 진한 색 펜으로 본인 서명 하나만 쓰고, 다른 글자나 표시 없이 밝은 곳에서 찍어 주세요. 사진 선택 화면에서 촬영하거나 보관된 사진을 골라 주세요.</p>
       : <p className="muted">화면에서 직접 서명하거나 잘라낸 PNG를 불러올 수 있습니다.</p>}
-    <Field label="서명 PNG 불러오기" hint="투명하거나 흰 배경에 본인 서명만 잘라낸 PNG를 선택하세요.">
-      <input type="file" accept="image/png,.png" disabled={busy === "save"} onChange={(event) => {
-        const file = event.currentTarget.files?.[0];
-        event.currentTarget.value = "";
-        if (file) void pickPng(file);
-      }} />
-    </Field>
     {mode === "direct" && <SignatureCanvas disabled={busy === "save"} onChange={setPng} />}
     {busy === "photo" && <p role="status">사진을 불러오는 중…</p>}
     {mode === "photo" && photo && corners && <>
       <fieldset className="signature-selection" disabled={busy === "save"}>
         <legend ref={photoHeading} tabIndex={-1}>서명 영역 선택</legend>
-        <p className="muted">흑백 사진에서 직사각형의 크기를 조절해 서명 전체와 약간의 여백을 골라 주세요.</p>
-        <PhotoCornerEditor className="signature-corner-area" canvas={photo} quad={corners}
-          label="흑백 서명 사진" outlineOnly disabled={busy === "save"}
-          onChange={(next) => { invalidate(); setCorners(next); }} />
+        {cropPreview ? (
+          <div className="signature-corner-area">
+            <CanvasView canvas={cropPreview} label="자른 서명 사진 미리보기" fill />
+          </div>
+        ) : (
+          <>
+            <p className="muted">흑백 사진에서 직사각형의 크기를 조절해 서명 전체와 약간의 여백을 골라 주세요.</p>
+            <PhotoCornerEditor className="signature-corner-area" canvas={photo} quad={corners}
+              label="흑백 서명 사진" outlineOnly disabled={busy === "save"}
+              onChange={(next) => { invalidate(); setCorners(next); }} />
+          </>
+        )}
         <div className="signature-actions">
-          <Button variant="text" onClick={() => {
-            invalidate();
-            const rotated = rotatePhoto(photo);
-            setPhoto(rotated);
-            setCorners(initialSignatureCorners(rotated));
-          }}>오른쪽으로 90° 회전</Button>
-          <Button variant="text" onClick={() => { invalidate(); setCorners(initialSignatureCorners(photo)); }}>모서리 초기화</Button>
+          {!cropPreview && <>
+            <Button variant="text" onClick={() => {
+              invalidate();
+              const rotated = rotatePhoto(photo);
+              setPhoto(rotated);
+              setCorners(initialSignatureCorners(rotated));
+            }}>오른쪽으로 90° 회전</Button>
+            <Button variant="text" onClick={() => { invalidate(); setCorners(initialSignatureCorners(photo)); }}>모서리 초기화</Button>
+            {directPng && <Button variant="text" onClick={() => void pickPng(directPng)}>이 PNG를 그대로 등록</Button>}
+          </>}
+          <Button variant={cropPreview ? "secondary" : "primary"} block={false}
+            onClick={toggleCropPreview} disabled={!cropValid || busy !== null}>
+            {cropPreview ? "원본으로 돌아가기" : "자른 영역 보기"}
+          </Button>
         </div>
         {!cropValid && <p className="error" role="status">모서리가 겹치지 않도록 충분히 넓게 골라 주세요.</p>}
       </fieldset>
-      <Notice tone="info">
-        서명 영역을 찾기 위해 선택한 흑백 사진만 Google Cloud의 미국 엔드포인트로 전송합니다. 업체 약관에 따라 사전 허락이나 지시 없이 학습에 쓰지 않으며, 남용 감지 목적으로 요청이 일정 기간 기록될 수 있습니다. 직접 서명하는 방법도 있습니다.
-        {" "}<a href="https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/zero-data-retention" target="_blank" rel="noreferrer">데이터 보관 안내</a>
-        {" · "}<a href="https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations" target="_blank" rel="noreferrer">처리 위치 안내</a>
-      </Notice>
-      <label className="row"><input type="checkbox" checked={checked} disabled={busy !== null} onChange={(e) => setChecked(e.target.checked)} />
-        안내를 확인했으며 자른 사진을 AI로 보내는 데 동의합니다.
-      </label>
-      <div className="signature-actions">
-        <Button variant="secondary" onClick={() => void extract(false)} disabled={!checked || !cropValid || busy !== null}>AI로 서명 추출</Button>
-        {canCheckOperation && <Button variant="secondary" onClick={() => void extract(true)} disabled={busy !== null}>같은 작업 결과 확인</Button>}
-      </div>
-      {busy === "extract" && <p role="status">서명을 추출하는 중…</p>}
+      {cropPreview && <>
+        <Notice tone="info">
+          서명 영역을 찾기 위해 선택한 흑백 사진만 Google Cloud의 미국 엔드포인트로 전송합니다. 업체 약관에 따라 사전 허락이나 지시 없이 학습에 쓰지 않으며, 남용 감지 목적으로 요청이 일정 기간 기록될 수 있습니다. 직접 서명하는 방법도 있습니다.
+          {" "}<a href="https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/zero-data-retention" target="_blank" rel="noreferrer">데이터 보관 안내</a>
+          {" · "}<a href="https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations" target="_blank" rel="noreferrer">처리 위치 안내</a>
+        </Notice>
+        <label className="row"><input type="checkbox" checked={checked} disabled={busy !== null} onChange={(e) => setChecked(e.target.checked)} />
+          안내를 확인했으며 자른 사진을 AI로 보내는 데 동의합니다.
+        </label>
+        <div className="signature-actions">
+          <Button variant="secondary" onClick={() => void extract(false)} disabled={!checked || busy !== null}>AI로 서명 추출</Button>
+          {canCheckOperation && <Button variant="secondary" onClick={() => void extract(true)} disabled={busy !== null}>같은 작업 결과 확인</Button>}
+        </div>
+        {busy === "extract" && <p role="status">서명을 추출하는 중…</p>}
+      </>}
     </>}
-    {mode === "photo" && png && <>
+    {mode === "photo" && cropPreview && png && <>
       <img className="signature-preview" src={pngDataUrl(png)} alt="저장할 서명 미리보기" />
       <p>획이 잘리거나 다른 표시가 섞였으면 다시 자르거나 촬영해 주세요.</p>
     </>}
@@ -274,7 +310,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
     <Field label="별칭 (선택)"><input value={alias} maxLength={30} onChange={(e) => setAlias(e.target.value)} disabled={busy === "save"} /></Field>
     {error && <Notice tone="error" live>{error}</Notice>}
     <div className="signature-actions">
-      <Button variant="primary" onClick={() => void save()} busy={busy === "save"} disabled={!png || busy !== null || (mode === "png" && !ownPng)}>저장</Button>
+      <Button variant="primary" onClick={() => void save()} busy={busy === "save"} disabled={!png || busy !== null || (mode === "png" && !ownPng) || (mode === "photo" && !cropPreview)}>저장</Button>
       <Button variant="secondary" onClick={onClose} disabled={busy === "save"}>취소</Button>
     </div>
   </div>;

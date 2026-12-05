@@ -6,7 +6,6 @@ import { warpCanvas } from "../claimant/lib/scanImage";
 export const MAX_ORIGINAL_BYTES = 15 * 1024 * 1024;
 const MAX_PHOTO_BYTES = 1.5 * 1024 * 1024;
 const MAX_EDGE = 1600;
-export const SIGNATURE_FILE_TYPES = "image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif";
 export function initialSignatureCorners(photo: HTMLCanvasElement): Quad {
   const { width, height } = photo;
   return fullQuad(width, height).map(({ x, y }) => ({
@@ -133,28 +132,34 @@ export function rotatePhoto(source: HTMLCanvasElement) {
   return result;
 }
 
-export async function photoBase64(source: HTMLCanvasElement, corners: Quad) {
+/** Render once so the preview and the bytes sent for extraction use the same pixels. */
+export function cropSignaturePhoto(source: HTMLCanvasElement, corners: Quad): HTMLCanvasElement {
   if (!canCropSignature(source, corners)) throw new Error("signature_crop_invalid");
   const cropped = warpCanvas(source, corners, { short: MAX_EDGE, long: MAX_EDGE });
   try {
     const context = cropped.getContext("2d")!;
     const pixels = context.getImageData(0, 0, cropped.width, cropped.height);
-    // Perspective correction interpolates neighboring pixels. Keep its output strictly binary.
+    // Scaling the crop can interpolate neighboring pixels. Keep the final image strictly binary.
     for (let at = 0; at < pixels.data.length; at += 4) {
       const value = pixels.data[at] < 128 ? 0 : 255;
       pixels.data[at] = pixels.data[at + 1] = pixels.data[at + 2] = value;
       pixels.data[at + 3] = 255;
     }
     context.putImageData(pixels, 0, 0);
-    const blob = await new Promise<Blob | null>((resolve) => cropped.toBlob(resolve, "image/png"));
-    if (!blob || blob.type !== "image/png" || blob.size > MAX_PHOTO_BYTES) throw new Error("image_too_large");
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(",")[1]);
-      reader.onerror = () => reject(new Error("image_unreadable"));
-      reader.readAsDataURL(blob);
-    });
-  } finally {
+    return cropped;
+  } catch (error) {
     cropped.width = cropped.height = 0;
+    throw error;
   }
+}
+
+export async function photoBase64(cropped: HTMLCanvasElement) {
+  const blob = await new Promise<Blob | null>((resolve) => cropped.toBlob(resolve, "image/png"));
+  if (!blob || blob.type !== "image/png" || blob.size > MAX_PHOTO_BYTES) throw new Error("image_too_large");
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = () => reject(new Error("image_unreadable"));
+    reader.readAsDataURL(blob);
+  });
 }

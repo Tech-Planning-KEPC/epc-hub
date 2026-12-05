@@ -13,7 +13,7 @@ export function CanvasView({ canvas, label, fill }: { canvas: HTMLCanvasElement;
     return () => { t.width = t.height = 0; };
   }, [canvas]);
   const style: React.CSSProperties = fill
-    ? { display: "block", width: "100%", height: "100%" }
+    ? { display: "block", width: "100%", height: "100%", objectFit: "contain" }
     : { maxWidth: "100%", maxHeight: "100%", objectFit: "contain" };
   return <canvas ref={ref} aria-label={label} style={style} />;
 }

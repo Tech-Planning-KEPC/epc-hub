@@ -77,11 +77,13 @@ async function registerFromApproval(leader: Page, fromPng = false) {
       pen.stroke();
       return canvas.toDataURL("image/png").split(",")[1];
     });
-    const file = library.getByLabel("서명 PNG 불러오기");
+    const file = library.getByRole("button", { name: /^(휴대폰에서 가져오기|사진 가져오기)$/ });
     await expect(library.getByRole("button", { name: "사진 찍기" })).toHaveCount(0);
     await file.focus();
     await expect(file).toBeFocused();
-    await file.setInputFiles({ name: "synthetic-signature.png", mimeType: "image/png", buffer: Buffer.from(samplePng, "base64") });
+    await expect(library.getByLabel("서명 PNG 불러오기")).toHaveCount(0);
+    const [chooser] = await Promise.all([leader.waitForEvent("filechooser"), file.press("Enter")]);
+    await chooser.setFiles({ name: "synthetic-signature.png", mimeType: "image/png", buffer: Buffer.from(samplePng, "base64") });
     await expect(library.getByRole("img", { name: "불러온 서명 PNG 미리보기" })).toBeVisible();
     const save = library.getByRole("button", { name: "저장", exact: true });
     await expect(save).toBeDisabled();
@@ -207,14 +209,14 @@ test("장애 모드에서는 별도의 서명 없는 승인과 이력 표시를 
   await expect(chair.getByText("서명 기능 장애 중 승인", { exact: true })).toBeVisible();
 });
 
-test("the signature photo preview and selected PNG contain only black and white", async ({ page }) => {
+test("the signature photo preview and selected PNG contain only black and white", async ({ page }, info) => {
   await withEmulatorAppCheck(page, signatureFunctions);
   const synthetic = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
     <defs><linearGradient id="paper"><stop stop-color="#f6ecd9"/><stop offset="1" stop-color="#9c9dba"/></linearGradient></defs>
     <rect width="480" height="360" fill="url(#paper)"/>
     <path d="M100 212 Q140 125 180 181 T261 176 T360 163" fill="none" stroke="#292e48" stroke-width="8"/>
   </svg>`);
-  const photo = await sharp(synthetic).jpeg().toBuffer();
+  const photo = await sharp(synthetic).png().toBuffer();
   const response = { json: { result: { items: [], ai: { enabled: true, agreed: false, noticeVersion: "fixture" } } } };
   await page.route("**/listMySignatures", (route) => route.request().method() === "POST" ? route.fulfill(response) : route.continue());
   await page.route("**/setMySignatureConsent", (route) => route.request().method() === "POST"
@@ -230,7 +232,14 @@ test("the signature photo preview and selected PNG contain only black and white"
   await page.goto("/me");
   const library = page.getByRole("region", { name: "내 서명" });
   await library.getByRole("button", { name: "서명 추가", exact: true }).click();
-  await library.locator('input[aria-label="서명 사진첩"]').setInputFiles({ name: "synthetic.jpg", mimeType: "image/jpeg", buffer: photo });
+  const importer = library.getByRole("button", {
+    name: info.project.name === "phone" ? "휴대폰에서 가져오기" : "사진 가져오기",
+    exact: true,
+  });
+  const [picker] = await Promise.all([page.waitForEvent("filechooser"), importer.click()]);
+  await picker.setFiles({ name: "synthetic.png", mimeType: "image/png", buffer: photo });
+  await expect(library.getByRole("button", { name: /^(사진 찍기|사진첩에서 불러오기|파일에서 불러오기)$/ })).toHaveCount(0);
+  await expect(library.getByRole("button", { name: "이 PNG를 그대로 등록" })).toBeVisible();
   const selection = library.getByRole("group", { name: "서명 영역 선택" });
   await expect(selection.getByRole("slider")).toHaveCount(0);
   const preview = selection.getByLabel("흑백 서명 사진", { exact: true });
@@ -257,6 +266,18 @@ test("the signature photo preview and selected PNG contain only black and white"
   const [tl, tr, br, bl] = (await outline.getAttribute("points"))!.split(" ").map((point) => point.split(","));
   expect([tl[1], tr[0], br[1], bl[0]]).toEqual([tr[1], br[0], bl[1], tl[0]]);
   expect(br.join(",")).toBe(initial!.split(" ")[2]);
+  const selected = await outline.getAttribute("points");
+  const previewCrop = library.getByRole("button", { name: "자른 영역 보기", exact: true });
+  const cropped = library.getByLabel("자른 서명 사진 미리보기", { exact: true });
+  await previewCrop.click();
+  await expect(cropped).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  await library.getByRole("button", { name: "원본으로 돌아가기", exact: true }).click();
+  await expect(preview).toBeVisible();
+  await expect(outline).toHaveAttribute("points", selected!);
+  await previewCrop.click();
+  await expect.poll(() => cropped.evaluate((canvas: HTMLCanvasElement) => canvas.width)).toBeGreaterThan(300);
+  const previewData = await cropped.evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL("image/png").split(",")[1]);
 
   const extract = library.getByRole("button", { name: "AI로 서명 추출" });
   await expect(extract).toBeDisabled();
@@ -268,5 +289,8 @@ test("the signature photo preview and selected PNG contain only black and white"
   expect(sent.format).toBe("png");
   expect(sent.width).toBeLessThan(480);
   expect(sent.height).toBeLessThan(360);
-  expect([...new Set(await image.removeAlpha().raw().toBuffer())].sort((a, b) => a - b)).toEqual([0, 255]);
+  const sentPixels = await image.removeAlpha().raw().toBuffer();
+  const previewPixels = await sharp(Buffer.from(previewData, "base64")).removeAlpha().raw().toBuffer();
+  expect(sentPixels.equals(previewPixels)).toBe(true);
+  expect([...new Set(sentPixels)].sort((a, b) => a - b)).toEqual([0, 255]);
 });
