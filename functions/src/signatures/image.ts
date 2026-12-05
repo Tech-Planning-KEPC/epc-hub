@@ -2,14 +2,14 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { invalid } from "../lib/errors";
+import { binarizeSignaturePhoto } from "../shared/signatureRaster";
 
-export const SIGNATURE_PROCESSING_VERSION = "signature-image-v2";
+export const SIGNATURE_PROCESSING_VERSION = "signature-image-v3";
 export const SIGNATURE_MAX_PNG = 96 * 1024;
 export const SIGNATURE_MAX_PHOTO = 1.5 * 1024 * 1024;
 const MAX_PHOTO_EDGE = 1600;
 const WIDTH = 800;
 const HEIGHT = 320;
-const PHOTO_INK = 128;
 const base64Schema = (max: number) => z.string().min(4).max(Math.ceil(max / 3) * 4);
 export const signaturePngSchema = base64Schema(SIGNATURE_MAX_PHOTO);
 export const signaturePhotoSchema = base64Schema(SIGNATURE_MAX_PHOTO);
@@ -34,7 +34,7 @@ interface Pixels {
 }
 
 export interface SignaturePhoto {
-  jpeg: Buffer;
+  png: Buffer;
   pixels: Pixels;
 }
 
@@ -85,7 +85,7 @@ function opacity(data: Buffer, at: number): number {
 interface PixelBox { left: number; top: number; right: number; bottom: number }
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
-async function encodeCrop(pixels: Pixels, crop: PixelBox, maxLuminance = 255): Promise<{ png: Buffer; hash: string }> {
+async function encodeCrop(pixels: Pixels, crop: PixelBox): Promise<{ png: Buffer; hash: string }> {
   const w = crop.right - crop.left;
   const h = crop.bottom - crop.top;
   const rgba = Buffer.alloc(w * h * 4);
@@ -93,7 +93,7 @@ async function encodeCrop(pixels: Pixels, crop: PixelBox, maxLuminance = 255): P
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const at = ((crop.top + y) * pixels.width + crop.left + x) * 4;
-      const alpha = luminance(pixels.data, at) <= maxLuminance ? opacity(pixels.data, at) : 0;
+      const alpha = opacity(pixels.data, at);
       rgba[(y * w + x) * 4 + 3] = alpha;
       if (alpha >= 32) count++;
     }
@@ -127,79 +127,15 @@ export async function normalizeDrawnSignature(pngBase64: string) {
   });
 }
 
-/** Estimate paper brightness in small tiles and interpolate it across the photo. */
-function normalizePaper({ data, width, height }: Pixels) {
-  const tile = 32;
-  const columns = Math.ceil(width / tile);
-  const rows = Math.ceil(height / tile);
-  const paper = new Uint8Array(columns * rows);
-  const bins = new Uint16Array(256);
-
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < columns; col++) {
-      const xEnd = Math.min((col + 1) * tile, width);
-      const yEnd = Math.min((row + 1) * tile, height);
-      bins.fill(0);
-      let samples = 0;
-      for (let y = row * tile; y < yEnd; y += 2) {
-        for (let x = col * tile; x < xEnd; x += 2) {
-          bins[Math.round(luminance(data, (y * width + x) * 4))]++;
-          samples++;
-        }
-      }
-      const rank = Math.ceil(samples * 0.8);
-      let count = 0;
-      let level = 0;
-      for (; level < 255; level++) {
-        count += bins[level];
-        if (count >= rank) break;
-      }
-      paper[row * columns + col] = Math.max(110, level);
-    }
-  }
-
-  const position = (index: number, count: number) => Math.max(0, Math.min(count - 1, index / tile - 0.5));
-  const xBlend = Array.from({ length: width }, (_, x) => {
-    const pos = position(x, columns);
-    const left = Math.floor(pos);
-    return { left, right: Math.min(left + 1, columns - 1), fraction: pos - left };
-  });
-  for (let y = 0; y < height; y++) {
-    const pos = position(y, rows);
-    const row = Math.floor(pos);
-    const top = row * columns;
-    const bottom = Math.min(row + 1, rows - 1) * columns;
-    const fy = pos - row;
-    for (let x = 0; x < width; x++) {
-      const { left, right, fraction } = xBlend[x];
-      const upper = paper[top + left] + (paper[top + right] - paper[top + left]) * fraction;
-      const lower = paper[bottom + left] + (paper[bottom + right] - paper[bottom + left]) * fraction;
-      const background = upper + (lower - upper) * fy;
-      const at = (y * width + x) * 4;
-      const gray = Math.min(255, Math.round(luminance(data, at) * (255 / background)));
-      data[at] = data[at + 1] = data[at + 2] = gray;
-    }
-  }
-}
-
 export async function prepareSignaturePhoto(photoBase64: string): Promise<SignaturePhoto> {
   const source = await readPixels(decodeSignatureBase64(photoBase64), "photo");
   const { default: sharp } = await import("sharp");
-  // Composite onto white once, retaining the same four-channel pixel geometry for the box check.
   const { data, width, height } = source;
-  for (let i = 0; i < data.length; i += 4) {
-    if (data[i + 3] === 255) continue;
-    const alpha = data[i + 3] / 255;
-    for (let ch = 0; ch < 3; ch++) data[i + ch] = Math.round(data[i + ch] * alpha + 255 * (1 - alpha));
-    data[i + 3] = 255;
-  }
-  normalizePaper(source);
-  const input = sharp(data, { raw: { width, height, channels: 4 } });
-  for (const quality of [88, 72, 58]) {
-    const jpeg = await input.clone().jpeg({ quality }).toBuffer();
-    if (jpeg.length <= SIGNATURE_MAX_PHOTO) return { jpeg, pixels: source };
-  }
-  invalid("signature_image_too_complex");
+  binarizeSignaturePhoto(source);
+  const png = await sharp(data, { raw: { width, height, channels: 4 } })
+    .removeAlpha().png({ palette: true, colours: 2, dither: 0 }).toBuffer();
+  if (png.length > SIGNATURE_MAX_PHOTO) invalid("signature_image_too_complex");
+  return { png, pixels: source };
 }
 
 export async function extractSignaturePixels({ pixels }: SignaturePhoto, box: SignatureBox) {
@@ -222,7 +158,7 @@ export async function extractSignaturePixels({ pixels }: SignaturePhoto, box: Si
     let horizontal = 0;
     const inRow = y >= top && y < bottom;
     for (let x = 0; x < width; x++) {
-      const dark = luminance(data, (y * width + x) * 4) < PHOTO_INK;
+      const dark = data[(y * width + x) * 4] === 0;
       const inCol = x >= left && x < right;
       if (inRow && inCol) {
         horizontal = dark ? horizontal + 1 : 0;
@@ -243,5 +179,5 @@ export async function extractSignaturePixels({ pixels }: SignaturePhoto, box: Si
     strip.some((count, i) => count >= (i < 2 ? h : w) * 0.05)) {
     invalid("signature_extraction_unsuitable");
   }
-  return encodeCrop(pixels, { left, top, right, bottom }, 175);
+  return encodeCrop(pixels, { left, top, right, bottom });
 }

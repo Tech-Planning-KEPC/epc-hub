@@ -231,9 +231,9 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
     {mode === "photo" && photo && corners && <>
       <fieldset className="signature-selection" disabled={busy === "save"}>
         <legend ref={photoHeading} tabIndex={-1}>서명 영역 선택</legend>
-        <p className="muted">사진 위 네 모서리를 움직여 서명 획을 모두 넣고 주변 글씨와 선을 빼 주세요. 획 주변에 여백을 조금 남겨 주세요.</p>
+        <p className="muted">흑백 사진에서 네 모서리를 움직여 서명 전체와 약간의 여백을 골라 주세요.</p>
         <PhotoCornerEditor className="signature-corner-area" canvas={photo} quad={corners}
-          label="서명 원본 사진" disabled={busy === "save"}
+          label="흑백 서명 사진" outlineOnly disabled={busy === "save"}
           onChange={(next) => { invalidate(); setCorners(next); }} />
         <div className="signature-actions">
           <Button variant="text" onClick={() => {
@@ -247,7 +247,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
         {!cropValid && <p className="error" role="status">모서리가 겹치지 않도록 충분히 넓게 골라 주세요.</p>}
       </fieldset>
       <Notice tone="info">
-        사진에서 서명 영역을 찾기 위해 자른 사진 한 장을 Google Cloud의 미국 엔드포인트로 전송합니다. 업체 약관에 따라 사전 허락이나 지시 없이 학습에 쓰지 않으며, 남용 감지 목적으로 요청이 일정 기간 기록될 수 있습니다. 직접 서명하는 방법도 있습니다.
+        서명 영역을 찾기 위해 선택한 흑백 사진만 Google Cloud의 미국 엔드포인트로 전송합니다. 업체 약관에 따라 사전 허락이나 지시 없이 학습에 쓰지 않으며, 남용 감지 목적으로 요청이 일정 기간 기록될 수 있습니다. 직접 서명하는 방법도 있습니다.
         {" "}<a href="https://docs.cloud.google.com/gemini-enterprise-agent-platform/resources/zero-data-retention" target="_blank" rel="noreferrer">데이터 보관 안내</a>
         {" · "}<a href="https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations" target="_blank" rel="noreferrer">처리 위치 안내</a>
       </Notice>

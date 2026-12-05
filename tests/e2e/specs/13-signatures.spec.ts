@@ -207,9 +207,14 @@ test("장애 모드에서는 별도의 서명 없는 승인과 이력 표시를 
   await expect(chair.getByText("서명 기능 장애 중 승인", { exact: true })).toBeVisible();
 });
 
-test("signature photo corners are adjusted on the image and only the selected region is sent", async ({ page }) => {
+test("the signature photo preview and selected PNG contain only black and white", async ({ page }) => {
   await withEmulatorAppCheck(page, signatureFunctions);
-  const photo = await sharp({ create: { width: 480, height: 360, channels: 3, background: "white" } }).jpeg().toBuffer();
+  const synthetic = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
+    <defs><linearGradient id="paper"><stop stop-color="#f6ecd9"/><stop offset="1" stop-color="#9c9dba"/></linearGradient></defs>
+    <rect width="480" height="360" fill="url(#paper)"/>
+    <path d="M100 212 Q140 125 180 181 T261 176 T360 163" fill="none" stroke="#292e48" stroke-width="8"/>
+  </svg>`);
+  const photo = await sharp(synthetic).jpeg().toBuffer();
   const response = { json: { result: { items: [], ai: { enabled: true, agreed: false, noticeVersion: "fixture" } } } };
   await page.route("**/listMySignatures", (route) => route.request().method() === "POST" ? route.fulfill(response) : route.continue());
   await page.route("**/setMySignatureConsent", (route) => route.request().method() === "POST"
@@ -228,6 +233,11 @@ test("signature photo corners are adjusted on the image and only the selected re
   await library.locator('input[aria-label="서명 사진첩"]').setInputFiles({ name: "synthetic.jpg", mimeType: "image/jpeg", buffer: photo });
   const selection = library.getByRole("group", { name: "서명 영역 선택" });
   await expect(selection.getByRole("slider")).toHaveCount(0);
+  const preview = selection.getByLabel("흑백 서명 사진", { exact: true });
+  await expect.poll(() => preview.evaluate((canvas: HTMLCanvasElement) => {
+    const pixels = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+    return [...new Set(pixels)].sort((a, b) => a - b);
+  })).toEqual([0, 255]);
   const outline = selection.locator("polygon");
   const initial = await outline.getAttribute("points");
   const corner = selection.getByRole("button", { name: /^왼쪽 위 모서리/ });
@@ -240,7 +250,10 @@ test("signature photo corners are adjusted on the image and only the selected re
   await library.getByRole("checkbox", { name: /AI로 보내는 데 동의/ }).check();
   await extract.click();
   await expect(library.getByRole("alert")).toHaveText(/획에 여백/);
-  const sent = await sharp(submittedPhoto!).metadata();
+  const image = sharp(submittedPhoto!);
+  const sent = await image.metadata();
+  expect(sent.format).toBe("png");
   expect(sent.width).toBeLessThan(480);
   expect(sent.height).toBeLessThan(360);
+  expect([...new Set(await image.removeAlpha().raw().toBuffer())].sort((a, b) => a - b)).toEqual([0, 255]);
 });

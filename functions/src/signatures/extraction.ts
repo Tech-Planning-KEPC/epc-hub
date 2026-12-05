@@ -238,7 +238,7 @@ export const extractMySignatureDef = defineCallable({
     }
     tx.update(ref, {
       state: "running", approvedAt: Timestamp.fromMillis(now),
-      photoHash: createHash("sha256").update(photo.jpeg).digest("hex"), photoBytes: photo.jpeg.length,
+      photoHash: createHash("sha256").update(photo.png).digest("hex"), photoBytes: photo.png.length,
     });
     return { response: null };
   });

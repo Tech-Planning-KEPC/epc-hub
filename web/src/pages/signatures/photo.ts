@@ -1,3 +1,4 @@
+import { binarizeSignaturePhoto } from "@shared/signatureRaster";
 import { decodeUprightBitmap, makePhotoCanvas } from "../../lib/photoCanvas";
 import { fullQuad, isConvexQuad, polygonArea, type Quad } from "../claimant/lib/scanGeometry";
 import { warpCanvas } from "../claimant/lib/scanImage";
@@ -93,6 +94,9 @@ export async function loadSignaturePhoto(file: File) {
     ctx.fillStyle = "white";
     ctx.fillRect(0, 0, result.width, result.height);
     ctx.drawImage(img, 0, 0, result.width, result.height);
+    const pixels = ctx.getImageData(0, 0, result.width, result.height);
+    binarizeSignaturePhoto(pixels);
+    ctx.putImageData(pixels, 0, 0);
     return result;
   } finally {
     if ("close" in img) img.close();
@@ -133,17 +137,23 @@ export async function photoBase64(source: HTMLCanvasElement, corners: Quad) {
   if (!canCropSignature(source, corners)) throw new Error("signature_crop_invalid");
   const cropped = warpCanvas(source, corners, { short: MAX_EDGE, long: MAX_EDGE });
   try {
-    for (const quality of [0.92, 0.8, 0.65, 0.5, 0.35]) {
-      const blob = await new Promise<Blob | null>((resolve) => cropped.toBlob(resolve, "image/jpeg", quality));
-      if (!blob || blob.type !== "image/jpeg" || blob.size > MAX_PHOTO_BYTES) continue;
-      return await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(",")[1]);
-        reader.onerror = () => reject(new Error("image_unreadable"));
-        reader.readAsDataURL(blob);
-      });
+    const context = cropped.getContext("2d")!;
+    const pixels = context.getImageData(0, 0, cropped.width, cropped.height);
+    // Perspective correction interpolates neighboring pixels. Keep its output strictly binary.
+    for (let at = 0; at < pixels.data.length; at += 4) {
+      const value = pixels.data[at] < 128 ? 0 : 255;
+      pixels.data[at] = pixels.data[at + 1] = pixels.data[at + 2] = value;
+      pixels.data[at + 3] = 255;
     }
-    throw new Error("image_too_large");
+    context.putImageData(pixels, 0, 0);
+    const blob = await new Promise<Blob | null>((resolve) => cropped.toBlob(resolve, "image/png"));
+    if (!blob || blob.type !== "image/png" || blob.size > MAX_PHOTO_BYTES) throw new Error("image_too_large");
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",")[1]);
+      reader.onerror = () => reject(new Error("image_unreadable"));
+      reader.readAsDataURL(blob);
+    });
   } finally {
     cropped.width = cropped.height = 0;
   }

@@ -22,6 +22,7 @@ export type SignatureInferResult = { code: "ok"; box: SignatureBox | null } |
   { code: "timeout" | "unavailable" | "bad_response" | "bad_request" };
 
 interface InferBody { photoBase64: string; deadlineAt: number; version: string }
+const PNG_HEADER = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 export function parseSignatureModelText(value: unknown): SignatureInferResult {
   if (typeof value !== "string" || value.length > 512) return { code: "bad_response" };
@@ -43,9 +44,12 @@ export async function runSignatureInference(body: unknown): Promise<SignatureInf
   const timeLeft = Number(deadlineAt) - Date.now();
   if (version !== SIGNATURE_MODEL_VERSION || typeof photoBase64 !== "string" ||
     !Number.isSafeInteger(deadlineAt) || timeLeft <= 0 || timeLeft > SIGNATURE_INFER_MAX_MS) return { code: "bad_request" };
+  let mimeType: "image/png" | "image/jpeg";
   try {
     const bytes = decodeSignatureBase64(photoBase64);
-    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return { code: "bad_request" };
+    if (bytes.subarray(0, PNG_HEADER.length).equals(PNG_HEADER)) mimeType = "image/png";
+    else if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) mimeType = "image/jpeg";
+    else return { code: "bad_request" };
   } catch {
     return { code: "bad_request" };
   }
@@ -63,7 +67,7 @@ export async function runSignatureInference(body: unknown): Promise<SignatureInf
       method: "POST",
       data: {
         systemInstruction: { parts: [{ text: prompt }] },
-        contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/jpeg", data: photoBase64 } }] }],
+        contents: [{ role: "user", parts: [{ inlineData: { mimeType, data: photoBase64 } }] }],
         generationConfig: {
           responseMimeType: "application/json",
           responseSchema: { type: "OBJECT", properties: { box: { type: "ARRAY", nullable: true,

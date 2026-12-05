@@ -15,3 +15,8 @@
   height: clamp(160px, 46vh, 400px);
   height: clamp(160px, 46dvh, 400px);
 }
+
+.signature-corner-area canvas {
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}

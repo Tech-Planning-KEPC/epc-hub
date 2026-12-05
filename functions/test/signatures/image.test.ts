@@ -49,6 +49,11 @@ describe("signature images", () => {
     const shading = '<defs><linearGradient id="paper"><stop stop-color="#eee"/><stop offset="1" stop-color="#696969"/></linearGradient></defs><rect width="480" height="360" fill="url(#paper)"/>';
     const smallMarks = '<circle cx="38" cy="42" r="3"/><circle cx="415" cy="292" r="3"/>';
     const candidate = await prepareSignaturePhoto(await png(mark + smallMarks, shading));
+    const modelImage = sharp(candidate.png);
+    expect((await modelImage.metadata()).format).toBe("png");
+    expect([...new Set(await modelImage.removeAlpha().raw().toBuffer())].sort((a, b) => a - b)).toEqual([0, 255]);
+    const sentAgain = await prepareSignaturePhoto(candidate.png.toString("base64"));
+    expect(sentAgain.pixels.data.equals(candidate.pixels.data)).toBe(true);
     const { png: preview } = await extractSignaturePixels(candidate, [350, 185, 650, 770]);
     const { data, info } = await sharp(preview).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     const visible = data.filter((alpha, index) => index % 4 === 3 && alpha >= 32).length;

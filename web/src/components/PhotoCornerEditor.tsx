@@ -22,13 +22,14 @@ export function CanvasView({ canvas, label, fill }: { canvas: HTMLCanvasElement;
 const HANDLE_R = 22; // px on screen (finger-sized)
 
 /** Four draggable corner handles over the photo. Coordinates are in view-canvas pixels. */
-export function PhotoCornerEditor({ canvas, quad, label, onChange, className, disabled }: {
+export function PhotoCornerEditor({ canvas, quad, label, onChange, className, disabled, outlineOnly }: {
   canvas: HTMLCanvasElement;
   quad: Quad;
   label: string;
   onChange: (quad: Quad) => void;
   className?: string;
   disabled?: boolean;
+  outlineOnly?: boolean;
 }) {
   const area = useRef<HTMLDivElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
@@ -107,7 +108,7 @@ export function PhotoCornerEditor({ canvas, quad, label, onChange, className, di
       <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}>
         <polygon
           points={quad.map((c) => `${c.x},${c.y}`).join(" ")}
-          fill="rgba(80,160,255,0.15)"
+          fill={outlineOnly ? "none" : "rgba(80,160,255,0.15)"}
           stroke={isConvexQuad(quad) ? "#4da3ff" : "#ff5a5a"}
           strokeWidth={Math.max(2, w / 250)}
         />

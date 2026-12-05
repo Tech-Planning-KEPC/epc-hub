@@ -39,7 +39,7 @@ export async function locateSignature(photo: SignaturePhoto, deadlineAt: number)
     const rsp = await idTokenClient.request<SignatureInferResult>({
       url,
       method: "POST",
-      data: { photoBase64: photo.jpeg.toString("base64"), deadlineAt, version: SIGNATURE_MODEL_VERSION },
+      data: { photoBase64: photo.png.toString("base64"), deadlineAt, version: SIGNATURE_MODEL_VERSION },
       timeout,
       retry: false,
       retryConfig: { retry: 0 },
