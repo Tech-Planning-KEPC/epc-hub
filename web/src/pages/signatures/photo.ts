@@ -1,11 +1,22 @@
 import { decodeUprightBitmap, makePhotoCanvas } from "../../lib/photoCanvas";
+import { fullQuad, isConvexQuad, polygonArea, type Quad } from "../claimant/lib/scanGeometry";
+import { warpCanvas } from "../claimant/lib/scanImage";
 
 export const MAX_ORIGINAL_BYTES = 15 * 1024 * 1024;
 const MAX_PHOTO_BYTES = 1.5 * 1024 * 1024;
 const MAX_EDGE = 1600;
 export const SIGNATURE_FILE_TYPES = "image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif";
-export type Crop = { left: number; top: number; right: number; bottom: number };
-export const FULL_CROP: Crop = { left: 0, top: 0, right: 100, bottom: 100 };
+export function initialSignatureCorners(photo: HTMLCanvasElement): Quad {
+  const { width, height } = photo;
+  return fullQuad(width, height).map(({ x, y }) => ({
+    x: width * 0.06 + x * 0.88,
+    y: height * 0.06 + y * 0.88,
+  })) as Quad;
+}
+
+export function canCropSignature(photo: HTMLCanvasElement, corners: Quad): boolean {
+  return isConvexQuad(corners) && polygonArea(corners) >= photo.width * photo.height * 0.0025;
+}
 
 export function imageKind(bytes: Uint8Array): "jpeg" | "png" | "webp" | "heic" | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -118,27 +129,22 @@ export function rotatePhoto(source: HTMLCanvasElement) {
   return result;
 }
 
-export function drawCrop(source: HTMLCanvasElement, crop: Crop) {
-  const sx = Math.round(source.width * crop.left / 100);
-  const sy = Math.round(source.height * crop.top / 100);
-  const width = Math.max(1, Math.round(source.width * crop.right / 100) - sx);
-  const height = Math.max(1, Math.round(source.height * crop.bottom / 100) - sy);
-  const result = makePhotoCanvas(width, height);
-  result.getContext("2d")!.drawImage(source, sx, sy, width, height, 0, 0, width, height);
-  return result;
-}
-
-export async function photoBase64(source: HTMLCanvasElement, crop: Crop) {
-  const cropped = drawCrop(source, crop);
-  for (const quality of [0.92, 0.8, 0.65, 0.5, 0.35]) {
-    const blob = await new Promise<Blob | null>((resolve) => cropped.toBlob(resolve, "image/jpeg", quality));
-    if (!blob || blob.type !== "image/jpeg" || blob.size > MAX_PHOTO_BYTES) continue;
-    return new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(",")[1]);
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
+export async function photoBase64(source: HTMLCanvasElement, corners: Quad) {
+  if (!canCropSignature(source, corners)) throw new Error("signature_crop_invalid");
+  const cropped = warpCanvas(source, corners, { short: MAX_EDGE, long: MAX_EDGE });
+  try {
+    for (const quality of [0.92, 0.8, 0.65, 0.5, 0.35]) {
+      const blob = await new Promise<Blob | null>((resolve) => cropped.toBlob(resolve, "image/jpeg", quality));
+      if (!blob || blob.type !== "image/jpeg" || blob.size > MAX_PHOTO_BYTES) continue;
+      return await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = () => reject(new Error("image_unreadable"));
+        reader.readAsDataURL(blob);
+      });
+    }
+    throw new Error("image_too_large");
+  } finally {
+    cropped.width = cropped.height = 0;
   }
-  throw new Error("image_too_large");
 }

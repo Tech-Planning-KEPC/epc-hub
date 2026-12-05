@@ -107,7 +107,7 @@ const errors: Record<string, string> = {
   signature_ai_quota: "AI 서명 추출 한도에 도달했습니다. 화면에 직접 서명할 수 있습니다.",
   signature_extraction_timeout: "서명 추출 시간이 초과되었습니다. 다시 시도하거나 직접 서명해 주세요.",
   signature_extraction_expired: "서명 미리보기 기한이 지났습니다. 다시 사진을 확인하고 추출해 주세요.",
-  signature_extraction_unsuitable: "사진에서 서명 하나만 확인할 수 없었습니다. 다시 자르거나 찍어 주세요.",
+  signature_extraction_unsuitable: "서명 전체를 또렷하게 확인하지 못했습니다. 사진의 모서리를 조정해 획에 여백을 남기고 주변 글씨나 선을 빼 주세요. 그래도 안 되면 다시 찍어 주세요.",
 };
 export function signatureReason(reason: string | undefined, fallback: string) {
   return reason ? errors[reason] ?? fallback : fallback;

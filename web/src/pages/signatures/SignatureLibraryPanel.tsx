@@ -4,7 +4,9 @@ import { Button, Field, Notice, Section, Sheet } from "../../ui";
 import { fmtDate } from "../workflow/format";
 import { loadSignatureLibrary, pngDataUrl, signatureError, signatureReason, type SignatureItem, type SignatureLibrary } from "./api";
 import { SignatureCanvas } from "./SignatureCanvas";
-import { drawCrop, FULL_CROP, loadSignaturePhoto, loadSignaturePng, photoBase64, rotatePhoto, SIGNATURE_FILE_TYPES, type Crop } from "./photo";
+import { canCropSignature, initialSignatureCorners, loadSignaturePhoto, loadSignaturePng, photoBase64, rotatePhoto, SIGNATURE_FILE_TYPES } from "./photo";
+import { PhotoCornerEditor } from "../../components/PhotoCornerEditor";
+import type { Quad } from "../claimant/lib/scanGeometry";
 
 type ExtractResult = { status: "pending" | "done" | "failed" | "cancelled"; pngBase64?: string; expiresAt?: number; reason?: string };
 const cancelExtraction = (operationId: string) =>
@@ -13,31 +15,6 @@ const cancelExtraction = (operationId: string) =>
 function formatPhotoError(e: unknown) {
   if (e instanceof Error && e.message === "image_too_large") return "사진이 너무 큽니다. 15 MiB 이하의 사진을 고르거나 다시 찍어 주세요.";
   return "사진을 열 수 없습니다. JPEG·PNG·정적 WebP 한 장을 고르거나 직접 서명해 주세요.";
-}
-
-function PhotoCrop({ photo, crop, onCrop }: { photo: HTMLCanvasElement; crop: Crop; onCrop: (next: Crop) => void }) {
-  const preview = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const target = preview.current!;
-    const cropped = drawCrop(photo, crop);
-    target.width = cropped.width;
-    target.height = cropped.height;
-    target.getContext("2d")?.drawImage(cropped, 0, 0);
-  }, [photo, crop]);
-  const controls: { name: keyof Crop; label: string; min: number; max: number }[] = [
-    { name: "left", label: "왼쪽 경계", min: 0, max: crop.right - 5 },
-    { name: "right", label: "오른쪽 경계", min: crop.left + 5, max: 100 },
-    { name: "top", label: "위쪽 경계", min: 0, max: crop.bottom - 5 },
-    { name: "bottom", label: "아래쪽 경계", min: crop.top + 5, max: 100 },
-  ];
-  return <>
-    <canvas ref={preview} className="signature-shade" role="img" aria-label="자른 서명 사진 미리보기" />
-    <div className="signature-crop-grid">
-      {controls.map(({ name, label, min, max }) => <Field key={name} label={label}>
-        <input type="range" min={min} max={max} value={crop[name]} onChange={(e) => onCrop({ ...crop, [name]: e.target.valueAsNumber })} />
-      </Field>)}
-    </div>
-  </>;
 }
 
 function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }: {
@@ -51,7 +28,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
   const [alias, setAlias] = useState("");
   const [png, setPng] = useState<string | null>(null);
   const [photo, setPhoto] = useState<HTMLCanvasElement | null>(null);
-  const [crop, setCrop] = useState<Crop>(FULL_CROP);
+  const [corners, setCorners] = useState<Quad | null>(null);
   const [checked, setChecked] = useState(false);
   const [ownPng, setOwnPng] = useState(false);
   const [previewExpiry, setPreviewExpiry] = useState<number | null>(null);
@@ -64,6 +41,8 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
   const op = useRef<string | null>(null);
   const selection = useRef(0);
   const working = useRef<number | null>(null);
+  const photoHeading = useRef<HTMLLegendElement>(null);
+  const focusNewPhoto = useRef(false);
   useEffect(() => () => {
     selection.current++;
     if (op.current) void cancelExtraction(op.current);
@@ -76,6 +55,14 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
     }, Math.max(0, previewExpiry - Date.now()));
     return () => window.clearTimeout(timeout);
   }, [previewExpiry]);
+
+  useEffect(() => {
+    if (!photo || mode !== "photo" || !focusNewPhoto.current) return;
+    focusNewPhoto.current = false;
+    photoHeading.current?.focus();
+  }, [photo, mode]);
+
+  const cropValid = !!photo && !!corners && canCropSignature(photo, corners);
 
   function invalidate() {
     const version = ++selection.current;
@@ -96,11 +83,15 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
     const version = invalidate();
     setMode("photo");
     setPhoto(null);
-    setCrop(FULL_CROP);
+    setCorners(null);
     setBusy("photo");
     try {
       const ready = await loadSignaturePhoto(file);
-      if (version === selection.current) setPhoto(ready);
+      if (version === selection.current) {
+        focusNewPhoto.current = true;
+        setCorners(initialSignatureCorners(ready));
+        setPhoto(ready);
+      }
     } catch (e) {
       if (version === selection.current) setError(formatPhotoError(e));
     } finally {
@@ -147,7 +138,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
   }
 
   async function extract(resume: boolean) {
-    if (working.current !== null || !photo || !checked || !view.ai.enabled) return;
+    if (working.current !== null || !photo || !corners || !cropValid || !checked || !view.ai.enabled) return;
     const version = selection.current;
     working.current = version;
     setBusy("extract");
@@ -162,7 +153,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
         return;
       }
       if (op.current) await cancelExtraction(op.current);
-      const base64 = await photoBase64(photo, crop);
+      const base64 = await photoBase64(photo, corners);
       if (version !== selection.current) return;
       if (!view.ai.agreed) {
         await call("setMySignatureConsent", { noticeVersion: view.ai.noticeVersion, agreed: true });
@@ -237,11 +228,23 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
     </Field>
     {mode === "direct" && <SignatureCanvas disabled={busy === "save"} onChange={setPng} />}
     {busy === "photo" && <p role="status">사진을 불러오는 중…</p>}
-    {mode === "photo" && photo && <>
+    {mode === "photo" && photo && corners && <>
       <fieldset className="signature-selection" disabled={busy === "save"}>
-        <legend>사진 회전·자르기</legend>
-        <Button variant="secondary" onClick={() => { invalidate(); setPhoto(rotatePhoto(photo)); setCrop(FULL_CROP); }}>오른쪽으로 90° 회전</Button>
-        <PhotoCrop photo={photo} crop={crop} onCrop={(next) => { invalidate(); setCrop(next); }} />
+        <legend ref={photoHeading} tabIndex={-1}>서명 영역 선택</legend>
+        <p className="muted">사진 위 네 모서리를 움직여 서명 획을 모두 넣고 주변 글씨와 선을 빼 주세요. 획 주변에 여백을 조금 남겨 주세요.</p>
+        <PhotoCornerEditor className="signature-corner-area" canvas={photo} quad={corners}
+          label="서명 원본 사진" disabled={busy === "save"}
+          onChange={(next) => { invalidate(); setCorners(next); }} />
+        <div className="signature-actions">
+          <Button variant="text" onClick={() => {
+            invalidate();
+            const rotated = rotatePhoto(photo);
+            setPhoto(rotated);
+            setCorners(initialSignatureCorners(rotated));
+          }}>오른쪽으로 90° 회전</Button>
+          <Button variant="text" onClick={() => { invalidate(); setCorners(initialSignatureCorners(photo)); }}>모서리 초기화</Button>
+        </div>
+        {!cropValid && <p className="error" role="status">모서리가 겹치지 않도록 충분히 넓게 골라 주세요.</p>}
       </fieldset>
       <Notice tone="info">
         사진에서 서명 영역을 찾기 위해 자른 사진 한 장을 Google Cloud의 미국 엔드포인트로 전송합니다. 업체 약관에 따라 사전 허락이나 지시 없이 학습에 쓰지 않으며, 남용 감지 목적으로 요청이 일정 기간 기록될 수 있습니다. 직접 서명하는 방법도 있습니다.
@@ -252,7 +255,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
         안내를 확인했으며 자른 사진을 AI로 보내는 데 동의합니다.
       </label>
       <div className="signature-actions">
-        <Button variant="secondary" onClick={() => void extract(false)} disabled={!checked || busy !== null}>AI로 서명 추출</Button>
+        <Button variant="secondary" onClick={() => void extract(false)} disabled={!checked || !cropValid || busy !== null}>AI로 서명 추출</Button>
         {canCheckOperation && <Button variant="secondary" onClick={() => void extract(true)} disabled={busy !== null}>같은 작업 결과 확인</Button>}
       </div>
       {busy === "extract" && <p role="status">서명을 추출하는 중…</p>}

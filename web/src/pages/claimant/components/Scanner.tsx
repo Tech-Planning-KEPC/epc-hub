@@ -12,12 +12,12 @@
 // camera <input> below with getUserMedia preview + per-frame detectCorners on low-res frames, and hand the
 // captured high-res frame to `acceptPhoto` exactly like a picked file. Falls back to this phase-1 path on
 // permission denial / no response / backgrounding / in-app browsers. Keep LIVE_SCAN_ENABLED false until then.
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { trapTab } from "../../../ui/focus";
-import { dist, clampPt, fitBox, fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
+import { fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
 import { detectCorners, exportPage, loadSource, releaseSource, type ScanSource } from "../lib/scanImage";
-import { releaseCanvas } from "../lib/images";
+import { CanvasView, PhotoCornerEditor } from "../../../components/PhotoCornerEditor";
 import { finishTiming, startTiming } from "../../../lib/performance";
 import { useT, type MsgKey } from "../../../i18n";
 
@@ -238,8 +238,10 @@ export default function Scanner(p: ScannerProps) {
         )}
         {!busy && cur && view === "original" && <CanvasView canvas={cur.src.view} label={t("sc.original")} />}
         {!busy && cur && view === "adjust" && (
-          <CornerEditor
-            cur={cur}
+          <PhotoCornerEditor
+            canvas={cur.src.view}
+            quad={cur.quad}
+            label={t("sc.original")}
             onChange={(quad) => {
               const c = { ...cur, quad };
               curRef.current = c;
@@ -288,133 +290,3 @@ export default function Scanner(p: ScannerProps) {
 }
 
 /** Shows a canvas (copied into a display canvas so the source is never resized by layout). */
-function CanvasView({ canvas, label, fill }: { canvas: HTMLCanvasElement; label: string; fill?: boolean }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const t = ref.current;
-    if (!t) return;
-    t.width = canvas.width;
-    t.height = canvas.height;
-    t.getContext("2d")!.drawImage(canvas, 0, 0);
-    return () => releaseCanvas(t);
-  }, [canvas]);
-  const style: React.CSSProperties = fill
-    ? { display: "block", width: "100%", height: "100%" }
-    : { maxWidth: "100%", maxHeight: "100%", objectFit: "contain" };
-  return <canvas ref={ref} aria-label={label} style={style} />;
-}
-
-
-const HANDLE_R = 22; // px on screen (finger-sized)
-
-/** Four draggable corner handles over the photo. Coordinates are in view-canvas pixels. */
-function CornerEditor({ cur, onChange }: { cur: Current; onChange: (q: Quad) => void }) {
-  const area = useRef<HTMLDivElement>(null);
-  const wrap = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState({ width: 0, height: 0 });
-  const drag = useRef<number | null>(null);
-  const w = cur.src.view.width;
-  const h = cur.src.view.height;
-
-  const toView = (e: ReactPointerEvent): { x: number; y: number } => {
-    const box = wrap.current!.getBoundingClientRect();
-    return { x: ((e.clientX - box.left) / box.width) * w, y: ((e.clientY - box.top) / box.height) * h };
-  };
-  const onDown = (e: ReactPointerEvent) => {
-    const p = toView(e);
-    const box = wrap.current!.getBoundingClientRect();
-    const tol = (HANDLE_R * 1.6 * w) / box.width;
-    let best = -1;
-    let bd = Infinity;
-    cur.quad.forEach((c, i) => {
-      const d = dist(c, p);
-      if (d < bd) (bd = d), (best = i);
-    });
-    if (best >= 0 && bd <= tol) {
-      drag.current = best;
-      (e.target as Element).setPointerCapture?.(e.pointerId);
-      e.preventDefault();
-    }
-  };
-  const onMove = (e: ReactPointerEvent) => {
-    if (drag.current === null) return;
-    const q = [...cur.quad] as Quad;
-    q[drag.current] = clampPt(toView(e), w, h);
-    onChange(q);
-  };
-  const onUp = () => {
-    drag.current = null;
-  };
-  const moveBy = (i: number, dx: number, dy: number) => {
-    const q = [...cur.quad] as Quad;
-    q[i] = clampPt({ x: q[i].x + dx, y: q[i].y + dy }, w, h);
-    onChange(q);
-  };
-  const t = useT();
-  const names = [t("sc.c0"), t("sc.c1"), t("sc.c2"), t("sc.c3")];
-  const step = Math.max(2, Math.round(Math.max(w, h) / 100));
-
-  // Size the box from the space actually available so photo, overlay and pointer mapping share one w:h box
-  // (CSS aspect-ratio + max-width with an explicit height stretched the overlay on narrow phones).
-  useEffect(() => {
-    const el = area.current;
-    if (!el) return;
-    const measure = () => setRoom({ width: el.clientWidth, height: Math.min(el.clientHeight, window.innerHeight * 0.7) });
-    measure();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-    ro?.observe(el);
-    window.addEventListener("resize", measure);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, []);
-  const box = fitBox(room.width, room.height, w, h);
-
-  return (
-    <div ref={area} style={{ flex: 1, alignSelf: "stretch", minWidth: 0, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
-    <div
-      ref={wrap}
-      style={{ position: "relative", touchAction: "none", width: box.width, height: box.height, flex: "none" }}
-      onPointerDown={onDown}
-      onPointerMove={onMove}
-      onPointerUp={onUp}
-      onPointerCancel={onUp}
-    >
-      <CanvasView canvas={cur.src.view} label={t("sc.original")} fill />
-      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" style={{ position: "absolute", inset: 0, width: "100%", height: "100%" }}>
-        <polygon
-          points={cur.quad.map((c) => `${c.x},${c.y}`).join(" ")}
-          fill="rgba(80,160,255,0.15)"
-          stroke={isConvexQuad(cur.quad) ? "#4da3ff" : "#ff5a5a"}
-          strokeWidth={Math.max(2, w / 250)}
-        />
-        {cur.quad.map((c, i) => (
-          <circle key={i} cx={c.x} cy={c.y} r={Math.max(8, w / 40)} fill="rgba(255,255,255,0.85)" stroke="#4da3ff" strokeWidth={Math.max(2, w / 300)} />
-        ))}
-      </svg>
-      {/* Keyboard / screen-reader access to the corners. */}
-      {/* Hidden until reached with the keyboard, so on touch screens they never cover the bottom buttons. */}
-      <div className="scan-corner-keys" style={{ position: "absolute", left: 0, top: 0, display: "flex", gap: "0.25rem", flexWrap: "wrap" }}>
-        {cur.quad.map((_, i) => (
-          <button
-            key={i}
-            className="btn ghost"
-            style={{ color: "#fff", padding: "0.1rem 0.4rem" }}
-            aria-label={t("sc.cornerAria", { name: names[i] })}
-            onKeyDown={(e) => {
-              const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
-              if (d) {
-                e.preventDefault();
-                moveBy(i, d[0], d[1]);
-              }
-            }}
-          >
-            {names[i]}
-          </button>
-        ))}
-      </div>
-    </div>
-    </div>
-  );
-}

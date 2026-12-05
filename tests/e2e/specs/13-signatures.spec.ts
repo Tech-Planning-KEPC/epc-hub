@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import sharp from "sharp";
 import { claimIdByNo, clearRateLimits, db, getClaim } from "../helpers/admin";
 import { ACCOUNTS, COMMITTEE } from "../helpers/accounts";
 import { pastDate, randomAmount, randomMerchant, submitNewClaim, uniqueEmail } from "../helpers/claimant";
@@ -204,4 +205,42 @@ test("장애 모드에서는 별도의 서명 없는 승인과 이력 표시를 
   await openFromQueue(chair, claimNo);
   await chair.getByText("진행 기록", { exact: true }).click();
   await expect(chair.getByText("서명 기능 장애 중 승인", { exact: true })).toBeVisible();
+});
+
+test("signature photo corners are adjusted on the image and only the selected region is sent", async ({ page }) => {
+  await withEmulatorAppCheck(page, signatureFunctions);
+  const photo = await sharp({ create: { width: 480, height: 360, channels: 3, background: "white" } }).jpeg().toBuffer();
+  const response = { json: { result: { items: [], ai: { enabled: true, agreed: false, noticeVersion: "fixture" } } } };
+  await page.route("**/listMySignatures", (route) => route.request().method() === "POST" ? route.fulfill(response) : route.continue());
+  await page.route("**/setMySignatureConsent", (route) => route.request().method() === "POST"
+    ? route.fulfill({ json: { result: { agreed: true, noticeVersion: "fixture" } } }) : route.continue());
+  let submittedPhoto: Buffer | undefined;
+  await page.route("**/extractMySignature", (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const request = route.request().postDataJSON().data;
+    if (request.mode === "start") submittedPhoto = Buffer.from(request.photoBase64, "base64");
+    return route.fulfill({ json: { result: { status: "failed", reason: "signature_extraction_unsuitable" } } });
+  });
+  await login(page, ACCOUNTS.leader);
+  await page.goto("/me");
+  const library = page.getByRole("region", { name: "내 서명" });
+  await library.getByRole("button", { name: "서명 추가", exact: true }).click();
+  await library.locator('input[aria-label="서명 사진첩"]').setInputFiles({ name: "synthetic.jpg", mimeType: "image/jpeg", buffer: photo });
+  const selection = library.getByRole("group", { name: "서명 영역 선택" });
+  await expect(selection.getByRole("slider")).toHaveCount(0);
+  const outline = selection.locator("polygon");
+  const initial = await outline.getAttribute("points");
+  const corner = selection.getByRole("button", { name: /^왼쪽 위 모서리/ });
+  await corner.focus();
+  await corner.press("ArrowRight");
+  await expect(outline).not.toHaveAttribute("points", initial!);
+
+  const extract = library.getByRole("button", { name: "AI로 서명 추출" });
+  await expect(extract).toBeDisabled();
+  await library.getByRole("checkbox", { name: /AI로 보내는 데 동의/ }).check();
+  await extract.click();
+  await expect(library.getByRole("alert")).toHaveText(/획에 여백/);
+  const sent = await sharp(submittedPhoto!).metadata();
+  expect(sent.width).toBeLessThan(480);
+  expect(sent.height).toBeLessThan(360);
 });

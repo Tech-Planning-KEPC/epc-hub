@@ -45,6 +45,18 @@ describe("signature images", () => {
     await expect(extractSignaturePixels(candidate, [10, 185, 650, 770])).rejects.toMatchObject({ details: { reason: "signature_extraction_unsuitable" } });
   });
 
+  it("keeps the signature on shadowed paper and leaves isolated outside specks out of the result", async () => {
+    const shading = '<defs><linearGradient id="paper"><stop stop-color="#eee"/><stop offset="1" stop-color="#696969"/></linearGradient></defs><rect width="480" height="360" fill="url(#paper)"/>';
+    const smallMarks = '<circle cx="38" cy="42" r="3"/><circle cx="415" cy="292" r="3"/>';
+    const candidate = await prepareSignaturePhoto(await png(mark + smallMarks, shading));
+    const { png: preview } = await extractSignaturePixels(candidate, [350, 185, 650, 770]);
+    const { data, info } = await sharp(preview).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const visible = data.filter((alpha, index) => index % 4 === 3 && alpha >= 32).length;
+    expect(visible).toBeGreaterThan(info.width * info.height * 0.02);
+    expect(visible).toBeLessThan(info.width * info.height * 0.2);
+    expect(data[3]).toBe(0);
+  });
+
   it("accepts one nullable integer box and drops malformed or overbroad model output", () => {
     expect(validSignatureBox([42, 82, 299, 751])).toBe(true);
     expect(validSignatureBox([-1, 82, 299, 751])).toBe(false);

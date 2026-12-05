@@ -7,7 +7,7 @@ const serviceAccount = (name: string) => {
 export const SIGNATURE_CALLER_SA = serviceAccount("epc-fn-signature");
 export const SIGNATURE_INFER_SA = serviceAccount("epc-fn-signature-ai");
 export const SIGNATURE_NOTICE_VERSION = "signature-ai-1";
-export const SIGNATURE_MODEL_VERSION = "signature-bounds-v1";
+export const SIGNATURE_MODEL_VERSION = "signature-bounds-v2";
 export const SIGNATURE_INFER_MAX_MS = 20_000;
 
 export function signatureFakeEnabled(): boolean {
