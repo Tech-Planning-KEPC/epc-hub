@@ -67,9 +67,9 @@ test("new registration: personal email code, chair approval, set-password link, 
   // On phones 등록 승인 sits inside the 위원회 tab menu (design 8.3.4-1).
   if (info.project.name === "phone") {
     await chair.getByRole("button", { name: "위원회" }).click();
-    await chair.getByRole("menuitem", { name: "등록 승인" }).click();
+    await chair.getByRole("menuitem", { name: "부장 등록 승인", exact: true }).click();
   } else {
-    await chair.getByRole("link", { name: "등록 승인" }).first().click();
+    await chair.getByRole("link", { name: "부장 등록 승인", exact: true }).first().click();
   }
   await expect(chair.getByRole("heading", { name: "등록 승인", level: 1 })).toBeVisible();
   const card = chair.locator(".card", { has: chair.getByRole("heading", { name: new RegExp(accountId) }) });

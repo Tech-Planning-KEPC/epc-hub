@@ -28,6 +28,7 @@ const D = {
   history: { to: PATHS.approverHistory, label: "청구 이력" },
   committee: { to: PATHS.committeeDepartments, label: "부장 결재 위임" },
   registrations: { to: PATHS.registrations, label: "등록 승인" },
+  chairRegistrations: { to: PATHS.registrations, label: "부장 등록 승인" },
   payments: { to: PATHS.financePayments, label: "수표 발송" },
   financeCodes: { to: PATHS.financeCodes, label: "항목 코드" },
   aliases: { to: PATHS.financeAliases, label: "상호 별칭" },
@@ -47,7 +48,7 @@ const D = {
 /** Desktop top menu: every destination of the role, in this order. */
 const TOP_MENU: Record<AccountType, Dest[]> = {
   dept: [D.queue, D.history, D.me],
-  chair: [D.queue, D.history, D.committee, D.registrations, D.me],
+  chair: [D.queue, D.history, D.committee, D.chairRegistrations, D.me],
   finance: [D.queue, D.payments, D.history, D.financeCodes, D.aliases, D.csv, D.audit, D.me],
   admin: [
     D.adminHome, D.queue, D.history, D.adminQueue, D.accounts, D.registrations, D.adminCodes, D.committee,
@@ -70,7 +71,7 @@ const TABS: Record<AccountType, Tab[]> = {
   chair: [
     { kind: "link", dest: D.queue, icon: "inbox" },
     { kind: "link", dest: D.history, icon: "list" },
-    { kind: "menu", label: "위원회", icon: "users", items: [D.registrations, D.committee] },
+    { kind: "menu", label: "위원회", icon: "users", items: [D.chairRegistrations, D.committee] },
     { kind: "link", dest: D.me, icon: "user" },
   ],
   finance: [
