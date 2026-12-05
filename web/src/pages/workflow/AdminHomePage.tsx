@@ -1,33 +1,54 @@
 // /admin — 관리자 홈 (design 13 모니터링, 8.2): counts that need attention, links to the admin screens, and the
 // claim-entry QR code (8.1). Counts come from existing reads: listAdminQueue, adminListMailJobs, users query.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { collection, getCountFromServer, query, where } from "firebase/firestore";
 import { PATHS } from "@shared/urls";
 import { StaffLayout } from "../../components/StaffLayout";
 import { call } from "../../lib/api";
 import { firestore } from "../../lib/firebaseFirestore";
-import { Icon, Notice, PageTitle, Skeleton, type IconName } from "../../ui";
+import { Button, Icon, Notice, PageTitle, Skeleton, type IconName } from "../../ui";
 import type { AdminQueueResult } from "./adminApi";
 import { SIGNATURE_SETTINGS_PATH } from "../signatures/api";
 
+const MAIL_COUNT_LIMIT = 200;
 
-interface Counts {
-  queue: number | null;
-  noHandler: number | null;
-  unregistered: number | null;
-  pendingApproval: number | null;
-  failedMail: number | null;
-  todaySent: number | null;
+const sources = {
+  queue: { label: "관리자 대기열", to: PATHS.adminQueue },
+  mail: { label: "메일 발송 실패", to: PATHS.adminMailJobs },
+  unregistered: { label: "미등록 계정", to: PATHS.adminAccounts },
+  pendingApproval: { label: "등록 승인 대기", to: PATHS.registrations },
+} as const;
+
+type Source = keyof typeof sources;
+type Count = { label: string; value: number; to: string; capped?: boolean };
+type Counters = { todos: Count[]; todaySent?: number };
+type Result = { phase: "loading" | "failed" } | { phase: "ready"; counts: Counters };
+const keys = Object.keys(sources) as Source[];
+
+async function fetchCounters(source: Source): Promise<Counters> {
+  if (source === "queue") {
+    const result = await call<AdminQueueResult>("listAdminQueue", {});
+    return { todos: [
+      { ...sources.queue, value: result.queue?.length ?? 0 },
+      { ...sources.queue, label: "처리자 없는 청구", value: result.noHandler?.length ?? 0 },
+    ] };
+  }
+  if (source === "mail") {
+    const result = await call<{ items: unknown[]; todaySent: number }>("adminListMailJobs", { status: "failed", limit: MAIL_COUNT_LIMIT });
+    return { todos: [{ ...sources.mail, value: result.items.length, capped: result.items.length >= MAIL_COUNT_LIMIT }], todaySent: result.todaySent };
+  }
+  const users = collection(firestore, "users");
+  const status = source === "unregistered" ? "unregistered" : "pending_approval";
+  const result = await getCountFromServer(query(users, where("status", "==", status)));
+  return { todos: [{ ...sources[source], value: result.data().count }] };
 }
 
-const EMPTY: Counts = { queue: null, noHandler: null, unregistered: null, pendingApproval: null, failedMail: null, todaySent: null };
-
 /** To-do card (8.3.4 ⑭): only shown when there is something to handle. */
-function Todo({ label, value, to }: { label: string; value: number; to: string }) {
+function Todo({ label, value, to, capped }: Count) {
   return (
     <Link to={to} className="adm-todo">
-      <span className="adm-todo-count">{value}</span>
+      <span className="adm-todo-count">{value}{capped ? "건 이상" : ""}</span>
       <span className="adm-todo-label">{label}</span>
       <Icon name="chevron-right" className="adm-todo-chevron" />
     </Link>
@@ -45,52 +66,73 @@ function Tile({ to, icon, label }: { to: string; icon: IconName; label: string }
 }
 
 export default function AdminHomePage() {
-  const [c, setC] = useState<Counts>(EMPTY);
-  const [errors, setErrors] = useState<string[]>([]);
+  const [results, setResults] = useState<Partial<Record<Source, Result>>>({});
+  const requests = useRef<Partial<Record<Source, symbol>>>({});
+
+  async function load(source: Source) {
+    const request = Symbol();
+    requests.current[source] = request;
+    setResults((previous) => ({ ...previous, [source]: { phase: "loading" } }));
+    try {
+      const counts = await fetchCounters(source);
+      if (requests.current[source] === request) {
+        setResults((previous) => ({ ...previous, [source]: { phase: "ready", counts } }));
+      }
+    } catch {
+      if (requests.current[source] === request) {
+        setResults((previous) => ({ ...previous, [source]: { phase: "failed" } }));
+      }
+    }
+  }
 
   useEffect(() => {
-    const fail = (what: string) => () => setErrors((e) => [...e, what]);
-    call<AdminQueueResult>("listAdminQueue", {})
-      .then((r) => setC((p) => ({ ...p, queue: r.queue?.length ?? 0, noHandler: r.noHandler?.length ?? 0 })))
-      .catch(fail("관리자 대기열"));
-    call<{ items: unknown[]; todaySent: number }>("adminListMailJobs", { status: "failed", limit: 200 })
-      .then((r) => setC((p) => ({ ...p, failedMail: r.items.length, todaySent: r.todaySent })))
-      .catch(fail("메일 발송"));
-    const users = collection(firestore, "users");
-    getCountFromServer(query(users, where("status", "==", "unregistered")))
-      .then((r) => setC((p) => ({ ...p, unregistered: r.data().count })))
-      .catch(fail("미등록 계정"));
-    getCountFromServer(query(users, where("status", "==", "pending_approval")))
-      .then((r) => setC((p) => ({ ...p, pendingApproval: r.data().count })))
-      .catch(fail("승인 대기 계정"));
+    for (const source of keys) void load(source);
+    return () => { requests.current = {}; };
   }, []);
 
-  // Loading until every count answered or failed (5 count sources; todaySent comes with failedMail).
-  const answered = [c.queue, c.unregistered, c.pendingApproval, c.failedMail].filter((v) => v !== null).length + errors.length;
-  const loading = answered < 4;
-  const todos = ([
-    { label: "등록 승인 대기", value: c.pendingApproval, to: PATHS.registrations },
-    { label: "관리자 대기열", value: c.queue, to: PATHS.adminQueue },
-    { label: "처리자 없는 청구", value: c.noHandler, to: PATHS.adminQueue },
-    { label: "메일 발송 실패", value: c.failedMail, to: PATHS.adminMailJobs },
-    { label: "미등록 계정", value: c.unregistered, to: PATHS.adminAccounts },
-  ] as { label: string; value: number | null; to: string }[]).filter((t): t is { label: string; value: number; to: string } => t.value !== null && t.value > 0);
+  const allReady = keys.every((source) => results[source]?.phase === "ready");
+  const todos = keys.flatMap((source) => {
+    const result = results[source];
+    return result?.phase === "ready" ? result.counts.todos.filter(({ value }) => value > 0) : [];
+  });
+  const todaySent = results.mail?.phase === "ready" ? results.mail.counts.todaySent : undefined;
 
   return (
     <StaffLayout allow={["admin"]}>
       <main className="page">
         <PageTitle>관리자 홈</PageTitle>
-        {errors.length > 0 && <Notice tone="error" className="adm-gap">불러오지 못한 항목: {errors.join(", ")}</Notice>}
-        {loading ? (
-          <Skeleton rows={2} variant="row" />
-        ) : todos.length > 0 ? (
-          <div className="adm-todos" aria-label="할 일">
-            {todos.map((t) => <Todo key={t.label} {...t} />)}
-          </div>
-        ) : (
-          <Notice tone="success" className="adm-gap">지금 처리할 일이 없습니다.</Notice>
-        )}
-        {c.todaySent !== null && <p className="muted adm-gap">오늘 보낸 메일 {c.todaySent}통</p>}
+        <section aria-label="처리할 일" className="stack">
+          {todos.length > 0 && (
+            <div className="adm-todos">
+              {todos.map((todo) => <Todo key={todo.label} {...todo} />)}
+            </div>
+          )}
+          {keys.map((source) => {
+            const result = results[source];
+            if (result?.phase === "ready") return null;
+            const entry = sources[source];
+            return result?.phase === "failed" ? (
+              <Notice key={source} tone="error" live>
+                <div className="stack">
+                  <p>{entry.label} 정보를 불러오지 못했습니다.</p>
+                  <div className="row">
+                    <Button onClick={() => void load(source)}>다시 시도</Button>
+                    <Link to={entry.to}>화면 열기</Link>
+                  </div>
+                </div>
+              </Notice>
+            ) : (
+              <div key={source} role="status" className="stack">
+                <p className="muted">{entry.label} 정보를 불러오는 중…</p>
+                <Skeleton rows={1} variant="row" />
+              </div>
+            );
+          })}
+          {allReady && todos.length === 0 && (
+            <Notice tone="success" className="adm-gap">지금 처리할 일이 없습니다.</Notice>
+          )}
+          {todaySent !== undefined && <p className="muted adm-gap">오늘 보낸 메일 {todaySent}통</p>}
+        </section>
 
         <h2 className="adm-section-title">관리 화면</h2>
         <nav className="adm-tiles" aria-label="관리 화면">

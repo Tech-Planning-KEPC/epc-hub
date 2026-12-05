@@ -18,23 +18,23 @@ import { FirebaseError } from "firebase/app";
 import { staffAuth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { callOn, clearStoredRequestId, messageOf, openSideSession, reasonOf, storedRequestId, type SideSession } from "./flows";
-import { Button, Field, Notice } from "../../ui";
+import { Button, Field, Notice, Sheet } from "../../ui";
 import "./accounts.css";
 
-export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose?: () => void }) {
-  useEffect(() => {
-    if (!onClose) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+export function Modal({ title, children, onClose, busy, destructive, initialFocusId, fallbackFocus }: {
+  title: string;
+  children: ReactNode;
+  onClose?: () => void;
+  busy?: boolean;
+  destructive?: boolean;
+  initialFocusId?: string;
+  fallbackFocus?: () => HTMLElement | null;
+}) {
   return (
-    <div className="ui-sheet-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
-      <div className="ui-sheet acct-modal" role="dialog" aria-modal="true" aria-label={title}>
-        <h2>{title}</h2>
-        {children}
-      </div>
-    </div>
+    <Sheet open title={title} onCancel={() => onClose?.()} busy={busy || !onClose} fallbackFocus={fallbackFocus}
+      footer={<></>} destructive={destructive} initialFocusId={initialFocusId}>
+      <div className="acct-modal">{children}</div>
+    </Sheet>
   );
 }
 
@@ -48,15 +48,25 @@ export function ErrorLine({ msg }: { msg: string | null }) {
 
 // ---------- re-auth ----------
 
-function ReauthDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
+function ReauthDialog({ onDone, onCancel, fallbackFocus }: {
+  onDone: () => void;
+  onCancel: () => void;
+  fallbackFocus: () => HTMLElement | null;
+}) {
   const [pw, setPw] = useState("");
   const [code, setCode] = useState("");
   const [resolver, setResolver] = useState<MultiFactorResolver | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  const codeInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (resolver) codeInput.current?.focus();
+  }, [resolver]);
+
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (busy || (resolver ? code.trim().length !== 6 : !pw)) return;
     const user = staffAuth().currentUser;
     if (!user?.email) return onCancel();
     setBusy(true);
@@ -78,21 +88,21 @@ function ReauthDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () =
   }
 
   return (
-    <Modal title="비밀번호 다시 입력" onClose={onCancel}>
+    <Modal title="비밀번호 다시 입력" onClose={onCancel} busy={busy} initialFocusId="reauth-pw" fallbackFocus={fallbackFocus}>
       <form onSubmit={submit}>
         <p className="muted">보안을 위해 비밀번호를 한 번 더 입력해 주세요. 5분 동안 유효합니다.</p>
         {!resolver ? (
-          <Field label="비밀번호">
-            <input id="reauth-pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />
+          <Field key="password" label="비밀번호">
+            <input id="reauth-pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} />
           </Field>
         ) : (
-          <Field label="인증 앱의 6자리 코드">
-            <input id="reauth-code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
+          <Field key="totp" label="인증 앱의 6자리 코드">
+            <input ref={codeInput} id="reauth-code" className="code-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
           </Field>
         )}
         <ErrorLine msg={err} />
         <div className="row">
-          <Button onClick={onCancel}>취소</Button>
+          <Button onClick={onCancel} disabled={busy}>취소</Button>
           <Button type="submit" variant="primary" block={false} disabled={busy || (!resolver ? !pw : code.trim().length !== 6)}>확인</Button>
         </div>
       </form>
@@ -102,18 +112,20 @@ function ReauthDialog({ onDone, onCancel }: { onDone: () => void; onCancel: () =
 
 /** Wrap a server call: on `reauth_required`, ask for the password (and TOTP for admins), then retry once. */
 export function useReauth() {
-  const [pending, setPending] = useState<{ resolve: () => void; reject: (e: Error) => void } | null>(null);
+  const [pending, setPending] = useState<{ resolve: () => void; reject: (e: Error) => void; trigger: HTMLElement | null } | null>(null);
   async function run<T>(fn: () => Promise<T>): Promise<T> {
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     try {
       return await fn();
     } catch (e) {
       if (reasonOf(e) !== "reauth_required") throw e;
-      await new Promise<void>((resolve, reject) => setPending({ resolve, reject }));
+      await new Promise<void>((resolve, reject) => setPending({ resolve, reject, trigger }));
       return fn();
     }
   }
   const dialog = pending ? (
     <ReauthDialog
+      fallbackFocus={() => pending.trigger}
       onDone={() => {
         pending.resolve();
         setPending(null);

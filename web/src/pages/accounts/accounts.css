@@ -3,8 +3,12 @@
 .acct-modal .row { justify-content: flex-end; }
 .acct-error { margin: var(--space-3) 0; }
 .secret-key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.05rem; letter-spacing: 0.08em; word-break: break-all; background: var(--color-bg); padding: var(--space-3); border-radius: var(--radius-thumb); }
-.acct-list .list-item { cursor: pointer; }
 .acct-list .list-item .row { justify-content: space-between; }
+.acct-list .list-item .btn.text { text-align: start; }
+.acct-list .list-item, .acct-targets { overflow-wrap: anywhere; }
+.acct-targets { margin: 0; padding-inline-start: 1.25rem; }
+.acct-targets li + li { margin-top: var(--space-2); }
+.acct-targets li > span { display: block; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; }
