@@ -4,7 +4,7 @@
 //     uploading (once per photo set). No consent call: the server runs in implicit mode (consent gen fixed to 0).
 //   - status checks at 2/4/8/16 s; 45 s after the first request they stop. When a pending answer carries retryAfter,
 //     one more status check at that time. Never a new paid start by itself after stale / failure.
-//   - Failures leave the fields as they are (empty), silently.
+//   - Returning to the page checks an existing run without starting another read. Failures leave the fields as they are.
 //   - Completed results wait while the user is reviewing or editing fields on that receipt.
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import { finishTiming, startTiming } from "../../../lib/performance";
@@ -52,6 +52,8 @@ export function useReceiptOcr(a: { draftId: string; available: boolean; editing:
   const timers = useRef(new Map<string, number[]>());
   const polls = useRef(new Map<string, { startedAt: number; attempt: number; finalCheck: boolean }>());
   const autoStarted = useRef(new Set<string>());
+  const requests = useRef(new Map<string, { id: string; attachment: string; sentAt: number }>());
+  const lostAnswers = useRef(new Set<string>());
 
   // Every auto-read change goes through ownDupResetAfter: a changed date/amount/merchant clears [계속 청구] (6.10 처리 흐름 6).
   const update = useCallback(
@@ -105,12 +107,19 @@ export function useReceiptOcr(a: { draftId: string; available: boolean; editing:
 
   async function send(rid: string, kind: "start" | "status") {
     const r = formRef.current.receipts.find((x) => x.receiptId === rid);
-    if (!r) return;
+    if (!r || (kind === "status" && document.visibilityState === "hidden")) return;
     const slotIds = slotIdsToRead(r);
-    if (!slotIds.length) return;
-    const reqId = newOcrRequestId("q");
+    if (!slotIds.length || r.files.some((file) => file.status === "uploading")) return;
+    const photoSet = fingerprintOf(r);
+    const attachment = `${photoSet}|${r.attachmentGeneration ?? 0}`;
     const nowMs = Date.now();
-    const sameFp = !!r.ocr && r.ocr.fp === fingerprintOf(r);
+    const active = requests.current.get(rid);
+    if (active?.attachment === attachment && nowMs - active.sentAt < POLL_STOP_MS) return;
+    if (kind === "status" && (deferred.current.has(rid) ||
+      (r.ocr?.fp === photoSet && ["ok", "partial", "unreadable", "failed", "discarded", "stale", "disabled", "limited", "expired"].includes(r.ocr.phase)))) return;
+    const reqId = newOcrRequestId("q");
+    requests.current.set(rid, { id: reqId, attachment, sentAt: nowMs });
+    const sameFp = !!r.ocr && r.ocr.fp === photoSet;
     const body =
       kind === "start"
         ? { mode: "start", draftId, slotIds, requestId: reqId, consentGen: 0 }
@@ -139,6 +148,7 @@ export function useReceiptOcr(a: { draftId: string; available: boolean; editing:
     try {
       const resp = await call<SuggestResponse>("suggestReceiptFields", body);
       if (!mounted.current) return;
+      if (current()) lostAnswers.current.delete(rid);
       if (resp.status === "pending") update(rid, (x) => applyResponse(x, resp));
       else applyOrHold((x) => applyResponse(x, resp));
       if (resp.status === "pending" && current()) scheduleNextPoll(rid, resp);
@@ -146,8 +156,12 @@ export function useReceiptOcr(a: { draftId: string; available: boolean; editing:
       if (!mounted.current || !current()) return;
       const reason = e instanceof ApiError ? e.reason : "network";
       // The answer may be lost: keep checking with status (the server finds the run); never a new start by itself.
-      if (LOST.has(reason.replace(/^functions\//, ""))) scheduleNextPoll(rid, null);
-      else applyOrHold((x) => applyCallError(x, reqId));
+      if (LOST.has(reason.replace(/^functions\//, ""))) {
+        lostAnswers.current.add(rid);
+        scheduleNextPoll(rid, null);
+      } else applyOrHold((x) => applyCallError(x, reqId));
+    } finally {
+      if (requests.current.get(rid)?.id === reqId) requests.current.delete(rid);
     }
   }
 
@@ -173,20 +187,49 @@ export function useReceiptOcr(a: { draftId: string; available: boolean; editing:
     };
   }, [flushDeferred]);
 
-  useEffect(() => {
-    const resumed = editing && !wasEditing.current;
-    wasEditing.current = editing;
-    if (!resumed || !available) return;
+  function recoverExistingReads() {
+    if (!available || !editingRef.current || document.visibilityState === "hidden") return;
+    // A completed response held during review or typing is newer than any extra status check.
     const waiting = new Set(deferred.current.keys());
     flushDeferred();
     for (const r of formRef.current.receipts) {
-      if (!waiting.has(r.receiptId) && r.ocr?.phase === "slow" && r.ocr.fp === fingerprintOf(r)) {
+      const ocr = r.ocr;
+      if (waiting.has(r.receiptId) || !ocr || !ocr.fp || ocr.fp !== fingerprintOf(r)) continue;
+      const tookTooLong = ocr.startedAt !== null && Date.now() - ocr.startedAt >= POLL_STOP_MS;
+      if (ocr.phase === "pending" || ocr.phase === "slow" ||
+        (ocr.phase === "reading" && (tookTooLong || lostAnswers.current.has(r.receiptId)))) {
         void send(r.receiptId, "status");
       }
     }
+  }
+
+  useEffect(() => {
+    const resumed = editing && !wasEditing.current;
+    wasEditing.current = editing;
+    if (resumed) recoverExistingReads();
     // A return to editing can check an existing run once; it never starts a fresh read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing, available, flushDeferred]);
+
+  useEffect(() => {
+    if (!available) return;
+    let pending = 0;
+    const onReturn = () => {
+      if (document.visibilityState === "hidden") return;
+      window.clearTimeout(pending);
+      pending = window.setTimeout(recoverExistingReads, 0);
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("pageshow", onReturn);
+    window.addEventListener("online", onReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("pageshow", onReturn);
+      window.removeEventListener("online", onReturn);
+      window.clearTimeout(pending);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftId, available, flushDeferred]);
 
   const fpKey = form.receipts.map((r) => `${r.receiptId}:${r.attachmentGeneration ?? 0}=${fingerprintOf(r)}${r.files.some((f) => f.status === "uploading") ? "+" : ""}`).join(",");
   useEffect(() => {
@@ -199,6 +242,7 @@ export function useReceiptOcr(a: { draftId: string; available: boolean; editing:
         polls.current.delete(r.receiptId);
         deferred.current.delete(r.receiptId);
         reads.current.delete(r.receiptId);
+        lostAnswers.current.delete(r.receiptId);
       });
       updateAll(syncPhotos);
     }

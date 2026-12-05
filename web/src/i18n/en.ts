@@ -254,6 +254,8 @@ export const en: Record<MsgKey, string> = {
   "rc.fileErr": "File {n}: {text}",
   "rc.uploadFailed": "Upload failed.",
   "rc.reading": "Reading receipt…",
+  "rc.readDelayed": "The receipt reading is still pending. You can fill in any empty fields.",
+  "rc.readIncomplete": "Please fill in any details we couldn't read.",
   "rc.date": "Receipt date",
   "rc.oldHint": "This receipt is over a year old.",
   "rc.amount": "Receipt amount ($)",

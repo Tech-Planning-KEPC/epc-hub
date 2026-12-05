@@ -254,6 +254,8 @@ export const ko = {
   "rc.fileErr": "파일 {n}: {text}",
   "rc.uploadFailed": "올리지 못했습니다.",
   "rc.reading": "영수증을 읽는 중…",
+  "rc.readDelayed": "읽기 결과가 아직 도착하지 않았습니다. 빈 칸은 직접 입력할 수 있습니다.",
+  "rc.readIncomplete": "자동으로 읽히지 않은 항목은 직접 입력해 주세요.",
   "rc.date": "영수증 날짜",
   "rc.oldHint": "1년 넘은 영수증입니다.",
   "rc.amount": "영수증 금액 ($)",

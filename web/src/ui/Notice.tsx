@@ -2,6 +2,7 @@
 // tone: info (blue), success (green), warn (yellow), error (red). `live` announces it when it appears.
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
+import { Spinner } from "./Spinner";
 
 export type NoticeTone = "info" | "success" | "warn" | "error";
 const ICON: Record<NoticeTone, IconName> = { info: "info", success: "check", warn: "alert", error: "alert" };
@@ -14,15 +15,16 @@ interface NoticeProps {
   action?: ReactNode;
   /** Announce on appearance: errors use role=alert, others role=status. */
   live?: boolean;
+  loading?: boolean;
   className?: string;
   id?: string;
 }
 
-export function Notice({ tone = "info", title, children, action, live, className, id }: NoticeProps) {
+export function Notice({ tone = "info", title, children, action, live, loading, className, id }: NoticeProps) {
   const role = live ? (tone === "error" ? "alert" : "status") : undefined;
   return (
     <div id={id} role={role} className={["ui-notice", tone, className ?? ""].filter(Boolean).join(" ")}>
-      <Icon name={ICON[tone]} />
+      {loading ? <Spinner /> : <Icon name={ICON[tone]} />}
       <div className="ui-notice-body">
         {title ? <div className="ui-notice-title">{title}</div> : null}
         {children}

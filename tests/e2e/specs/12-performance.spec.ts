@@ -130,3 +130,62 @@ test("a late OCR result preserves typed values and the review snapshot", async (
     releaseOcr.release();
   }
 });
+
+test("returning to the receipt form retrieves the pending OCR result without starting another read", async ({ page }) => {
+  await page.route("**/createDraft", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, result: { ...body.result, ocrAvailable: true } } });
+  });
+  const release = deferred();
+  const started = deferred();
+  let startCalls = 0;
+  let statusCalls = 0;
+  const date = pastDate(4);
+  await page.route("**/suggestReceiptFields", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const request = route.request().postDataJSON().data;
+    if (request.mode === "warm") return route.fulfill({ json: { result: { warm: true } } });
+    const run = { requestId: request.requestId, runRef: "fixture", runId: "fixture", canRetry: false, retryAfter: null };
+    if (request.mode === "start") {
+      startCalls++;
+      started.release();
+      await release.promise;
+      return route.fulfill({ json: { result: { ...run, status: "pending", totalCents: null, receiptDate: null, merchant: null } } });
+    }
+    statusCalls++;
+    return route.fulfill({ json: { result: { ...run, status: "ok", totalCents: 1648, receiptDate: date, merchant: "RETURNED RECEIPT" } } });
+  });
+
+  await startClaim(page, uniqueEmail("ocr-return"));
+  const card = receiptCard(page, 1);
+  try {
+    await attachFile(card, await receiptJpeg("ocr-return"));
+    await started.promise;
+    await page.clock.install();
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const response = page.waitForResponse(r => r.url().endsWith("/suggestReceiptFields") &&
+      r.request().method() === "POST" && r.request().postDataJSON().data.mode === "start");
+    release.release();
+    await (await response).finished();
+    await page.clock.fastForward(46_000);
+    await expect(card.getByPlaceholder("예: Costco")).toHaveValue("");
+    expect(statusCalls).toBe(0);
+
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect(card.getByPlaceholder("예: Costco")).toHaveValue("RETURNED RECEIPT");
+    await expect(card.getByPlaceholder("0.00").first()).toHaveValue("16.48");
+    await expect(card.locator('input[type="date"]')).toHaveValue(date);
+    expect(startCalls).toBe(1);
+    expect(statusCalls).toBe(1);
+  } finally {
+    release.release();
+  }
+});

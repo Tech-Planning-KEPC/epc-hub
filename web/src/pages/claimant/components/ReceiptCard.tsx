@@ -148,6 +148,9 @@ export function ReceiptCard(p: Props) {
   const errorOf = (field: string) => p.showErrors ? problems.find((x) => x.field === field)?.text : undefined;
   // The OCR status is informational. Users can edit the fields throughout reading.
   const busy = isOcrBusy(r, !!p.ocrHint);
+  const readIncomplete = !!p.ocrHint && !!r.ocr && !busy &&
+    ["slow", "error", "partial", "unreadable", "expired", "failed", "discarded", "stale", "disabled", "limited"].includes(r.ocr.phase) &&
+    (!r.receiptDate || !r.receiptAmount || (!r.noMerchant && !r.merchant));
   const receiptCents = parseDollarsToCents(r.receiptAmount);
   const claimed = claimedCents(r);
   const isPartial = receiptCents !== null && claimed > 0 && claimed < receiptCents;
@@ -473,6 +476,10 @@ export function ReceiptCard(p: Props) {
         <p className="ocr-busy" role="status">
           <Spinner /> {t("rc.reading")}
         </p>
+      )}
+
+      {readIncomplete && (
+        <p className="muted" role="status">{t(r.ocr?.phase === "slow" ? "rc.readDelayed" : "rc.readIncomplete")}</p>
       )}
 
       <div className="receipt-fields" data-reading={busy || undefined}>

@@ -38,7 +38,9 @@ test("returning claimants see the previous department and name before the form b
   try {
     await sendButton(page).click();
     await Promise.all([requested, eligible]);
-    await expect(page.getByRole("status")).toHaveText("기본 정보 조회 중.");
+    const loading = page.getByRole("status");
+    await expect(loading).toHaveText("기본 정보 조회 중.");
+    await expect(loading.locator(".ui-spinner")).toHaveCSS("animation-name", "ui-spin");
     await expect(page.locator("#cl-committee")).toHaveCount(0);
   } finally {
     release();

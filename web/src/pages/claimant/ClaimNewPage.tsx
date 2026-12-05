@@ -377,7 +377,7 @@ export default function ClaimNewPage() {
             />
           </>
         )}
-        {step === "preparing-form" && <Notice tone="info" live>{t("new.prefillLoading")}</Notice>}
+        {step === "preparing-form" && <Notice tone="info" live loading>{t("new.prefillLoading")}</Notice>}
         {draftId && step === "blocked" && <BlockedNotice draftId={draftId} />}
         {step === "form" && (formError || notice) && (
           <Notice id="claim-return-notice" tone={formError ? "error" : "warn"} live>{formError ?? (notice && t(notice))}</Notice>
