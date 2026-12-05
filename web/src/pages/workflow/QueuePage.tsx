@@ -62,6 +62,9 @@ export function QueueList({ activeId, title }: { activeId?: string; title?: bool
           )}
         </div>
       )}
+      {account.accountType === "finance" && tab === "check_pending" && (
+        <p className="muted">승인한 청구 내용을 확인하는 목록입니다. 수표 발송은 수표 메뉴에서 처리하세요.</p>
+      )}
       <ClaimList items={items} activeId={activeId} loading={loading} error={error}
         empty={account.accountType === "finance" && tab === "check_pending" ? "표시할 승인 청구서가 없습니다" : "결재할 청구가 없습니다"} />
     </div>

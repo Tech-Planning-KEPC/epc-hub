@@ -24,3 +24,10 @@
 .pay-summary-total strong { font-size: var(--font-section); }
 .pay-modal .row { justify-content: flex-end; }
 .pay-modal fieldset { border: 0; padding: 0; margin: 0 0 var(--field-gap); }
+.pay-mobile-jump { justify-content: space-between; margin-bottom: var(--space-3); }
+.pay-summary-total strong { font-variant-numeric: tabular-nums; }
+@media (min-width: 1024px) {
+  .pay-mobile-jump { display: none; }
+}
+.pay-action-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.pay-send h2 { scroll-margin-block-start: var(--space-6); }
