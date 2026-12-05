@@ -240,10 +240,23 @@ test("the signature photo preview and selected PNG contain only black and white"
   })).toEqual([0, 255]);
   const outline = selection.locator("polygon");
   const initial = await outline.getAttribute("points");
+  const handle = selection.locator("circle").first();
+  await handle.scrollIntoViewIfNeeded();
+  const handleBox = (await handle.boundingBox())!;
+  const photoBox = (await preview.boundingBox())!;
+  await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(photoBox.x + photoBox.width * 0.12, photoBox.y + photoBox.height * 0.15, { steps: 5 });
+  await page.mouse.up();
+  await expect(outline).not.toHaveAttribute("points", initial!);
   const corner = selection.getByRole("button", { name: /^왼쪽 위 모서리/ });
   await corner.focus();
   await corner.press("ArrowRight");
+  await corner.press("ArrowDown");
   await expect(outline).not.toHaveAttribute("points", initial!);
+  const [tl, tr, br, bl] = (await outline.getAttribute("points"))!.split(" ").map((point) => point.split(","));
+  expect([tl[1], tr[0], br[1], bl[0]]).toEqual([tr[1], br[0], bl[1], tl[0]]);
+  expect(br.join(",")).toBe(initial!.split(" ")[2]);
 
   const extract = library.getByRole("button", { name: "AI로 서명 추출" });
   await expect(extract).toBeDisabled();

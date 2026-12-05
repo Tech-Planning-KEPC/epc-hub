@@ -231,7 +231,7 @@ function SignatureEditor({ view, onClose, onSaved, onSaveUncertain, onConsent }:
     {mode === "photo" && photo && corners && <>
       <fieldset className="signature-selection" disabled={busy === "save"}>
         <legend ref={photoHeading} tabIndex={-1}>서명 영역 선택</legend>
-        <p className="muted">흑백 사진에서 네 모서리를 움직여 서명 전체와 약간의 여백을 골라 주세요.</p>
+        <p className="muted">흑백 사진에서 직사각형의 크기를 조절해 서명 전체와 약간의 여백을 골라 주세요.</p>
         <PhotoCornerEditor className="signature-corner-area" canvas={photo} quad={corners}
           label="흑백 서명 사진" outlineOnly disabled={busy === "save"}
           onChange={(next) => { invalidate(); setCorners(next); }} />

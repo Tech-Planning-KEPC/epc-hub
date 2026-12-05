@@ -28,6 +28,16 @@ test("scanner opens in the corner editor; next page from the album; tiles hidden
   await expect(dlg.getByRole("button", { name: "다시 고르기" })).toBeVisible();
   await dlg.getByRole("button", { name: "원래 사진 보기" }).click();
   await dlg.getByRole("button", { name: "모서리 보기" }).click();
+  const outline = dlg.locator("polygon");
+  const initial = await outline.getAttribute("points");
+  const corner = dlg.getByRole("button", { name: /^왼쪽 위 모서리/ });
+  await corner.focus();
+  await corner.press("ArrowRight");
+  await corner.press("ArrowDown");
+  await expect(outline).not.toHaveAttribute("points", initial!);
+  const [tl, tr, br, bl] = (await outline.getAttribute("points"))!.split(" ").map((point) => point.split(","));
+  expect([tl[1], tr[0], br[1], bl[0]]).toEqual([tr[1], br[0], bl[1], tl[0]]);
+  expect(br.join(",")).toBe(initial!.split(" ")[2]);
 
   // [다음 장 추가] from the album: a file chooser opens and the second page joins the same receipt.
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), dlg.getByRole("button", { name: "다음 장 추가" }).click()]);

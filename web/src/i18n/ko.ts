@@ -302,7 +302,7 @@ export const ko = {
   // ---- scanner ----
   "sc.reading": "사진을 읽는 중…",
   "sc.corners": "영수증 모서리를 찾는 중…",
-  "sc.noCorners": "모서리를 찾지 못했습니다. 네 모서리를 끌어 맞춰 주세요.",
+  "sc.noCorners": "영수증 영역을 찾지 못했습니다. 직사각형을 영수증 크기에 맞춰 주세요.",
   "sc.cropping": "자르는 중…",
   "sc.pages": "({n}/{max}장)",
   "sc.tip": "어두운 바탕 위에 펴 놓고 찍어 주세요.",

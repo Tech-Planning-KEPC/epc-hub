@@ -15,7 +15,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { trapTab } from "../../../ui/focus";
-import { fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
+import { enclosingRectangle, fullQuad, isConvexQuad, type Quad } from "../lib/scanGeometry";
 import { detectCorners, exportPage, loadSource, releaseSource, type ScanSource } from "../lib/scanImage";
 import { CanvasView, PhotoCornerEditor } from "../../../components/PhotoCornerEditor";
 import { finishTiming, startTiming } from "../../../lib/performance";
@@ -153,7 +153,7 @@ export default function Scanner(p: ScannerProps) {
       const detect = startTiming();
       const found = detectCorners(src);
       finishTiming("photo-corners", detect);
-      setCurrent({ src, quad: found ?? fullQuad(src.view.width, src.view.height), detected: !!found, file });
+      setCurrent({ src, quad: found ? enclosingRectangle(found) : fullQuad(src.view.width, src.view.height), detected: !!found, file });
       src = null; // canvas ownership transferred to curRef
       setView("adjust");
       setNote(found ? null : "sc.noCorners");

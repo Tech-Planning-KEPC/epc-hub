@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useT } from "../i18n";
-import { clampPt, dist, fitBox, isConvexQuad, type Quad } from "../pages/claimant/lib/scanGeometry";
+import { dist, fitBox, resizeRectangle, type Quad } from "../pages/claimant/lib/scanGeometry";
 
 export function CanvasView({ canvas, label, fill }: { canvas: HTMLCanvasElement; label: string; fill?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -21,7 +21,7 @@ export function CanvasView({ canvas, label, fill }: { canvas: HTMLCanvasElement;
 
 const HANDLE_R = 22; // px on screen (finger-sized)
 
-/** Four draggable corner handles over the photo. Coordinates are in view-canvas pixels. */
+/** Four handles that resize an axis-aligned photo crop. Coordinates are in view-canvas pixels. */
 export function PhotoCornerEditor({ canvas, quad, label, onChange, className, disabled, outlineOnly }: {
   canvas: HTMLCanvasElement;
   quad: Quad;
@@ -61,17 +61,14 @@ export function PhotoCornerEditor({ canvas, quad, label, onChange, className, di
   };
   const onMove = (e: ReactPointerEvent) => {
     if (disabled || drag.current === null) return;
-    const q = [...quad] as Quad;
-    q[drag.current] = clampPt(toView(e), w, h);
-    onChange(q);
+    onChange(resizeRectangle(quad, drag.current, toView(e), w, h));
   };
   const onUp = () => {
     drag.current = null;
   };
   const moveBy = (i: number, dx: number, dy: number) => {
-    const q = [...quad] as Quad;
-    q[i] = clampPt({ x: q[i].x + dx, y: q[i].y + dy }, w, h);
-    onChange(q);
+    const corner = quad[i];
+    onChange(resizeRectangle(quad, i, { x: corner.x + dx, y: corner.y + dy }, w, h));
   };
   const t = useT();
   const names = [t("sc.c0"), t("sc.c1"), t("sc.c2"), t("sc.c3")];
@@ -109,7 +106,7 @@ export function PhotoCornerEditor({ canvas, quad, label, onChange, className, di
         <polygon
           points={quad.map((c) => `${c.x},${c.y}`).join(" ")}
           fill={outlineOnly ? "none" : "rgba(80,160,255,0.15)"}
-          stroke={isConvexQuad(quad) ? "#4da3ff" : "#ff5a5a"}
+          stroke="#4da3ff"
           strokeWidth={Math.max(2, w / 250)}
         />
         {quad.map((c, i) => (

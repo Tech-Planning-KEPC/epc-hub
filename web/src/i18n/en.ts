@@ -302,7 +302,7 @@ export const en: Record<MsgKey, string> = {
   // ---- scanner ----
   "sc.reading": "Reading photo…",
   "sc.corners": "Finding the receipt's corners…",
-  "sc.noCorners": "Couldn't find the corners. Drag the four corners into place.",
+  "sc.noCorners": "Couldn't find the receipt area. Resize the rectangle to fit the receipt.",
   "sc.cropping": "Cropping…",
   "sc.pages": "({n}/{max} pages)",
   "sc.tip": "Lay it flat on a dark surface and take the photo.",

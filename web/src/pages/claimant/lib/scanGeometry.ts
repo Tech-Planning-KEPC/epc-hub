@@ -14,12 +14,31 @@ export interface Pt {
 /** Corners in order: top-left, top-right, bottom-right, bottom-left. */
 export type Quad = [Pt, Pt, Pt, Pt];
 
-export const fullQuad = (w: number, h: number): Quad => [
-  { x: 0, y: 0 },
-  { x: w, y: 0 },
-  { x: w, y: h },
-  { x: 0, y: h },
-];
+function rectangleQuad(left: number, top: number, right: number, bottom: number): Quad {
+  return [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }];
+}
+
+export const fullQuad = (w: number, h: number): Quad => rectangleQuad(0, 0, w, h);
+
+/** Axis-aligned crop that retains all four detected paper corners. */
+export function enclosingRectangle(corners: Quad): Quad {
+  const xs = corners.map(({ x }) => x);
+  const ys = corners.map(({ y }) => y);
+  return rectangleQuad(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
+}
+
+/** Resize a rectangular crop while anchoring the opposite corner. Stops at the image edge or minimum size. */
+export function resizeRectangle(crop: Quad, handle: number, target: Pt, width: number, height: number): Quad {
+  const opposite = crop[(handle + 2) % 4];
+  const point = clampPt(target, width, height);
+  const minWidth = Math.min(Math.ceil(width * 0.05), crop[2].x - crop[0].x);
+  const minHeight = Math.min(Math.ceil(height * 0.05), crop[2].y - crop[0].y);
+  const left = handle === 0 || handle === 3;
+  const top = handle === 0 || handle === 1;
+  const x = left ? Math.min(point.x, opposite.x - minWidth) : Math.max(point.x, opposite.x + minWidth);
+  const y = top ? Math.min(point.y, opposite.y - minHeight) : Math.max(point.y, opposite.y + minHeight);
+  return rectangleQuad(left ? x : opposite.x, top ? y : opposite.y, left ? opposite.x : x, top ? opposite.y : y);
+}
 
 export const dist = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
 

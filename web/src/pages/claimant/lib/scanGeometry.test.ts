@@ -5,8 +5,10 @@ import {
   applyHomography,
   convexHull,
   detectQuad,
+  enclosingRectangle,
   fitBox,
   fullQuad,
+  resizeRectangle,
   homography,
   isConvexQuad,
   largestQuad,
@@ -224,5 +226,25 @@ describe("corner editor box (fitBox)", () => {
     expect(wide.height).toBeCloseTo(600);
     expect(wide.width).toBeCloseTo(800);
     expect(fitBox(0, 600, 1000, 750)).toEqual({ width: 0, height: 0 });
+  });
+});
+
+describe("rectangular photo crops", () => {
+  const crop = enclosingRectangle([{ x: 10, y: 20 }, { x: 90, y: 12 }, { x: 80, y: 76 }, { x: 15, y: 80 }]);
+
+  it("encloses a skewed detected receipt without clipping any corner", () => {
+    expect(crop).toEqual([{ x: 10, y: 12 }, { x: 90, y: 12 }, { x: 90, y: 80 }, { x: 10, y: 80 }]);
+  });
+
+  it.each([0, 1, 2, 3])("anchors the opposite corner when dragging corner %s", (handle) => {
+    const [tl, tr, br, bl] = resizeRectangle(crop, handle, { x: 45, y: 42 }, 100, 90);
+    expect([tl, tr, br, bl][handle]).toEqual({ x: 45, y: 42 });
+    expect([tl, tr, br, bl][(handle + 2) % 4]).toEqual(crop[(handle + 2) % 4]);
+    expect([tl.y, br.x, bl.y, tl.x]).toEqual([tr.y, tr.x, br.y, bl.x]);
+  });
+
+  it("stops at the frame edges and keeps a nonzero crop when a corner crosses its opposite", () => {
+    expect(resizeRectangle(crop, 0, { x: -4, y: -8 }, 100, 90)[0]).toEqual({ x: 0, y: 0 });
+    expect(resizeRectangle(crop, 2, { x: -4, y: -8 }, 100, 90)[2]).toEqual({ x: 15, y: 17 });
   });
 });
