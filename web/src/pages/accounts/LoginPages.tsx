@@ -2,7 +2,7 @@
 // Step 1 takes only the login id (account email or the registered personal email). getLoginStage answers:
 //   password -> password field (TOTP for admins), register -> the registration form, pending -> "검토 중".
 import { useState, type FormEvent } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   browserLocalPersistence,
   browserSessionPersistence,
@@ -20,7 +20,7 @@ import { staffAuth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { isSessionConnectionError, useSession } from "../../lib/session";
 import { finishTiming, markLoginStart, startTiming } from "../../lib/performance";
-import { AppHeader, Button, Field, Icon, InlineField, Notice } from "../../ui";
+import { AppHeader, Button, Field, Icon, InlineField, Notice, Spinner } from "../../ui";
 import { ErrorLine } from "./components";
 import { StaffKakaoNotice } from "./KakaoNotice";
 import { messageOf, reasonOf, type LoginStage } from "./flows";
@@ -33,7 +33,7 @@ const LOGIN_ID_PLACEHOLDER = "예: tech-planning+new-life-evangelism@kepc.org";
 export function LoginPage() {
   const nav = useNavigate();
   const loc = useLocation() as { state?: { from?: string; notice?: string } };
-  const { finishLogin } = useSession();
+  const { finishLogin, loading, user, account, mustChange } = useSession();
   const [id, setId] = useState("");
   const [stage, setStage] = useState<LoginStage | null>(null);
   const [pw, setPw] = useState("");
@@ -128,6 +128,14 @@ export function LoginPage() {
     setResolver(null);
     setCode("");
     setErr(null);
+  }
+
+  // Already signed in on this device (e.g. 처음 화면 → 담당자 로그인): go straight to the staff screen.
+  // Only before the form is used, so finish() keeps handling the must-change and login-mail steps of a new login.
+  const untouched = !stage && !busy && !resolver;
+  if (untouched && !mustChange) {
+    if (account && user && !user.isAnonymous) return <Navigate to={loc.state?.from ?? PATHS.approverQueue} replace />;
+    if (loading) return <main className="page narrow auth-page"><Spinner /> 불러오는 중…</main>;
   }
 
   const idLocked = !!stage;
