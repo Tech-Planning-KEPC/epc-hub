@@ -2,10 +2,9 @@
 // 주소 → 코드 → 새 비밀번호 두 번. 요청 결과는 계정이 있든 없든 같은 문구다. 증명은 이 화면의 메모리에만 둔다.
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { signOut } from "firebase/auth";
+import { staffSignOut } from "../../lib/remember/staffAuthOps";
 import { useAnonymousAccountSession } from "./AnonymousAccountSession";
 import { PATHS } from "@shared/urls";
-import { staffAuth } from "../../lib/firebase";
 import { call } from "../../lib/api";
 import { ErrorLine } from "./components";
 import { messageOf, reasonOf } from "./flows";
@@ -81,7 +80,7 @@ export function PasswordSelfResetPage() {
     if (pw !== pw2) return setErr("두 비밀번호가 서로 다릅니다.");
     void act(async () => {
       await call("completeSelfPasswordReset", { proof: step.proof, newPassword: pw });
-      await signOut(staffAuth()).catch(() => undefined);
+      await staffSignOut().catch(() => undefined);
       nav(PATHS.login, { replace: true, state: { notice: "비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요." } });
     });
   };

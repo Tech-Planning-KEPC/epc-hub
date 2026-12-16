@@ -34,6 +34,11 @@
 .auth-links a { display: inline-flex; align-items: center; min-height: var(--touch-min); }
 .auth-sub { font-size: var(--font-section); margin: var(--space-6) 0 var(--space-3); }
 .auth-keep { font-size: var(--font-secondary); margin-bottom: var(--space-4); }
+/* 9.10.2 A: the remember box, its note and the last-day field. */
+.auth-keep:has(+ .auth-keep-note) { margin-bottom: var(--space-1); }
+.auth-keep-note { font-size: var(--font-secondary); margin: 0 0 var(--space-4); }
+.remember-card .remember-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); }
+.remember-card .remember-row + .remember-row { border-top: 1px solid var(--color-line); padding-top: var(--space-3); margin-top: var(--space-3); }
 .auth-page .acct-error { margin: 0 0 var(--space-4); }
 .acct-card-title { margin: 0 0 var(--section-title-gap); font-size: var(--font-section); }
 .acct-submit { margin-top: var(--space-4); }

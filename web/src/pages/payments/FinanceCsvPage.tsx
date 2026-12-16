@@ -1,13 +1,6 @@
 // /finance/csv: 월별 지출 CSV와 미처리 CSV (design 12.2). Requires re-auth within 5 minutes (10.4).
 import { useState } from "react";
-import {
-  EmailAuthProvider,
-  getMultiFactorResolver,
-  reauthenticateWithCredential,
-  TotpMultiFactorGenerator,
-  type MultiFactorError,
-  type MultiFactorResolver,
-} from "firebase/auth";
+import { staffReauth, type ReauthStep } from "../../lib/remember/staffAuthOps";
 import { pacificDate } from "@shared/time";
 import { StaffLayout } from "../../components/StaffLayout";
 import { staffAuth } from "../../lib/firebase";
@@ -94,7 +87,7 @@ export default function FinanceCsvPage() {
 function Reauth({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
-  const [resolver, setResolver] = useState<MultiFactorResolver | null>(null);
+  const [resolver, setResolver] = useState<Extract<ReauthStep, { kind: "mfa" }> | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,21 +97,19 @@ function Reauth({ onDone, onCancel }: { onDone: () => void; onCancel: () => void
     setBusy(true);
     setError(null);
     try {
+      // 9.10.2 E: the re-auth runs on a prepared auth and moves in under the lock (other tabs follow).
       if (resolver) {
-        const hint = resolver.hints.find((h) => h.factorId === TotpMultiFactorGenerator.FACTOR_ID) ?? resolver.hints[0];
-        await resolver.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(hint.uid, code.trim()));
+        await resolver.finish(code);
       } else {
-        await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password));
+        const step = await staffReauth(password);
+        if (step.kind === "mfa") {
+          setResolver(step);
+          return;
+        }
       }
-      await user.getIdToken(true);
       onDone();
-    } catch (e) {
-      const err = e as { code?: string };
-      if (err.code === "auth/multi-factor-auth-required") {
-        setResolver(getMultiFactorResolver(staffAuth(), e as MultiFactorError));
-      } else {
-        setError(resolver ? "인증 코드가 맞지 않습니다." : "비밀번호가 맞지 않습니다.");
-      }
+    } catch {
+      setError(resolver ? "인증 코드가 맞지 않습니다." : "비밀번호가 맞지 않습니다.");
     } finally {
       setBusy(false);
     }

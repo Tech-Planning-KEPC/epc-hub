@@ -2,11 +2,10 @@
 // /register/complete, /password/forgot, /password/complete (9.5, 9.7, 9.11).
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
-import { signOut } from "firebase/auth";
+import { staffSignOut } from "../../lib/remember/staffAuthOps";
 import { useAnonymousAccountSession } from "./AnonymousAccountSession";
 import { PATHS } from "@shared/urls";
 import { normalizeUsPhone } from "@shared/phone";
-import { staffAuth } from "../../lib/firebase";
 import { ApiError, call } from "../../lib/api";
 import { ErrorLine, NewPasswordFlow, type FlowResult } from "./components";
 import { conflictText, messageOf, scopeOf, takeHashToken, type PublicConflict } from "./flows";
@@ -96,7 +95,7 @@ export function RegistrationForm({ loginId, onBack }: { loginId: string; onBack:
     setErr(null);
     try {
       await call("submitRegistration", { checkId, name: name.trim(), memberNo: memberNo.trim(), phone });
-      await signOut(staffAuth()).catch(() => undefined);
+      await staffSignOut().catch(() => undefined);
       setStep("done");
     } catch (ex) {
       const c = ex instanceof ApiError && ex.reason === "email_taken" ? ((ex.details as { conflict?: PublicConflict } | undefined)?.conflict ?? null) : null;
@@ -276,7 +275,7 @@ function LinkCompletePage({ title, storageKey, fn, intro }: { title: string; sto
           openAssignments={done.openAssignments}
           onLogin={() => {
             sessionStorage.removeItem(storageKey);
-            void signOut(staffAuth()).finally(() => nav(PATHS.login, { replace: true }));
+            void staffSignOut().finally(() => nav(PATHS.login, { replace: true }));
           }}
         />
       ) : (

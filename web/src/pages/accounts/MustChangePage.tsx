@@ -2,9 +2,8 @@
 // A mustChange login can only do this. In production one holder proof is needed: a code to the registered login
 // personal email, or the transfer code the admin handed over. With PASSWORD_FORCE_CHANGE=off (dev) the change is
 // optional and [나중에] goes on to the normal screens.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
-import { signOut } from "firebase/auth";
 import { PATHS } from "@shared/urls";
 import { staffAuth } from "../../lib/firebase";
 import { call } from "../../lib/api";
@@ -12,6 +11,10 @@ import { useSession } from "../../lib/session";
 import { MUST_CHANGE_LATER_KEY } from "../../components/StaffLayout";
 import { ErrorLine, NewPasswordFlow, useReauth, type FlowResult } from "./components";
 import { fmtTime, messageOf } from "./flows";
+import { d7TabMarkerValid, readD7 } from "../../lib/remember/d7";
+import { staffSignOut } from "../../lib/remember/staffAuthOps";
+import { completeD7, D7RecoveryScreen, startD7Change } from "./D7Recovery";
+import type { RememberChoice } from "./LoginPages";
 import { AppHeader, Button, ChoiceTiles, Field, InlineField, Notice, Spinner } from "../../ui";
 
 interface Info {
@@ -31,8 +34,8 @@ const CHANGED_NOTICE = "비밀번호를 바꿨습니다. 새 비밀번호로 로
 
 export function MustChangePage() {
   const nav = useNavigate();
-  const loc = useLocation() as { state?: { from?: string } };
-  const { loading, user, logout } = useSession();
+  const loc = useLocation() as { state?: { from?: string; remember?: RememberChoice; loginId?: string } };
+  const { loading, user, logout, account, finishLogin, rememberCtx, recheck } = useSession();
   const { run, dialog } = useReauth();
   const [info, setInfo] = useState<Info | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -42,6 +45,7 @@ export function MustChangePage() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [changed, setChanged] = useState(false);
+  const typedRef = useRef("");
 
   useEffect(() => {
     if (loading || !user || user.isAnonymous) return;
@@ -61,6 +65,7 @@ export function MustChangePage() {
     );
   }
   // After a finished change the sign-out re-renders this page first: go to login WITH the notice.
+  if ((!user || user.isAnonymous) && d7TabMarkerValid()) return <D7RecoveryScreen />;
   if (!user || user.isAnonymous) return <Navigate to={PATHS.login} replace state={changed ? { notice: CHANGED_NOTICE } : undefined} />;
 
   const needProof = !!info?.mustChange;
@@ -81,7 +86,28 @@ export function MustChangePage() {
 
   async function start(requestId: string, newPassword: string) {
     const proof = needProof && kind ? { kind, code: code.trim() } : undefined;
-    return run(() => call<FlowResult>("changePassword", { requestId, newPassword, proof }));
+    typedRef.current = newPassword;
+    // 9.10.2 A/D7: the login screen's check and date carry over; the new uid login keeps that persistence.
+    const carried = loc.state?.remember ? { lastDay: loc.state.remember.lastDay, persistence: loc.state.remember.persistence } : undefined;
+    return startD7Change({
+      uid: staffAuth().currentUser?.uid ?? "", accountId: account?.accountId ?? info?.accountId ?? "", requestId,
+      loginId: loc.state?.loginId ?? null, carried, recheck,
+      send: (recoveryHash) => run(() => call<FlowResult>("changePassword", { requestId, newPassword, proof, recoveryHash })),
+    });
+  }
+
+  async function done() {
+    setChanged(true);
+    try {
+      sessionStorage.removeItem(MUST_CHANGE_LATER_KEY);
+    } catch {
+      /* ignore */
+    }
+    const m = readD7();
+    const r = m ? await completeD7(m, typedRef.current, { finishLogin, rememberCtx }) : (await staffSignOut(), "login" as const);
+    typedRef.current = "";
+    if (r === "in") nav(PATHS.approverQueue, { replace: true });
+    else nav(PATHS.login, { replace: true, state: { notice: CHANGED_NOTICE } });
   }
 
   function later() {
@@ -170,17 +196,7 @@ export function MustChangePage() {
               submitLabel="비밀번호 바꾸기"
               persistKey="mustChange"
               scope={staffAuth().currentUser?.uid ?? ""}
-              onDone={() => {
-                setChanged(true);
-                void signOut(staffAuth()).finally(() => {
-                  try {
-                    sessionStorage.removeItem(MUST_CHANGE_LATER_KEY);
-                  } catch {
-                    /* ignore */
-                  }
-                  nav(PATHS.login, { replace: true, state: { notice: CHANGED_NOTICE } });
-                });
-              }}
+              onDone={() => void done()}
             />
           ) : (
             <p className="muted">본인 확인 코드를 넣으면 새 비밀번호를 정할 수 있습니다.</p>

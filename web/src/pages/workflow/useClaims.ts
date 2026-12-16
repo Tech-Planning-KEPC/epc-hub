@@ -18,6 +18,7 @@ import {
 import { firestore } from "../../lib/firebaseFirestore";
 import type { ClaimStatus } from "@shared/constants";
 import type { WorkflowClaim } from "./format";
+import { useOptionalSession } from "../../lib/session";
 
 export type ListSpec =
   | { kind: "assigned"; accountId: string }
@@ -32,6 +33,10 @@ export function useClaimList(spec: ListSpec | null, max = 100) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const key = specKey(spec);
+  // 9.10.2 E 2: a refused staff subscription veils the screen and asks the server (logout or reopen).
+  const session = useOptionalSession();
+  const reportDenied = useRef(session?.reportDenied);
+  reportDenied.current = session?.reportDenied;
   useEffect(() => {
     if (!spec) {
       setItems([]);
@@ -51,13 +56,14 @@ export function useClaimList(spec: ListSpec | null, max = 100) {
         setError(null);
         setLoading(false);
       },
-      () => {
+      (e) => {
         setError("목록을 불러오지 못했습니다.");
         setLoading(false);
+        if (e.code === "permission-denied") reportDenied.current?.();
       },
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, max]);
+  }, [key, max, session?.subEpoch]);
   return { items, loading, error };
 }
 

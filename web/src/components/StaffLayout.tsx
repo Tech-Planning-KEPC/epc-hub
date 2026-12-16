@@ -8,9 +8,17 @@
 // ResizeObserver + document.fonts.ready); 1100px is only the first guess before measuring.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { NavLink, Navigate, useLocation } from "react-router-dom";
+import { createPortal } from "react-dom";
 import type { AccountType } from "@shared/constants";
 import { PATHS } from "@shared/urls";
-import { useSession } from "../lib/session";
+import { useSession, type Veil } from "../lib/session";
+import { ApiError } from "../lib/api";
+import { chosenLastDay, registerDevice } from "../lib/remember/device";
+import { RM } from "../lib/remember/messages";
+import { setRememberNotice, useRememberNotice } from "../lib/remember/notices";
+import { d7TabMarkerValid } from "../lib/remember/d7";
+import { useReauth } from "../pages/accounts/components";
+import { D7RecoveryScreen } from "../pages/accounts/D7Recovery";
 import { markStaffScreen } from "../lib/performance";
 import { LangScope } from "../i18n";
 import {
@@ -190,7 +198,7 @@ export function StaffLayout(props: { allow?: AccountType[]; children: ReactNode 
 }
 
 function StaffShell({ allow, children }: { allow?: AccountType[]; children: ReactNode }) {
-  const { loading, account, mustChange, retryable, refresh, logout } = useSession();
+  const { loading, account, mustChange, retryable, refresh, logout, veil, recheck } = useSession();
   const loc = useLocation();
   const keyboardOpen = useKeyboardOpen();
   const top = useCollapsedMenu(!loading && !!account);
@@ -209,6 +217,8 @@ function StaffShell({ allow, children }: { allow?: AccountType[]; children: Reac
   }
   // 9.14.10 A: an admin-set password must be changed first (dev: offered once per tab, [나중에] skips it).
   if (mustChange || (account?.adminSetPassword && !mustChangeLater())) return <Navigate to={PATHS.passwordMustChange} replace state={{ from: loc.pathname }} />;
+  // 9.10.2 D7: while the tab marker is valid the tab stays on the change / completion screen, even without a login.
+  if (!account && d7TabMarkerValid()) return <D7RecoveryScreen />;
   if (!account) return <Navigate to={PATHS.login} replace state={{ from: loc.pathname }} />;
 
   const type = account.accountType;
@@ -293,7 +303,87 @@ function StaffShell({ allow, children }: { allow?: AccountType[]; children: Reac
           ),
         )}
       </nav>
+      <RememberStatus />
       {allow && !allow.includes(type) ? <main className="page">이 화면을 볼 권한이 없습니다.</main> : children}
+      {veil && <SessionVeil veil={veil} onRetry={() => void recheck()} />}
     </div>
+  );
+}
+
+/**
+ * E 2·3: "로그인을 확인하는 중…" over the staff screen. The screen is covered, not removed: everything else in the
+ * page (the app root and portaled sheets) becomes inert, so open sheets, inputs and request keys stay as they are;
+ * focus goes back where it was when the veil lifts.
+ */
+function SessionVeil({ veil, onRetry }: { veil: NonNullable<Veil>; onRetry: () => void }) {
+  const self = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const made: Element[] = [];
+    for (const el of Array.from(document.body.children)) {
+      if (el === self.current || el.hasAttribute("inert")) continue;
+      el.setAttribute("inert", "");
+      made.push(el);
+    }
+    return () => {
+      made.forEach((el) => el.removeAttribute("inert"));
+      before?.focus?.();
+    };
+  }, []);
+  return createPortal(
+    <div className="session-veil" ref={self}>
+      <div className="session-veil-card card" aria-live="polite">
+        {veil.kind === "checking" ? (
+          <p><Spinner /> {RM.checkingLogin}</p>
+        ) : (
+          <>
+            <p>{veil.text}</p>
+            {veil.kind === "stale" ? (
+              <Button variant="primary" onClick={() => window.location.reload()}>새로고침</Button>
+            ) : (
+              <Button variant="primary" onClick={onRetry}>다시 시도</Button>
+            )}
+          </>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** 9.10.2 A "기억 상태 안내": one line under the top bar (role=status); a confirmed failure offers [다시 시도]. */
+function RememberStatus() {
+  const n = useRememberNotice();
+  const { rememberCtx, refresh } = useSession();
+  const { run, dialog } = useReauth();
+  const [busy, setBusy] = useState(false);
+  if (!n) return dialog;
+  async function retry() {
+    setBusy(true);
+    try {
+      await run(async () => {
+        await refresh(); // the session (auth_time) of the current token, also right after a re-auth
+        const ctx = rememberCtx();
+        // D1 needs a login within 5 minutes: ask for the password first when it is older.
+        if (!ctx || Date.now() / 1000 - ctx.authTime > 290) throw new ApiError("failed-precondition", "reauth_required", "");
+        const day = chosenLastDay(ctx.uid);
+        if (!day) return setRememberNotice(null);
+        await registerDevice(ctx, day);
+      }).catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      {dialog}
+      <div className="remember-status no-print" role="status">
+        <Notice tone={n.checking ? "info" : n.retry ? "warn" : "info"} loading={n.checking}
+          action={n.retry ? <Button variant="text" busy={busy} onClick={() => void retry()}>다시 시도</Button>
+            : !n.checking ? <Button variant="text" onClick={() => setRememberNotice(null)}>닫기</Button> : undefined}>
+          {n.text}
+        </Notice>
+      </div>
+    </>
   );
 }

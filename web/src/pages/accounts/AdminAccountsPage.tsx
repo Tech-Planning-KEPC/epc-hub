@@ -8,6 +8,8 @@ import { ACCOUNT_TYPE_TEXT, STATUS_BADGE, STATUS_TEXT, fmtTime, messageOf, newRe
 import { accountSelection, mergeResetResults, resumableReset, type ResetRow } from "./accountBulk";
 import { parseLoginIdCsv } from "./loginIdCsv";
 import { Button, Field, FilterGrid, Menu, Notice } from "../../ui";
+import { useSession } from "../../lib/session";
+import { EndSessionsModal } from "./EndSessionsModal";
 
 interface AccountRow {
   accountId: string;
@@ -1035,6 +1037,9 @@ export function AdminAccountsPage() {
   const [resetResults, setResetResults] = useState<ResetRow[] | null>(null);
   const [loginIdResults, setLoginIdResults] = useState<BulkRowResult[] | null>(null);
   const [detailKey, setDetailKey] = useState(0);
+  // 9.10.2 D6: [모든 기기 로그아웃] (hidden while the remember switch is off; never the own account).
+  const { account: me, rememberSwitch } = useSession();
+  const [endSessions, setEndSessions] = useState<AccountRow | null>(null);
 
   const load = () =>
     call<{ accounts: AccountRow[] }>("adminListAccounts")
@@ -1201,6 +1206,10 @@ export function AdminAccountsPage() {
                           { label: "비밀번호 변경", disabled: !canSetPassword(r), onSelect: () => openBulk("setPw", [r.accountId]) },
                           { label: "기본 비밀번호로 변경", disabled: !canSetPassword(r), onSelect: () => openBulk("setDefault", [r.accountId]) },
                           { label: "초기화", danger: true, disabled: r.status === "closed", onSelect: () => openBulk("reset", [r.accountId]) },
+                          ...(rememberSwitch !== "off" ? [{
+                            label: "모든 기기 로그아웃", danger: true, disabled: !r.hasLogin || r.accountId === me?.accountId,
+                            onSelect: () => setEndSessions(r),
+                          }] : []),
                         ]}
                       />
                     </span>
@@ -1229,6 +1238,9 @@ export function AdminAccountsPage() {
           </div>
         </div>
       </main>
+      {endSessions && (
+        <EndSessionsModal accountId={endSessions.accountId} label={endSessions.label} onClose={() => setEndSessions(null)} onDone={() => void load()} />
+      )}
       {modal === "create" && <CreateAccountModal onClose={() => setModal(null)} onCreated={() => void load()} />}
       {modal === "bulkLoginId" && (
         <BulkLoginIdModal

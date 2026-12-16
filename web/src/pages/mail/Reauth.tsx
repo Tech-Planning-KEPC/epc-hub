@@ -2,29 +2,22 @@
 // Usage: const reauth = useReauth(); await reauth.run(() => call(...)) — retries once after re-auth when the
 // server answers reason "reauth_required".
 import { useRef, useState, type ReactNode } from "react";
-import {
-  EmailAuthProvider,
-  getMultiFactorResolver,
-  reauthenticateWithCredential,
-  TotpMultiFactorGenerator,
-  type MultiFactorError,
-} from "firebase/auth";
 import { staffAuth } from "../../lib/firebase";
+import { staffReauth } from "../../lib/remember/staffAuthOps";
 import { ApiError } from "../../lib/api";
 
 async function reauthenticate(password: string, code: string) {
   const user = staffAuth().currentUser;
   if (!user?.email) throw new Error("로그인이 필요합니다.");
-  try {
-    await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password));
-  } catch (e) {
-    if ((e as { code?: string }).code !== "auth/multi-factor-auth-required") throw e;
-    const resolver = getMultiFactorResolver(staffAuth(), e as MultiFactorError);
-    const hint = resolver.hints.find((h) => h.factorId === TotpMultiFactorGenerator.FACTOR_ID);
-    if (!hint) throw new Error("2단계 인증 정보가 없습니다.");
-    await resolver.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(hint.uid, code.trim()));
+  // 9.10.2 E: prepared auth + move under the lock (other tabs follow epcStaffAuth).
+  const step = await staffReauth(password);
+  if (step.kind === "mfa") {
+    if (code.trim().length !== 6) {
+      await step.cancel();
+      throw Object.assign(new Error("인증 코드가 맞지 않습니다."), { code: "auth/invalid-verification-code" });
+    }
+    await step.finish(code);
   }
-  await staffAuth().currentUser?.getIdToken(true);
 }
 
 function authErrorText(e: unknown): string {

@@ -16,6 +16,8 @@ import {
 } from "firebase/auth";
 import { FirebaseError } from "firebase/app";
 import { staffAuth } from "../../lib/firebase";
+import { staffReauth, type ReauthStep } from "../../lib/remember/staffAuthOps";
+import { d7MarkerValidFor, d7TabMarkerValid } from "../../lib/remember/d7";
 import { call } from "../../lib/api";
 import { callOn, clearStoredRequestId, messageOf, openSideSession, reasonOf, storedRequestId, type SideSession } from "./flows";
 import { Button, Field, Notice, Sheet } from "../../ui";
@@ -55,9 +57,12 @@ function ReauthDialog({ onDone, onCancel, fallbackFocus }: {
 }) {
   const [pw, setPw] = useState("");
   const [code, setCode] = useState("");
-  const [resolver, setResolver] = useState<MultiFactorResolver | null>(null);
+  const [resolver, setResolver] = useState<Extract<ReauthStep, { kind: "mfa" }> | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  useEffect(() => () => void resolver?.cancel(), [resolver]);
+  // 9.10.2 D7: another tab is changing this login's password; a re-auth here may cancel it.
+  const d7Elsewhere = !d7TabMarkerValid() && d7MarkerValidFor(staffAuth().currentUser?.uid ?? "");
 
   const codeInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -72,16 +77,19 @@ function ReauthDialog({ onDone, onCancel, fallbackFocus }: {
     setBusy(true);
     setErr(null);
     try {
+      // 9.10.2 E: re-auth on a prepared auth, moved in under the lock (epcStaffAuth follows; D2 from the session load).
       if (resolver) {
-        await resolver.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(resolver.hints[0].uid, code.trim()));
+        await resolver.finish(code);
       } else {
-        await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, pw));
+        const step = await staffReauth(pw);
+        if (step.kind === "mfa") {
+          setResolver(step);
+          return;
+        }
       }
       onDone();
     } catch (ex) {
-      if (ex instanceof FirebaseError && ex.code === "auth/multi-factor-auth-required") {
-        setResolver(getMultiFactorResolver(staffAuth(), ex as MultiFactorError));
-      } else setErr(messageOf(ex));
+      setErr(messageOf(ex));
     } finally {
       setBusy(false);
     }
@@ -91,6 +99,7 @@ function ReauthDialog({ onDone, onCancel, fallbackFocus }: {
     <Modal title="비밀번호 다시 입력" onClose={onCancel} busy={busy} initialFocusId="reauth-pw" fallbackFocus={fallbackFocus}>
       <form onSubmit={submit}>
         <p className="muted">보안을 위해 비밀번호를 한 번 더 입력해 주세요. 5분 동안 유효합니다.</p>
+        {d7Elsewhere && <Notice tone="warn">진행 중인 비밀번호 변경이 취소될 수 있습니다.</Notice>}
         {!resolver ? (
           <Field key="password" label="비밀번호">
             <input id="reauth-pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} />

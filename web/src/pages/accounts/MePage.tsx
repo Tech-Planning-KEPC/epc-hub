@@ -1,7 +1,6 @@
 // /me: 내 정보 (9.6), 로그인용 개인 이메일 (9.14.7), 알림 이메일 (9.8, 최대 5개, 코드 확인), 비밀번호 변경 (9.11, 새 로그인 계정).
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { signOut } from "firebase/auth";
 import { LIMITS } from "@shared/constants";
 import { PATHS } from "@shared/urls";
 import { staffAuth } from "../../lib/firebase";
@@ -11,6 +10,10 @@ import { StaffLayout } from "../../components/StaffLayout";
 import { ErrorLine, NewPasswordFlow, isCancelled, useReauth, type FlowResult } from "./components";
 import { ACCOUNT_TYPE_TEXT, fmtTime, messageOf } from "./flows";
 import { Field, InlineField, LinkButton, PageTitle } from "../../ui";
+import { readD7 } from "../../lib/remember/d7";
+import { staffSignOut } from "../../lib/remember/staffAuthOps";
+import { completeD7, passwordChangedNotice, startD7Change } from "./D7Recovery";
+import { RememberedDevicesCard } from "./RememberedDevices";
 import { SignatureLibraryPanel } from "../signatures/SignatureLibraryPanel";
 import { approvalReturnTarget } from "../signatures/api";
 
@@ -406,18 +409,33 @@ function NotifyEmails({ reloadKey, onChanged }: { reloadKey: number; onChanged: 
   );
 }
 
-function ChangePassword() {
+function ChangePassword({ loginId }: { loginId: string | null }) {
   const nav = useNavigate();
+  const { account, finishLogin, rememberCtx, recheck } = useSession();
   const { run, dialog } = useReauth();
   const [open, setOpen] = useState(false);
+  const typed = useRef("");
+  // 9.10.2 D7: recovery secret + markers before the start; the new uid login and the remember carry-over after.
   async function start(requestId: string, newPassword: string) {
-    return run(() => call<FlowResult>("changePassword", { requestId, newPassword }));
+    typed.current = newPassword;
+    const uid = staffAuth().currentUser?.uid ?? "";
+    return startD7Change({
+      uid, accountId: account?.accountId ?? "", requestId, loginId, recheck,
+      send: (recoveryHash) => run(() => call<FlowResult>("changePassword", { requestId, newPassword, recoveryHash })),
+    });
+  }
+  async function done() {
+    const m = readD7();
+    const r = m ? await completeD7(m, typed.current, { finishLogin, rememberCtx }) : (await staffSignOut(), "login" as const);
+    typed.current = "";
+    if (r === "in") nav(PATHS.approverQueue, { replace: true, state: { notice: "비밀번호를 바꿨습니다." } });
+    else nav(PATHS.login, { replace: true, state: { notice: passwordChangedNotice } });
   }
   return (
     <div className="card">
       {dialog}
       <h2 className="acct-card-title">비밀번호 변경</h2>
-      <p className="muted">바꾸면 다른 기기의 로그인도 모두 끝나고, 새 비밀번호로 다시 로그인합니다.</p>
+      <p className="muted">바꾸면 다른 기기의 로그인도 모두 끝납니다. 이 기기는 새 비밀번호로 계속 로그인됩니다.</p>
       {!open ? (
         <button className="btn" onClick={() => setOpen(true)}>비밀번호 바꾸기</button>
       ) : (
@@ -427,7 +445,7 @@ function ChangePassword() {
           persistKey="change"
           bare
           scope={staffAuth().currentUser?.uid ?? "none"}
-          onDone={() => void signOut(staffAuth()).finally(() => nav(PATHS.login, { replace: true, state: { notice: "비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요." } }))}
+          onDone={() => void done()}
         />
       )}
     </div>
@@ -579,7 +597,8 @@ export function MePage() {
           onReturnToApproval={registerForApproval ? () => nav(PATHS.approverClaim(registerForApproval.claimId), {
             replace: true, state: { resumeSignatureApproval: registerForApproval },
           }) : undefined} /></div>}
-        <ChangePassword />
+        <RememberedDevicesCard />
+        <ChangePassword loginId={me?.loginId ?? null} />
         </div>
       </main>
     </StaffLayout>
