@@ -17,6 +17,7 @@ vi.mock("./staffAuthOps", () => ({
     return { kind: "user", user: { uid: "new" }, session: { prepared: { dispose: async () => undefined } } };
   }),
   commitLogin: vi.fn(async () => undefined),
+  currentLineage: () => ({ uid: "new", seq: 9 }),
 }));
 vi.mock("./authSync", () => ({
   randomB64: () => "r".repeat(43),
@@ -74,6 +75,14 @@ describe("D7 new login address", () => {
     expect(signIns).toEqual([EMAIL]);
     expect(calls.some((c) => c.name === "getLoginStage")).toBe(false);
     expect(readD7()).toBeNull(); // markers cleared
+  });
+
+  it("finding 2: reports the login it moved in, so a later failure signs out only that lineage", async () => {
+    await begin(null);
+    setD7OpId("op-1", EMAIL);
+    const moved: unknown[] = [];
+    await finishD7(readD7()!, "new pass", (l) => moved.push(l));
+    expect(moved).toEqual([{ uid: "new", seq: 9 }]);
   });
 
   it("an open answer keeps no address; a later address is not overwritten by a missing one", async () => {

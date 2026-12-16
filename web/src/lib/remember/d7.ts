@@ -4,10 +4,10 @@
 import { LOGIN_EMAIL_DOMAIN } from "@shared/constants";
 import { call } from "../api";
 import { carriedLastDay, carriedLastDayUsable } from "./dates";
-import { commitLogin, preparedSignIn } from "./staffAuthOps";
+import { commitLogin, currentLineage, preparedSignIn } from "./staffAuthOps";
 import { randomB64, readAuthRecord, sdkPersistence, sha256Hex, withAuthLock } from "./authSync";
 import { dropUid, holdingRecord, readRecords, updateRecords } from "./records";
-import type { Persistence } from "./reconcile";
+import type { Lineage, Persistence } from "./reconcile";
 
 const TAB_KEY = "epcD7";
 const SHARED_KEY = "epcD7Shared";
@@ -133,7 +133,7 @@ export async function d7LoginEmail(m: D7Marker): Promise<string | null> {
  * another tab already moved the same new uid in, accept that. The old uid's records go. Returns the last day to
  * register again (null when there is none or it is not at least tomorrow any more).
  */
-export async function finishD7(m: D7Marker, newPassword: string): Promise<{ lastDay: string | null; expired: boolean }> {
+export async function finishD7(m: D7Marker, newPassword: string, onMoved?: (l: Lineage) => void): Promise<{ lastDay: string | null; expired: boolean }> {
   const email = await d7LoginEmail(m);
   if (!email) throw new Error("no_login");
   const r = await preparedSignIn(email, newPassword);
@@ -142,6 +142,9 @@ export async function finishD7(m: D7Marker, newPassword: string): Promise<{ last
     throw new Error("totp_required");
   }
   await commitLogin(r.session, r.user, m.persistence, "password_login");
+  // The new uid's login this flow moved in (or accepted from another tab): a later failure may end only this one.
+  const moved = currentLineage();
+  if (moved && moved.uid === r.user.uid) onMoved?.(moved);
   await withAuthLock(() => updateRecords((all) => dropUid(all, m.uid)));
   clearD7();
   if (!m.lastDay) return { lastDay: null, expired: false };

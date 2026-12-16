@@ -4,11 +4,10 @@ import { useEffect, useState } from "react";
 import { ApiError, call } from "../../lib/api";
 import { useSession } from "../../lib/session";
 import { endText, koDate, lastDayOfExpiry } from "../../lib/remember/dates";
-import { logoutWithNotice, refusalGate, releaseFromCard, rememberHooks } from "../../lib/remember/device";
+import { logoutAfterEndAll, releaseFromCard, rememberHooks, withSignalGate } from "../../lib/remember/device";
 import { runOwnEndAll } from "../../lib/remember/endAll";
 import { REFUSAL_CODES, RM } from "../../lib/remember/messages";
-import { dropUid, readRecords, updateRecords } from "../../lib/remember/records";
-import { withAuthLock } from "../../lib/remember/authSync";
+import { readRecords } from "../../lib/remember/records";
 import { pacificDate } from "@shared/time";
 import { Button, Notice, Spinner } from "../../ui";
 import { ErrorLine, Modal } from "./components";
@@ -82,19 +81,18 @@ export function RememberedDevicesCard() {
     if (!ctx) return;
     setAllBusy(true);
     setAllMsg(null);
-    refusalGate.until = Date.now() + 120_000;
     try {
-      const r = await runOwnEndAll(ctx.uid, fresh, () => setAllMsg({ text: RM.allChecking, retry: false }), isRefusal);
+      // Only the session-changed signal our own request causes is held back while it runs; a refusal answer for
+      // this session logs out at once (E, G).
+      const r = await withSignalGate(() => runOwnEndAll(ctx.uid, fresh, () => setAllMsg({ text: RM.allChecking, retry: false }), isRefusal));
       switch (r.kind) {
         case "done":
-          await withAuthLock(() => updateRecords((all) => dropUid(all, ctx.uid)));
           setConfirm(false);
-          await logoutWithNotice(ctx, RM.allDone);
+          await logoutAfterEndAll(ctx, "done", RM.allDone);
           return;
         case "released_unconfirmed":
-          await withAuthLock(() => updateRecords((all) => dropUid(all, ctx.uid)));
           setConfirm(false);
-          await logoutWithNotice(ctx, RM.allReleasedUnconfirmed);
+          await logoutAfterEndAll(ctx, "released_unconfirmed", RM.allReleasedUnconfirmed);
           return;
         case "refused":
           setConfirm(false);
@@ -111,7 +109,6 @@ export function RememberedDevicesCard() {
           setAllMsg({ text: RM.allFailed, retry: true });
       }
     } finally {
-      refusalGate.until = 0;
       setAllBusy(false);
     }
   }

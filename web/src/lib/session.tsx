@@ -18,11 +18,15 @@ import {
   readPendingCopy, recordAuthChange, reloadedForSeq, sdkLogin, setMySeq, signOutRecorded, tabAlive, tabId, withAuthLock,
   writePending, writePendingCopy,
 } from "./remember/authSync";
-import { decidePending, decidePendingCopy, reconcile, refusalApplies, type SdkLogin } from "./remember/reconcile";
+import {
+  decidePending, decidePendingCopy, pendingGoneOutcome, reconcile, refreshedMySeq, refusalApplies, refusalReloadAllowed, type SdkLogin,
+} from "./remember/reconcile";
 import { onPendingFinish, onRefusal, readRecords, writeRecords } from "./remember/records";
 import {
-  finishPendingRelease, logoutD4, refusalGated, rememberHooks, runSessionLoad, type RememberCtx, type RememberSwitch,
+  confirmLoginSubmit, finishPendingRelease, logoutD4, noteMissedSignal, rememberHooks, runSessionLoad, signalGated,
+  type RememberCtx, type RememberSwitch,
 } from "./remember/device";
+import { clearAllEndAll } from "./remember/endAll";
 import { REFUSAL_CODES, REMEMBER_ERROR_TEXTS, RM, refusalText } from "./remember/messages";
 import { setRememberNotice } from "./remember/notices";
 import { d7MarkerValidFor, d7TabMarkerValid } from "./remember/d7";
@@ -127,6 +131,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const alive = useRef(true);
   /** Server clock minus device clock at the last getMyAccount (sessionUntil is a server instant). */
   const clockOffset = useRef(0);
+  /** Re-checks a refusal that did not apply has started in a row (reset by an allowed load): no unbounded loop. */
+  const refusalReloads = useRef(0);
+  /** The logout pending this tab wrote (E): if another tab clears it for a newer login, this tab says so (G). */
+  const myPending = useRef<{ seqAtPress: number } | null>(null);
 
   function ctxNow(): RememberCtx | null {
     const s = sdk.current;
@@ -151,13 +159,25 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     nav(PATHS.login, { replace: true, state });
   }
 
-  /** E 거부 처리: compare under the lock, then log out with the reason's notice. */
-  async function handleRefusal(e: ApiError, started: { uid: string; authTime: number; seq: number } | null, source?: "register") {
-    // A flow ending this very session is running ([해제] of this device, all devices): it logs out with its notice.
-    if (refusalGated()) {
-      setTimeout(() => void recheck(), 30_000);
+  /**
+   * A refusal that did not apply to the current login: re-check the current one with load(). load's own refusal
+   * comes back here, so the re-checks in a row are capped (REFUSAL_RELOADS_MAX); past that the screen stays covered
+   * with a reload request instead of looping.
+   */
+  function reloadAfterRefusal() {
+    if (!refusalReloadAllowed(refusalReloads.current)) {
+      setVeil({ kind: "stale", text: RM.refreshForLogin });
       return;
     }
+    refusalReloads.current++;
+    void load(auth.currentUser, true).catch(() => undefined);
+  }
+
+  /**
+   * E 거부 처리: a refusal answer from the server takes effect at once: veil, compare under the lock, then log out
+   * with the reason's notice (G). Only the D7 exceptions below hold it.
+   */
+  async function handleRefusal(e: ApiError, started: { uid: string; authTime: number; seq: number } | null, source?: "register") {
     // D7: while this tab's change marker is valid, the old uid's refusal is not a logout (the change screen stays).
     if (d7TabMarkerValid()) return;
     const retiredFor = (e.details?.retiredFor as string | null | undefined) ?? null;
@@ -166,9 +186,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setTimeout(() => void recheck(), 5000);
       return;
     }
+    setVeil({ kind: "checking" });
     const me = await sdkLogin();
     const judged = e.details?.authTime as number | null | undefined;
-    if (judged != null && me && judged !== me.authTime) return void load(auth.currentUser, true).catch(() => undefined);
+    if (judged != null && me && judged !== me.authTime) return reloadAfterRefusal();
     const st = started ?? (me ? { uid: me.uid, authTime: me.authTime, seq: readMySeq() ?? -1 } : null);
     if (!st) return;
     // E: without Web Locks a late refusal (for another login than this tab's current one) is not a logout;
@@ -179,7 +200,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
     let applied = false;
     const act = async () => {
-      if (hasLocks() && !refusalApplies(st, readAuthRecord(), me)) return;
+      // A re-auth in another tab moved the record to a newer seq of the same lineage: follow it first (E 맞추기 3).
+      const rec = readAuthRecord();
+      const ms = refreshedMySeq(me, rec, readMySeq());
+      if (ms != null && ms !== readMySeq()) setMySeq(ms);
+      if (hasLocks() && !refusalApplies(st, rec, me, readMySeq())) return;
       writeRecords(onRefusal(readRecords(), st.uid, e.reason));
       if (readAuthRecord()?.uid === st.uid) await signOutRecorded();
       else await signOut(auth).catch(() => undefined);
@@ -188,7 +213,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await withAuthLock(act);
     if (!applied) {
       // A late answer for an older login: drop it and re-check the current one (reopens subscriptions).
-      return void load(auth.currentUser, true).catch(() => undefined);
+      return reloadAfterRefusal();
     }
     clearTimers();
     // G: session_released answering D1 right after the login = the just-committed all-devices boundary.
@@ -242,11 +267,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   /** E 2: a subscription refusal. Veil first, then getMyAccount once; reopen with 1 s / 5 s / 30 s, max 3. */
   async function denied(started: { uid: string; authTime: number; seq: number } | null) {
+    // Our own flow that ends this session is running: its own action caused this signal; the flow logs out with its
+    // notice, and the held-back signal is re-checked when it ends (rememberHooks.onSignalMissed).
+    if (signalGated()) {
+      unsubUser.current = null;
+      noteMissedSignal();
+      return;
+    }
     setVeil({ kind: "checking" });
     unsubUser.current = null;
     try {
       const a = await call<MyAccount>("getMyAccount");
-      if (a.authTime != null && started && a.authTime !== started.authTime) return void load(auth.currentUser, true).catch(() => undefined);
+      if (a.authTime != null && started && a.authTime !== started.authTime) return reloadAfterRefusal();
       const n = deniedTries.current++;
       if (n >= 3) return void setVeil({ kind: "error", text: RM.loadFailed });
       setTimeout(() => {
@@ -311,7 +343,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       sdk.current = me;
       startedTriple = me ? { uid: me.uid, authTime: me.authTime, seq: readMySeq() ?? -1 } : null;
       return call<MyAccount>("getMyAccount");
-    }).then((a) => {
+    }).then(async (a) => {
+      if (id !== generation.current || u !== auth.currentUser) return null;
+      refusalReloads.current = 0;
+      // B ①⑤: the server allowed this login, so a waiting login screen submit is confirmed now (any tab): convert
+      // its records and consume the pending before anything plans over them (session load, D1).
+      await confirmLoginSubmit();
       if (id !== generation.current || u !== auth.currentUser) return null;
       clockOffset.current = a.serverTime ? a.serverTime - Date.now() : 0;
       const until = a.sessionUntil != null ? a.sessionUntil - clockOffset.current : null;
@@ -334,6 +371,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setAccount(null);
       setMustChange(e instanceof ApiError && e.reason === "password_change_required");
       setRetryable(isSessionConnectionError(e));
+      // A must-change login is still an allowed login (only business use is refused): confirm its submit too.
+      if (e instanceof ApiError && e.reason === "password_change_required") void confirmLoginSubmit();
       if (isRefusal(e) && !busyLogin.current) void handleRefusal(e, startedTriple);
       throw e;
     }).finally(() => {
@@ -346,7 +385,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   // ---------- E: reconcile with the shared record ----------
 
-  async function reconcileTab(): Promise<boolean> {
+  async function reconcileTab(depth = 0): Promise<boolean> {
     if (!hasLocks()) return true;
     const me = await sdkLogin();
     sdk.current = me;
@@ -362,9 +401,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           else if (readAuthRecord()?.uid === me?.uid && readAuthRecord()?.authTime === me?.authTime) setMySeq(readAuthRecord()!.seq);
         });
         return true;
-      case "sign_out_self":
-        await withAuthLock(() => signOut(auth).catch(() => undefined));
-        return false;
+      case "sign_out_self": {
+        // Decided outside the lock: decide again on the record as it is now, inside it.
+        const still = await withAuthLock(async () => {
+          const now = readAuthRecord();
+          const again = reconcile({ sdk: me, record: now, mySeq: readMySeq(), reloadedForSeq: now ? reloadedForSeq(now.seq) : false, busy: busyLogin.current });
+          if (again.kind !== "sign_out_self") return false;
+          await signOut(auth).catch(() => undefined);
+          return true;
+        });
+        return still ? false : depth < 1 ? reconcileTab(depth + 1) : false;
+      }
       case "wait_then_reload":
         setVeil({ kind: "checking" });
         await new Promise((r) => setTimeout(r, 3000));
@@ -372,7 +419,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           const again = await sdkLogin();
           const r2 = readAuthRecord();
           if (again && r2 && again.uid === r2.uid && again.authTime === r2.authTime) {
-            setMySeq(r2.seq);
+            const next = refreshedMySeq(again, r2, readMySeq());
+            if (next != null) setMySeq(next);
             setVeil(null);
             return true;
           }
@@ -380,11 +428,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           window.location.reload();
         }
         return false;
-      case "adopt":
-        await withAuthLock(() => {
-          if (me) recordAuthChange({ uid: me.uid, authTime: me.authTime, persistence: me.persistence, kind: "login" });
+      case "adopt": {
+        // Decided outside the lock: re-read the record inside it and adopt only if that still is the decision
+        // (another tab may have written a newer record meanwhile).
+        const adopted = await withAuthLock(() => {
+          const now = readAuthRecord();
+          const again = reconcile({ sdk: me, record: now, mySeq: readMySeq(), reloadedForSeq: now ? reloadedForSeq(now.seq) : false, busy: busyLogin.current });
+          if (again.kind !== "adopt" || !me) return false;
+          recordAuthChange({ uid: me.uid, authTime: me.authTime, persistence: me.persistence, kind: "login" });
+          return true;
         });
-        return true;
+        return adopted ? true : depth < 1 ? reconcileTab(depth + 1) : false;
+      }
       case "stale":
         setVeil({ kind: "stale", text: RM.refreshForOtherTab });
         return false;
@@ -433,7 +488,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
         case "new_login":
           writePending(null);
-          if (p.tabId === tabId()) after = { notice: RM.logoutNotDoneOtherTab, logout: false };
+          if (p.tabId === tabId()) {
+            myPending.current = null;
+            after = { notice: RM.logoutNotDoneOtherTab, logout: false };
+          }
           break;
         case "logged_out":
         case "gone":
@@ -479,6 +537,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       clearTimers();
       goLogin(notice);
     };
+    rememberHooks.onSignalMissed = () => void recheck();
     let unsubscribe = () => undefined as void;
     void (async () => {
       await auth.authStateReady();
@@ -505,6 +564,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (ev.key === PENDING_RECORD_KEY) {
         setLogoutPending(!!readPending());
         if (readPending()) void processPending();
+        else if (myPending.current) {
+          const outcome = pendingGoneOutcome(myPending.current, readAuthRecord());
+          myPending.current = null;
+          if (outcome === "new_login") {
+            setVeil(null);
+            setRememberNotice({ text: RM.logoutNotDoneOtherTab });
+          }
+        }
       }
     };
     let hiddenAt = 0;
@@ -561,14 +628,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const ctx = ctxNow();
       const rec = readAuthRecord();
       const me = sdk.current;
+      // The lineage this tab shows (also without an account, e.g. the must-change screen): only it is ended (E).
+      const cur = auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser.uid : null;
+      const lineage = ctx ? { uid: ctx.uid, seq: ctx.seq } : cur ? { uid: me?.uid ?? cur, seq: readMySeq() ?? -1 } : null;
       generation.current++;
       current.current = null;
       clearTimers();
-      sessionStorage.removeItem("epcReleaseAll");
-      const r = await logoutD4(ctx, pressedAt);
+      clearAllEndAll();
+      const r = await logoutD4(ctx, pressedAt, lineage);
       if (r === "pending" && me) {
         // E: no lock in 3 s (another tab is logging in / re-authenticating): leave a logout pending, no signOut.
         writePending({ uid: me.uid, authTime: me.authTime, persistence: me.persistence, seqAtPress: rec?.seq ?? 0, tabId: tabId(), pressedAt });
+        myPending.current = { seqAtPress: rec?.seq ?? 0 };
         if (me.persistence === "session") writePendingCopy({ uid: me.uid, authTime: me.authTime, seqAtPress: rec?.seq ?? 0 });
         setLogoutPending(true);
         setVeil({ kind: "checking" });

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyLogoutResults, applyReleaseResults, applyUndoResult, onLoginCommit, onLogoutPress, onPendingFinish, onRefusal,
-  planSessionLoad, releaseItemOf, type DeviceRecord, type Records,
+  applyLogoutResults, applyReleaseResults, applyUndoResult, claimInflight, dropUid, INFLIGHT_MS, isInflight, onLoginCommit,
+  onLogoutPress, onPendingFinish, onRefusal, pendingToUndo, planSessionLoad, releaseInflight, releaseItemOf,
+  type DeviceRecord, type Records,
 } from "./records";
 
 const NOW = Date.UTC(2026, 11, 15, 18);
@@ -95,6 +96,16 @@ describe("D3 item results", () => {
     expect(out.logoutUser).toBe(true);
   });
 
+  it("finding 10: this device's user release logs out even when the device is still bound to an older key (D2 failed)", () => {
+    // re-auth moved the session to auth_time 100 but D2 failed with a connection error: the record stays on key 90
+    const r = rec({ deviceId: "a", state: "release_pending", cause: "user", startedAuthTime: 100, startedSeq: 5, authTimeKey: 90 });
+    expect(applyReleaseResults(all(r), [{ deviceId: "a", result: "ended" }], ctx).logoutUser).toBe(true);
+    expect(applyReleaseResults(all(r), [{ deviceId: "a", result: "already_ended" }], ctx).logoutUser).toBe(true);
+    // started in another session (auth_time or seq differ): never
+    const later = { ...r, startedAuthTime: 90 };
+    expect(applyReleaseResults(all(later), [{ deviceId: "a", result: "ended" }], ctx).logoutUser).toBe(false);
+  });
+
   it("a cleanup or a later-session retry never logs out", () => {
     const r = rec({ deviceId: "a", state: "release_pending", cause: "user", startedAuthTime: 100, startedSeq: 4, authTimeKey: 100 });
     expect(applyReleaseResults(all(r), [{ deviceId: "a", result: "already_ended" }], ctx).logoutUser).toBe(false);
@@ -167,5 +178,56 @@ describe("D4 logout and E refusal / pending", () => {
   it("pending finish converts to logout releases with the key at finish time (after a D2 move)", () => {
     const out = onPendingFinish(all(rec({ deviceId: "a", state: "active", authTimeKey: 130 })), "u1", { authTime: 130, seq: 9 });
     expect(out.a).toMatchObject({ state: "release_pending", cause: "logout", expectAuthTime: 130, startedAuthTime: 130, startedSeq: 9 });
+  });
+});
+
+describe("D1 in flight across tabs (finding 10)", () => {
+  const ctx = { uid: "u1", authTime: 100, seq: 5 };
+  const pending = rec({ deviceId: "p", state: "pending", authTimeKey: 100 });
+
+  it("a fresh claim by another tab blocks a second claim; an old one (past INFLIGHT_MS) does not", () => {
+    const a = claimInflight(all(pending), "p", "tabA", NOW)!;
+    expect(isInflight(a.p, NOW + 1000)).toBe(true);
+    expect(claimInflight(a, "p", "tabB", NOW + 1000)).toBeNull();
+    expect(claimInflight(a, "p", "tabA", NOW + 1000)?.p.inflight).toEqual({ id: "tabA", at: NOW + 1000 }); // own re-claim
+    expect(claimInflight(a, "p", "tabB", NOW + INFLIGHT_MS)?.p.inflight?.id).toBe("tabB");
+    expect(claimInflight(all(rec({ deviceId: "x", state: "active" })), "x", "tabB", NOW)).toBeNull();
+  });
+
+  it("the session load does not resend a pending whose send is in flight in any tab", () => {
+    const a = claimInflight(all(pending), "p", "tabA", NOW)!;
+    expect(planSessionLoad(a, ctx, NOW + 1000).retryRegister).toBeNull();
+    expect(planSessionLoad(a, ctx, NOW + 1000).records.p.state).toBe("pending");
+    expect(planSessionLoad(a, ctx, NOW + INFLIGHT_MS + 1).retryRegister?.deviceId).toBe("p");
+    expect(planSessionLoad(all(pending), ctx, NOW).retryRegister?.deviceId).toBe("p");
+  });
+
+  it("tab B never moves tab A's in-flight pending to undo_pending; its own unknown result does", () => {
+    const a = claimInflight(all(pending), "p", "tabA", NOW)!;
+    expect(pendingToUndo(a, "p", "tabB", NOW + 1000).p.state).toBe("pending");
+    const b = claimInflight(all(pending), "p", "tabB", NOW)!;
+    const u = pendingToUndo(b, "p", "tabB", NOW + 1000);
+    expect(u.p.state).toBe("undo_pending");
+    expect(u.p.inflight).toBeUndefined();
+  });
+
+  it("releasing a claim drops only the sender's own claim", () => {
+    const a = claimInflight(all(pending), "p", "tabA", NOW)!;
+    expect(releaseInflight(a, "p", "tabB").p.inflight?.id).toBe("tabA");
+    expect(releaseInflight(a, "p", "tabA").p.inflight).toBeUndefined();
+  });
+});
+
+describe("D3 all own logout record rules (finding 10)", () => {
+  const r = all(
+    rec({ deviceId: "a", state: "active" }),
+    rec({ deviceId: "r", state: "release_pending", cause: "cleanup", expectAuthTime: 90 }),
+    rec({ uid: "u2", deviceId: "o", state: "active" }),
+  );
+  it("released_unconfirmed follows B ③: holding records go, release_pending stays (not login_not_active)", () => {
+    expect(Object.keys(onRefusal(r, "u1", "session_released")).sort()).toEqual(["o", "r"]);
+  });
+  it("done (all devices of the uid ended, G 기록 지움) drops the uid's records only", () => {
+    expect(Object.keys(dropUid(r, "u1"))).toEqual(["o"]);
   });
 });

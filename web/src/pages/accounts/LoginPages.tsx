@@ -10,7 +10,10 @@ import { call } from "../../lib/api";
 import { isSessionConnectionError, takeLoginNotice, useSession } from "../../lib/session";
 import { finishTiming, markLoginStart, startTiming } from "../../lib/performance";
 import { hasLocks, PreparedTimeout, StaleLogin } from "../../lib/remember/authSync";
-import { commitLogin, disposePrepared, preparedSignIn, preparedTotp, staffSignOut, type PreparedSession } from "../../lib/remember/staffAuthOps";
+import {
+  commitLogin, currentLineage, disposePrepared, preparedSignIn, preparedTotp, staffSignOutIf, type PreparedSession,
+} from "../../lib/remember/staffAuthOps";
+import type { Lineage } from "../../lib/remember/reconcile";
 import { isLastDayInRange, lastDayBounds } from "../../lib/remember/dates";
 import { registerDevice } from "../../lib/remember/device";
 import { RM } from "../../lib/remember/messages";
@@ -55,6 +58,8 @@ export function LoginPage() {
   const dayInput = useRef<HTMLInputElement>(null);
   const [resolver, setResolver] = useState<MultiFactorResolver | null>(null);
   const prepared = useRef<PreparedSession | null>(null);
+  /** The login this screen moved in (E): a failed finish may sign out only this one, never another tab's newer login. */
+  const moved = useRef<Lineage | null>(null);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -92,7 +97,8 @@ export function LoginPage() {
         nav(PATHS.passwordMustChange, { replace: true, state: { remember: rememberChoice(), loginId: id.trim().toLowerCase() } });
         return;
       }
-      await staffSignOut();
+      await staffSignOutIf([moved.current]);
+      moved.current = null;
       // G: a login caught by a just-committed "all devices" boundary: stay, block [로그인] for 5 s.
       if (reasonOf(e) === "session_released") {
         setErr(RM.sessionReleasedJustNow);
@@ -161,6 +167,7 @@ export function LoginPage() {
       if (resolver && prepared.current) {
         const u = await preparedTotp(prepared.current, resolver, code);
         await commitLogin(prepared.current, u, persistence);
+        moved.current = currentLineage();
         prepared.current = null;
         finishTiming("login-auth", started);
         return await finish();
@@ -173,6 +180,7 @@ export function LoginPage() {
         return;
       }
       await commitLogin(r.session, r.user, persistence);
+      moved.current = currentLineage();
       prepared.current = null;
       finishTiming("login-auth", started);
       await finish();
@@ -191,7 +199,8 @@ export function LoginPage() {
   }
 
   function changeId() {
-    if (retrySession) void staffSignOut();
+    if (retrySession) void staffSignOutIf([moved.current]);
+    moved.current = null;
     void disposePrepared(prepared.current);
     prepared.current = null;
     setRetrySession(false);

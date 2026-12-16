@@ -8,11 +8,10 @@ import {
 import { FirebaseError } from "firebase/app";
 import { staffAuth } from "../firebase";
 import {
-  commitPrepared, currentSeq, openPrepared, preparedStep, readAuthRecord, sdkPersistence, signOutRecorded, withAuthLock,
-  readPending, writePending, writePendingCopy, type Prepared,
+  commitPrepared, currentSeq, openPrepared, preparedStep, readAuthRecord, readLoginConfirm, readMySeq, readPending,
+  sdkPersistence, signOutRecorded, withAuthLock, writeLoginConfirm, type Prepared,
 } from "./authSync";
-import { onLoginCommit, readRecords, writeRecords } from "./records";
-import type { Persistence } from "./reconcile";
+import { ownsLineage, type Lineage, type Persistence } from "./reconcile";
 
 export interface PreparedSession {
   prepared: Prepared;
@@ -48,8 +47,10 @@ export async function preparedTotp(s: PreparedSession, resolver: MultiFactorReso
 }
 
 /**
- * Login screen: move the prepared login in. Under the same lock, right before the move, the login-submit record
- * conversion (B ①⑤) runs and a leftover logout pending is consumed.
+ * Login screen: move the prepared login in. The login-submit record conversion and the logout pending consumption
+ * (B ①⑤) wait until a getMyAccount allows the new login (device.confirmLoginSubmit): here, under the same lock as
+ * the move, only the marker is written (with the pending's uid seen now). A failed login leaves records and the
+ * pending untouched. D7's new-uid login (password_login) is not a login screen submit and writes no marker.
  */
 export async function commitLogin(s: PreparedSession, user: User, persistence: Persistence, kind: "login" | "password_login" = "login") {
   return commitPrepared(s.prepared, user, {
@@ -57,13 +58,15 @@ export async function commitLogin(s: PreparedSession, user: User, persistence: P
     kind,
     startSeq: s.startSeq,
     acceptSameUid: kind === "password_login",
-    beforeMove: () => {
-      const pending = readPending();
-      writeRecords(onLoginCommit(readRecords(), user.uid, pending?.uid ?? null, Date.now()));
-      writePending(null);
-      writePendingCopy(null);
-    },
+    afterMove: kind === "login" ? (rec) => writeLoginConfirm({ uid: user.uid, seq: rec.seq, pendingUid: readPending()?.uid ?? null }) : undefined,
   });
+}
+
+/** The login this tab holds now, as a lineage (SDK uid, mySeq): what a flow started here may end later. */
+export function currentLineage(): Lineage | null {
+  const u = staffAuth().currentUser;
+  if (!u || u.isAnonymous) return null;
+  return { uid: u.uid, seq: readMySeq() ?? -1 };
 }
 
 export const disposePrepared = (s: PreparedSession | null | undefined) => s?.prepared.dispose();
@@ -106,4 +109,21 @@ export async function staffSignOut(): Promise<void> {
     if (staffAuth().currentUser) await signOutRecorded();
   };
   await withAuthLock(run).catch(run);
+}
+
+/**
+ * signOut only when the shared login is one of `mine` (E: the login this flow moved in, or the same uid with
+ * loginSeq <= the seq it started with). Another tab's newer login stays. Returns whether it signed out.
+ */
+export async function staffSignOutIf(mine: (Lineage | null | undefined)[]): Promise<boolean> {
+  const lines = mine.filter((l): l is Lineage => !!l);
+  const run = async () => {
+    const u = staffAuth().currentUser;
+    if (!u || u.isAnonymous || !ownsLineage(readAuthRecord(), u.uid, lines)) return false;
+    await signOutRecorded();
+    const m = readLoginConfirm();
+    if (m && lines.some((l) => l.uid === m.uid)) writeLoginConfirm(null);
+    return true;
+  };
+  return withAuthLock(run).catch(run);
 }

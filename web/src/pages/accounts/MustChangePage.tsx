@@ -12,7 +12,7 @@ import { MUST_CHANGE_LATER_KEY } from "../../components/StaffLayout";
 import { ErrorLine, NewPasswordFlow, useReauth, type FlowResult } from "./components";
 import { fmtTime, messageOf } from "./flows";
 import { d7TabMarkerValid, readD7 } from "../../lib/remember/d7";
-import { staffSignOut } from "../../lib/remember/staffAuthOps";
+import { currentLineage, staffSignOutIf } from "../../lib/remember/staffAuthOps";
 import { completeD7, D7RecoveryScreen, startD7Change } from "./D7Recovery";
 import type { RememberChoice } from "./LoginPages";
 import { AppHeader, Button, ChoiceTiles, Field, InlineField, Notice, Spinner } from "../../ui";
@@ -104,7 +104,7 @@ export function MustChangePage() {
       /* ignore */
     }
     const m = readD7();
-    const r = m ? await completeD7(m, typedRef.current, { finishLogin, rememberCtx }) : (await staffSignOut(), "login" as const);
+    const r = m ? await completeD7(m, typedRef.current, { finishLogin, rememberCtx }) : (await staffSignOutIf([currentLineage()]), "login" as const);
     typedRef.current = "";
     if (r === "in") nav(PATHS.approverQueue, { replace: true });
     else nav(PATHS.login, { replace: true, state: { notice: CHANGED_NOTICE } });

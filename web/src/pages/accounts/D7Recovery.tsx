@@ -8,8 +8,8 @@ import { beginD7, checkD7, clearD7, finishD7, readD7, setD7OpId, type D7Marker, 
 import { registerDevice, type RememberCtx } from "../../lib/remember/device";
 import { RM } from "../../lib/remember/messages";
 import { setRememberNotice } from "../../lib/remember/notices";
-import { staffSignOut } from "../../lib/remember/staffAuthOps";
-import type { Persistence } from "../../lib/remember/reconcile";
+import { currentLineage, staffSignOutIf } from "../../lib/remember/staffAuthOps";
+import type { Lineage, Persistence } from "../../lib/remember/reconcile";
 import { AppHeader, Button, Field, Notice, Spinner } from "../../ui";
 import { ErrorLine, type FlowResult } from "./components";
 import { reasonOf } from "./flows";
@@ -50,8 +50,12 @@ export async function completeD7(
   newPassword: string,
   s: { finishLogin: () => Promise<MyAccount | null>; rememberCtx: () => RememberCtx | null },
 ): Promise<"in" | "login"> {
+  // E: on failure only this flow's own logins may be signed out: the old uid's login this tab had at the start, and
+  // the new uid's login it moved in. Another tab's newer login (another uid, or loginSeq above ours) stays.
+  const start = currentLineage();
+  const mine: Lineage[] = start && start.uid === m.uid ? [start] : [];
   try {
-    const r = await finishD7(m, newPassword);
+    const r = await finishD7(m, newPassword, (l) => mine.push(l));
     const me = await s.finishLogin();
     if (r.lastDay && me && !me.mustChange) {
       const ctx = s.rememberCtx();
@@ -60,7 +64,7 @@ export async function completeD7(
     return "in";
   } catch {
     clearD7();
-    await staffSignOut();
+    await staffSignOutIf(mine);
     return "login";
   }
 }

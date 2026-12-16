@@ -1,16 +1,19 @@
 // 9.10.2 D1-D4 on the screen side: register (D1), rebind after re-auth (D2), release items / undo (D3), the logout
 // release (D4) and the per-session-load work. Record rules are in records.ts, texts in messages.ts.
 import { ApiError, call } from "../api";
+import { staffAuth } from "../firebase";
 import {
-  hasLocks, LockTimeout, randomB64, readAuthRecord, readMySeq, sha256Hex, signOutRecorded, withAuthLock,
+  hasLocks, LockTimeout, randomB64, readAuthRecord, readLoginConfirm, readMySeq, readPending, readPendingCopy, sdkLogin,
+  sdkPersistence, sha256Hex, signOutRecorded, withAuthLock, writeLoginConfirm, writePending, writePendingCopy,
 } from "./authSync";
 import { registerFailText, rebindFailText, deviceReleasedText, REFUSAL_CODES, RM } from "./messages";
 import { setRememberNotice } from "./notices";
 import {
-  applyLogoutResults, applyReleaseResults, applyUndoResult, asCleanup, newPending, onLogoutPress, planSessionLoad,
-  readRecords, releaseItemOf, updateRecords, writeRecords, type DeviceRecord, type ItemResult, type Records,
+  applyLogoutResults, applyReleaseResults, applyUndoResult, asCleanup, claimInflight, dropUid, newPending, onLoginCommit,
+  onLogoutPress, onRefusal, pendingToUndo, planSessionLoad, readRecords, releaseInflight, releaseItemOf, updateRecords,
+  writeRecords, type DeviceRecord, type ItemResult, type Records,
 } from "./records";
-import type { Persistence } from "./reconcile";
+import { decideLoginConfirm, decideLogout, sessionStillCurrent, type Lineage, type Persistence, type SdkLogin } from "./reconcile";
 
 export type RememberSwitch = "off" | "on" | "paused";
 
@@ -29,6 +32,8 @@ export const rememberHooks = {
   onRefusal: (_e: ApiError, _ctx: RememberCtx, _source?: "register"): void => undefined,
   onSessionUntil: (_ms: number | null, _ctx: RememberCtx): void => undefined,
   onLoggedOut: (_notice: string | null): void => undefined,
+  /** A session-changed signal was held back while our own flow ran: re-check the session now. */
+  onSignalMissed: (): void => undefined,
 };
 
 /** Connection error / timeout / no answer: the result is unknown (not a failure). */
@@ -40,21 +45,34 @@ export function isUnknownResult(e: unknown): boolean {
 
 const sessionUntilOf = (e: unknown): number | null | undefined => (e instanceof ApiError ? (e.details?.sessionUntil as number | null | undefined) : undefined);
 
-/** Still the same session as when the work started (uid, auth_time, seq)? */
+/** Still the session the work started in (E: same uid and auth_time, inside the record's lineage)? */
 function stillCurrent(ctx: RememberCtx): boolean {
-  const rec = readAuthRecord();
-  return !!rec && rec.uid === ctx.uid && rec.authTime === ctx.authTime && rec.seq === ctx.seq && readMySeq() === ctx.seq;
+  return sessionStillCurrent(ctx, readAuthRecord(), readMySeq());
 }
 
 /**
- * While a flow that ends this very session runs ([해제] of this device, [모든 기기에서 로그아웃]), the signal's
- * refusal is left to that flow so the G notice of the flow is the one shown.
+ * While a flow that ends this very session runs ([해제] of this device, [모든 기기에서 로그아웃]), only the
+ * session-changed SIGNAL our own action causes (the users/{id} subscription error) is held back, so the flow's G
+ * notice is the one shown. A refusal answer from the server always takes effect at once (veil, signOut, notice).
+ * When the flow ends, a held-back signal is re-checked.
  */
-export const refusalGate = { until: 0 };
-export const refusalGated = () => Date.now() < refusalGate.until;
-
-/** D1 calls in flight in this tab (the session load must not resend them). */
-const inflight = new Set<string>();
+const signalGate = { depth: 0, missed: false };
+export const signalGated = () => signalGate.depth > 0;
+export const noteMissedSignal = () => {
+  signalGate.missed = true;
+};
+export async function withSignalGate<T>(fn: () => Promise<T>): Promise<T> {
+  signalGate.depth++;
+  try {
+    return await fn();
+  } finally {
+    signalGate.depth--;
+    if (!signalGate.depth && signalGate.missed) {
+      signalGate.missed = false;
+      rememberHooks.onSignalMissed();
+    }
+  }
+}
 
 function handleRefusal(e: unknown, ctx: RememberCtx, source?: "register"): boolean {
   if (e instanceof ApiError && REFUSAL_CODES.has(e.reason)) {
@@ -122,7 +140,8 @@ function settleRegister(ctx: RememberCtx, r: DeviceRecord, res: { ok: RememberAn
     updateRecords((all) => {
       const cur = all[r.deviceId];
       if (!cur || cur.state !== "pending") return all;
-      return { ...all, [r.deviceId]: { ...cur, state: "active", expiresAt: res.ok.expiresAt, authTimeKey: res.ok.authTimeKey, unknown: 0 } };
+      const { inflight: _i, ...rest } = cur;
+      return { ...all, [r.deviceId]: { ...rest, state: "active", expiresAt: res.ok.expiresAt, authTimeKey: res.ok.authTimeKey, unknown: 0 } };
     });
     if (stillCurrent(ctx)) rememberHooks.onSessionUntil(res.ok.sessionUntil, ctx);
     setRememberNotice(null);
@@ -159,19 +178,23 @@ export async function registerDevice(ctx: RememberCtx, lastDay: string): Promise
     lastDay,
     requestKey: randomB64(16),
   };
+  const sender = randomB64(9);
   const saved = await withAuthLock(() => {
     if (!stillCurrent(ctx)) return false;
     const all = readRecords();
     if (Object.values(all).some((x) => x.uid === ctx.uid && (x.state === "active" || x.state === "pending" || x.state === "undo_pending"))) return false;
-    writeRecords(newPending(all, rec, Date.now()));
+    // Saved with this sender's in-flight claim: other tabs' session loads leave the send alone (shared record).
+    writeRecords(claimInflight(newPending(all, rec, Date.now()), rec.deviceId, sender, Date.now())!);
     return true;
   });
   if (!saved) return "stale";
   const r = readRecords()[rec.deviceId];
-  inflight.add(r.deviceId);
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (attempt) await sleep(3000);
+      if (attempt) {
+        await sleep(3000);
+        await withAuthLock(() => updateRecords((all) => claimInflight(all, r.deviceId, sender, Date.now()) ?? all)).catch(() => undefined);
+      }
       let out: RegisterResult;
       try {
         out = settleRegister(ctx, r, { ok: await sendRegister(r) });
@@ -184,13 +207,25 @@ export async function registerDevice(ctx: RememberCtx, lastDay: string): Promise
     updateRecords((all) => (all[r.deviceId] ? { ...all, [r.deviceId]: { ...all[r.deviceId], unknown: 2 } } : all));
     return "unknown";
   } finally {
-    inflight.delete(r.deviceId);
+    await withAuthLock(() => updateRecords((all) => releaseInflight(all, r.deviceId, sender))).catch(() => undefined);
   }
 }
 
-/** Session load: a pending of this session gets one more send; still unknown -> undo_pending. */
+/**
+ * Session load: a pending of this session gets one more send; still unknown -> undo_pending. The send is claimed in
+ * the shared record under the lock first, so a send in flight in another tab is never resent nor moved to
+ * undo_pending from here.
+ */
 async function retryRegister(ctx: RememberCtx, r: DeviceRecord) {
-  if (inflight.has(r.deviceId)) return;
+  const sender = randomB64(9);
+  const claimed = await withAuthLock(() => {
+    if (!stillCurrent(ctx)) return false;
+    const next = claimInflight(readRecords(), r.deviceId, sender, Date.now());
+    if (!next) return false;
+    writeRecords(next);
+    return true;
+  }).catch(() => false);
+  if (!claimed) return;
   setRememberNotice({ text: RM.checking, checking: true });
   let out: RegisterResult;
   try {
@@ -198,12 +233,10 @@ async function retryRegister(ctx: RememberCtx, r: DeviceRecord) {
   } catch (e) {
     out = settleRegister(ctx, r, { err: e });
   }
-  if (out === "unknown") {
-    await withAuthLock(() => {
-      if (!stillCurrent(ctx)) return;
-      updateRecords((all) => (all[r.deviceId]?.state === "pending" ? { ...all, [r.deviceId]: { ...all[r.deviceId], state: "undo_pending" } } : all));
-    });
-  }
+  await withAuthLock(() => {
+    if (out === "unknown" && stillCurrent(ctx)) updateRecords((all) => pendingToUndo(all, r.deviceId, sender, Date.now()));
+    else updateRecords((all) => releaseInflight(all, r.deviceId, sender));
+  }).catch(() => undefined);
 }
 
 // ---------- D3 undo_register ----------
@@ -352,6 +385,7 @@ export async function runSessionLoad(ctx: RememberCtx): Promise<void> {
   if (ctx.sw === "off") return;
   const plan = await withAuthLock(() => {
     if (!stillCurrent(ctx)) return null;
+    applyLoginConfirmLocked(); // never plan over records a confirmed login submit has not converted yet
     const p = planSessionLoad(readRecords(), ctx, Date.now());
     writeRecords(p.records);
     return p;
@@ -371,14 +405,7 @@ export async function runSessionLoad(ctx: RememberCtx): Promise<void> {
  */
 export async function releaseFromCard(ctx: RememberCtx, deviceId: string): Promise<"logout" | "ended" | "checking"> {
   const local = readRecords()[deviceId];
-  if (local && local.uid === ctx.uid) {
-    refusalGate.until = Date.now() + 30_000;
-    try {
-      return await releaseOwn(ctx, deviceId);
-    } finally {
-      refusalGate.until = 0;
-    }
-  }
+  if (local && local.uid === ctx.uid) return withSignalGate(() => releaseOwn(ctx, deviceId));
   const a = await call<{ results: ItemResult[]; sessionUntil: number | null }>("releaseDevices", { items: [{ deviceId }], reason: "released" });
   rememberHooks.onSessionUntil(a.sessionUntil, ctx);
   return "ended";
@@ -407,17 +434,59 @@ async function releaseOwn(ctx: RememberCtx, deviceId: string): Promise<"logout" 
   return "ended";
 }
 
-/** Log out right away under the lock when the record is still this session (G "잠금 안에서 로그아웃"). */
-async function logoutNow(ctx: RememberCtx, notice: string | null) {
-  await withAuthLock(async () => {
-    const rec = readAuthRecord();
-    if (!rec || rec.uid !== ctx.uid || rec.authTime !== ctx.authTime) return;
+/**
+ * Log out right away under the lock when the record is still this session (G "잠금 안에서 로그아웃"), with an
+ * optional record change made in the same lock. A newer login (another tab) is left alone and nothing is shown.
+ */
+async function logoutNow(ctx: RememberCtx, notice: string | null, records?: (all: Records) => Records): Promise<boolean> {
+  const applied = await withAuthLock(async () => {
+    if (!stillCurrent(ctx)) return false;
+    if (records) updateRecords(records);
     await signOutRecorded();
+    return true;
   });
-  rememberHooks.onLoggedOut(notice);
+  if (applied) rememberHooks.onLoggedOut(notice);
+  return applied;
 }
 
 export { logoutNow as logoutWithNotice };
+
+// ---------- B ①⑤ login submit confirmation ----------
+
+/**
+ * Under the lock: when a login screen submit's marker still matches the shared login (and this tab's SDK holds it),
+ * convert the records (B ①) and consume the logout pending seen at the move (B ⑤); otherwise drop the marker only.
+ */
+export function applyLoginConfirmLocked(): void {
+  const m = readLoginConfirm();
+  if (!m) return;
+  const d = decideLoginConfirm(m, readAuthRecord(), staffAuth().currentUser?.uid ?? null);
+  if (d === "convert") {
+    writeRecords(onLoginCommit(readRecords(), m.uid, m.pendingUid, Date.now()));
+    const p = readPending();
+    if (p && p.seqAtPress < m.seq) writePending(null); // a pending written later is a logout of THIS login: keep it
+    const c = readPendingCopy();
+    if (c && c.seqAtPress < m.seq) writePendingCopy(null);
+  }
+  writeLoginConfirm(null);
+}
+
+/** After a getMyAccount allowed the session (any tab): finish a waiting login submit before the session load. */
+export async function confirmLoginSubmit(): Promise<void> {
+  if (!readLoginConfirm()) return;
+  await withAuthLock(applyLoginConfirmLocked).catch(() => undefined);
+}
+
+// ---------- D3 all: the own logout after the answer ----------
+
+/**
+ * D3 `all` answered for the own login: `done` -> every record of the uid goes (G: 기록 지움; all its devices ended),
+ * `released_unconfirmed` -> the refusal rule of B ③ (holding records go, release_pending stays: the commit is
+ * unknown, their server keys may live). Then log out under the lock, only while still this session.
+ */
+export function logoutAfterEndAll(ctx: RememberCtx, kind: "done" | "released_unconfirmed", notice: string): Promise<boolean> {
+  return logoutNow(ctx, notice, (all) => (kind === "done" ? dropUid(all, ctx.uid) : onRefusal(all, ctx.uid, "session_released")));
+}
 
 // ---------- D4 ----------
 
@@ -428,19 +497,23 @@ export type LogoutResult = "done" | "unconfirmed" | "pending" | "stale";
  * release_pending(logout) with the expected key -> releaseDevices(reason logout), 10 at a time -> signOut.
  * No lock within 3 s: return "pending" (the caller writes epcLogoutPending, no signOut).
  */
-export async function logoutD4(given: RememberCtx | null, pressedAt: number = Date.now()): Promise<LogoutResult> {
+export async function logoutD4(given: RememberCtx | null, pressedAt: number = Date.now(), lineage: Lineage | null = given ? { uid: given.uid, seq: given.seq } : null): Promise<LogoutResult> {
   const deadline = pressedAt + 3000;
+  const sdk = await tabSdkLogin(given); // may refresh the token: outside the lock, bounded (offline logout)
   try {
     return await withAuthLock(async () => {
       const rec = readAuthRecord();
-      if (!given || !rec?.uid) {
+      // E: only the lineage this tab showed (same uid, loginSeq <= its seq; a re-auth keeps loginSeq) is ended here.
+      // Another tab's new login, even of the same uid, is never signed out from here.
+      const d = decideLogout(lineage, rec, sdk, !!given);
+      if (d === "nothing") return "done";
+      if (d === "stale") return "stale";
+      if (d === "signout" || !given || !rec?.uid || rec.authTime == null) {
         await signOutRecorded();
         return "done";
       }
-      // Another tab logged in anew (another uid): never sign that login out from here.
-      if (rec.uid !== given.uid || rec.authTime == null) return "stale";
-      // Same uid re-authenticated in another tab: log out that current session of the same lineage.
-      const ctx: RememberCtx = rec.authTime !== given.authTime ? { ...given, authTime: rec.authTime, seq: rec.seq } : given;
+      // Same lineage, maybe re-authenticated in another tab: release with the current session (its token and key).
+      const ctx: RememberCtx = { ...given, authTime: rec.authTime, seq: rec.seq };
       let records: Records = onLogoutPress(readRecords(), ctx);
       writeRecords(records);
       let mine = Object.values(records).filter((r) => r.uid === ctx.uid && r.state === "release_pending" && !(r.expiresAt != null && r.expiresAt <= Date.now()));
@@ -482,6 +555,20 @@ export async function logoutD4(given: RememberCtx | null, pressedAt: number = Da
 }
 
 /**
+ * This tab's SDK login for D4. Reading auth_time may refresh the ID token, which must not stall an offline logout:
+ * after 800 ms (or an error) fall back to the SDK uid with the pressed session's auth_time when it is the same uid.
+ */
+async function tabSdkLogin(given: RememberCtx | null): Promise<SdkLogin | null> {
+  const u = staffAuth().currentUser;
+  if (!u || u.isAnonymous) return null;
+  const read = await Promise.race([sdkLogin().catch(() => null), sleep(800).then(() => null)]);
+  if (read && read.uid === staffAuth().currentUser?.uid) return read;
+  const cur = staffAuth().currentUser;
+  if (!cur || cur.isAnonymous) return null;
+  return { uid: cur.uid, authTime: given && given.uid === cur.uid ? given.authTime : -1, persistence: sdkPersistence() };
+}
+
+/**
  * Logout pending finish by the tab holding the lineage's current login (E): release with the current token for up
  * to 3 s (already under the caller's lock), then signOut. Returns whether something stayed unconfirmed.
  */
@@ -514,3 +601,4 @@ export async function finishPendingRelease(ctx: RememberCtx): Promise<boolean> {
   await signOutRecorded();
   return unconfirmed;
 }
+

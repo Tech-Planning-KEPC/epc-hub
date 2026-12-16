@@ -9,7 +9,7 @@ import {
 } from "firebase/auth";
 import { app, emulators, staffAuth } from "../firebase";
 import { ensureAppCheck } from "../firebaseConfig";
-import { nextRecord, type AuthKind, type LogoutPending, type Persistence, type SdkLogin, type StaffAuthRecord } from "./reconcile";
+import { nextRecord, type AuthKind, type LoginConfirm, type LogoutPending, type Persistence, type SdkLogin, type StaffAuthRecord } from "./reconcile";
 
 export const LOCK_NAME = "epc-staff-auth";
 const AUTH_KEY = "epcStaffAuth";
@@ -17,6 +17,7 @@ const PENDING_KEY = "epcLogoutPending";
 const COPY_KEY = "epcLogoutPendingCopy";
 const MYSEQ_KEY = "epcMySeq";
 const RELOADED_KEY = "epcReconcileReloaded";
+const CONFIRM_KEY = "epcLoginConfirm";
 
 import { hasLocks, randomB64 } from "./tabLock";
 
@@ -74,6 +75,10 @@ export const readPending = () => readJson<LogoutPending>(localStorage, PENDING_K
 export const writePending = (p: LogoutPending | null) => writeJson(localStorage, PENDING_KEY, p);
 export const readPendingCopy = () => readJson<{ uid: string; authTime: number; seqAtPress: number }>(sessionStorage, COPY_KEY);
 export const writePendingCopy = (p: { uid: string; authTime: number; seqAtPress: number } | null) => writeJson(sessionStorage, COPY_KEY, p);
+
+/** B ①⑤: a login screen submit moved in; its record conversion and pending consumption wait for a confirmed load. */
+export const readLoginConfirm = () => readJson<LoginConfirm>(localStorage, CONFIRM_KEY);
+export const writeLoginConfirm = (m: LoginConfirm | null) => writeJson(localStorage, CONFIRM_KEY, m);
 
 export function readMySeq(): number | null {
   const v = Number(sessionStorage.getItem(MYSEQ_KEY));
@@ -205,8 +210,12 @@ export interface CommitOptions {
   requireUid?: string;
   /** D7: when seq moved but the record already is this same new uid (another tab moved it), accept that. */
   acceptSameUid?: boolean;
-  /** Runs under the lock right before the move (login submit: record conversion, logout pending consumption). */
-  beforeMove?: (rec: StaffAuthRecord | null) => void;
+  /**
+   * Runs under the lock right after a successful move and record write (login submit: the confirmation marker).
+   * Nothing that must survive a failed login may change here: records and the logout pending change only after the
+   * new login is confirmed (B, E).
+   */
+  afterMove?: (rec: StaffAuthRecord) => void;
 }
 
 /**
@@ -228,7 +237,6 @@ export async function commitPrepared(p: Prepared, user: User, o: CommitOptions):
         throw new StaleLogin();
       }
       if (o.requireUid && (staffAuth().currentUser?.uid !== o.requireUid || user.uid !== o.requireUid)) throw new StaleLogin();
-      o.beforeMove?.(rec);
       await setPersistence(staffAuth(), persistenceOf(o.persistence));
       try {
         await updateCurrentUser(staffAuth(), user);
@@ -236,7 +244,8 @@ export async function commitPrepared(p: Prepared, user: User, o: CommitOptions):
         await signOutRecorded();
         throw e;
       }
-      recordAuthChange({ uid: user.uid, authTime, persistence: o.persistence, kind: o.kind });
+      const moved = recordAuthChange({ uid: user.uid, authTime, persistence: o.persistence, kind: o.kind });
+      o.afterMove?.(moved);
       return "moved" as const;
     });
   } finally {

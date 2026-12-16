@@ -11,7 +11,7 @@ import { ErrorLine, NewPasswordFlow, isCancelled, useReauth, type FlowResult } f
 import { ACCOUNT_TYPE_TEXT, fmtTime, messageOf } from "./flows";
 import { Field, InlineField, LinkButton, PageTitle } from "../../ui";
 import { readD7 } from "../../lib/remember/d7";
-import { staffSignOut } from "../../lib/remember/staffAuthOps";
+import { currentLineage, staffSignOutIf } from "../../lib/remember/staffAuthOps";
 import { completeD7, passwordChangedNotice, startD7Change } from "./D7Recovery";
 import { RememberedDevicesCard } from "./RememberedDevices";
 import { SignatureLibraryPanel } from "../signatures/SignatureLibraryPanel";
@@ -426,7 +426,7 @@ function ChangePassword({ loginId }: { loginId: string | null }) {
   }
   async function done() {
     const m = readD7();
-    const r = m ? await completeD7(m, typed.current, { finishLogin, rememberCtx }) : (await staffSignOut(), "login" as const);
+    const r = m ? await completeD7(m, typed.current, { finishLogin, rememberCtx }) : (await staffSignOutIf([currentLineage()]), "login" as const);
     typed.current = "";
     if (r === "in") nav(PATHS.approverQueue, { replace: true, state: { notice: "비밀번호를 바꿨습니다." } });
     else nav(PATHS.login, { replace: true, state: { notice: passwordChangedNotice } });

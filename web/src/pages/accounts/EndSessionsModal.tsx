@@ -3,11 +3,11 @@
 // 5-minute re-auth at prepare; execute is bound to that request record. expectAuthUid is the target's linked login
 // uid the screen received when it loaded the account (adminListAccounts / adminGetAccount / getCommitteeDepartments);
 // after target_changed the dialog asks the screen to load it again.
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ApiError } from "../../lib/api";
 import { useSession } from "../../lib/session";
 import { rememberHooks } from "../../lib/remember/device";
-import { clearEndAll, runAdminEndAll } from "../../lib/remember/endAll";
+import { adminEndAllScope, runAdminEndAll, unresolvedEndAll } from "../../lib/remember/endAll";
 import { REFUSAL_CODES, RM } from "../../lib/remember/messages";
 import { Notice } from "../../ui";
 import { ErrorLine, Modal, isCancelled, useReauth } from "./components";
@@ -30,9 +30,11 @@ export function EndSessionsModal({ accountId, label, authUid, reloadTarget, onCl
   const [uid, setUid] = useState<string | null | undefined>(authUid);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ text: string; tone: "info" | "error" | "success" } | null>(null);
+  // G: a request without a final answer keeps its id for this target (per accountId + login uid) even when the
+  // dialog closes; reopening shows "처리 결과를 확인하는 중…" and the next press resends the same id.
+  const [msg, setMsg] = useState<{ text: string; tone: "info" | "error" | "success" } | null>(() =>
+    authUid && unresolvedEndAll(adminEndAllScope(accountId, authUid)) ? { text: RM.allChecking, tone: "info" } : null);
   const [err, setErr] = useState<string | null>(null);
-  const fresh = useRef(true);
 
   async function loadTarget() {
     setUid(undefined);
@@ -43,7 +45,6 @@ export function EndSessionsModal({ accountId, label, authUid, reloadTarget, onCl
       setUid(null);
     }
   }
-  useEffect(() => () => clearEndAll(), [accountId]);
 
   async function submit() {
     if (!uid) return;
@@ -51,10 +52,10 @@ export function EndSessionsModal({ accountId, label, authUid, reloadTarget, onCl
     setErr(null);
     try {
       const r = await runAdminEndAll({
-        accountId, expectAuthUid: uid, reason: reason.trim(), fresh: fresh.current, isRefusal, withReauth: run,
+        // fresh: false -> the kept id of this target is resent; a final answer already dropped it (new id).
+        accountId, expectAuthUid: uid, reason: reason.trim(), fresh: false, isRefusal, withReauth: run,
         onChecking: () => setMsg({ text: RM.allChecking, tone: "info" }),
       });
-      fresh.current = r.kind !== "unknown";
       switch (r.kind) {
         case "done":
           setMsg({ text: RM.allDoneAdmin, tone: "success" });

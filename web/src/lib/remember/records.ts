@@ -28,6 +28,47 @@ export interface DeviceRecord {
   unknown?: number;
   /** D3 moved: the one corrected resend was already used. */
   movedRetried?: true;
+  /**
+   * A D1 send of this pending is in flight (shared across tabs: the sender's random id and when it started). Other
+   * tabs neither resend it nor turn it into undo_pending while it is fresh.
+   */
+  inflight?: { id: string; at: number };
+}
+
+/** A D1 send older than this is treated as finished (the callable gives up after 70 s). */
+export const INFLIGHT_MS = 90_000;
+
+export const isInflight = (r: DeviceRecord, nowMs: number) => !!r.inflight && nowMs - r.inflight.at < INFLIGHT_MS;
+
+/**
+ * Claim the D1 send of a pending record (under the lock). Returns null when the record is no longer pending or
+ * another sender's claim is still fresh; otherwise the records with this sender's claim.
+ */
+export function claimInflight(records: Records, deviceId: string, id: string, nowMs: number): Records | null {
+  const r = records[deviceId];
+  if (!r || r.state !== "pending") return null;
+  if (isInflight(r, nowMs) && r.inflight!.id !== id) return null;
+  return { ...records, [deviceId]: { ...r, inflight: { id, at: nowMs } } };
+}
+
+/** Drop this sender's claim (other senders' claims stay). */
+export function releaseInflight(records: Records, deviceId: string, id: string): Records {
+  const r = records[deviceId];
+  if (!r?.inflight || r.inflight.id !== id) return records;
+  const { inflight: _i, ...rest } = r;
+  return { ...records, [deviceId]: rest };
+}
+
+/**
+ * A second unknown D1 result (same session): pending -> undo_pending, only when no other sender's send is in flight
+ * (that send may still settle it).
+ */
+export function pendingToUndo(records: Records, deviceId: string, id: string, nowMs: number): Records {
+  const r = records[deviceId];
+  if (!r || r.state !== "pending") return records;
+  if (isInflight(r, nowMs) && r.inflight!.id !== id) return records;
+  const { inflight: _i, ...rest } = r;
+  return { ...records, [deviceId]: { ...rest, state: "undo_pending" } };
 }
 
 export type Records = Record<string, DeviceRecord>;
@@ -61,7 +102,7 @@ const map = (records: Records, f: (r: DeviceRecord) => DeviceRecord | null): Rec
 
 /** A record turned into a cleanup release: always carries the expected key (B). */
 export function asCleanup(r: DeviceRecord, expect?: number | null): DeviceRecord {
-  const { undo: _u, movedRetried: _m, ...rest } = r;
+  const { undo: _u, movedRetried: _m, inflight: _i, ...rest } = r;
   return { ...rest, state: "release_pending", cause: "cleanup", expectAuthTime: expect !== undefined ? expect : (r.expectAuthTime ?? r.authTimeKey) };
 }
 
@@ -119,7 +160,10 @@ export function planSessionLoad(records: Records, ctx: SessionCtx, nowMs: number
     const sameSession = r.authTimeKey === ctx.authTime;
     switch (r.state) {
       case "pending":
-        if (sameSession) return (retryRegister = r);
+        if (sameSession) {
+          if (!isInflight(r, nowMs)) retryRegister = r; // a send in flight (any tab) is left to settle
+          return r;
+        }
         return asCleanup(r);
       case "undo_pending":
         if (sameSession) return (undo = r);
@@ -178,7 +222,9 @@ export function applyReleaseResults(records: Records, results: ItemResult[], ctx
     if (!r || r.state !== "release_pending") continue;
     if (res.result !== "moved") {
       delete next[res.deviceId];
-      if (r.cause === "user" && r.startedAuthTime === ctx.authTime && r.startedSeq === ctx.seq && r.authTimeKey === ctx.authTime) logoutUser = true;
+      // G: this device's user release answered in the session that started it logs out, whatever key the device
+      // was bound to (after a re-auth whose D2 failed it is still the older key, and the session must still end).
+      if (r.cause === "user" && r.startedAuthTime === ctx.authTime && r.startedSeq === ctx.seq) logoutUser = true;
       continue;
     }
     const k = res.authTimeKey;
@@ -223,7 +269,7 @@ export function onLogoutPress(records: Records, ctx: SessionCtx): Records {
   return map(records, (r) => {
     if (r.uid !== ctx.uid) return r;
     const expect = r.state === "pending" ? ctx.authTime : r.state === "release_pending" ? (r.expectAuthTime ?? r.authTimeKey ?? ctx.authTime) : (r.authTimeKey ?? ctx.authTime);
-    const { undo: _u, movedRetried: _m, ...rest } = r;
+    const { undo: _u, movedRetried: _m, inflight: _i, ...rest } = r;
     return { ...rest, state: "release_pending", cause: "logout", startedAuthTime: ctx.authTime, startedSeq: ctx.seq, expectAuthTime: expect };
   });
 }
@@ -266,7 +312,7 @@ export function onPendingFinish(records: Records, uid: string, ctx: { authTime: 
     if (r.uid !== uid) return r;
     if (r.state === "release_pending" && r.cause === "cleanup") return r;
     const expect = r.state === "pending" ? (ctx.authTime ?? r.authTimeKey) : (r.expectAuthTime ?? r.authTimeKey);
-    const { undo: _u, movedRetried: _m, ...rest } = r;
+    const { undo: _u, movedRetried: _m, inflight: _i, ...rest } = r;
     return {
       ...rest,
       state: "release_pending",
