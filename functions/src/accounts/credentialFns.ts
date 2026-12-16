@@ -111,7 +111,8 @@ export const completeCredentialOpDef = defineCallable(
 /**
  * Only says whether the op finished; grants nothing (9.11 끊긴 경우). Two forms (one IP limit for both):
  *   { opId, opSecret }                                  -> { status, done }
- *   { opId | accountId + requestId, recoverySecret }    -> { state: "done" | "open" | "aborted" | "unknown" } (9.10.2 D7)
+ *   { opId | accountId + requestId, recoverySecret }    -> { state: "done", loginEmail } | { state: "open" | "aborted" | "unknown" }
+ *                                                          (9.10.2 D7; loginEmail = the new login's Auth address)
  */
 export const getCredentialOpResultDef = defineCallable(
   {

@@ -7,7 +7,7 @@ vi.mock("../../src/mail/contract", () => ({ reexpandNoRecipientEvents: vi.fn(asy
 
 import { db, FieldValue, Timestamp } from "../../src/lib/firebase";
 import { sha256Hex } from "../../src/lib/links";
-import { requireStaff } from "../../src/lib/session";
+import { loginEmailFor, requireStaff } from "../../src/lib/session";
 import { changePasswordDef, completeCredentialOpDef, getCredentialOpResultDef, resumeCredentialOpDef } from "../../src/accounts/credentialFns";
 import { adminSetPasswordsDef } from "../../src/accounts/adminPasswords";
 import { adminQuarantineAccountDef } from "../../src/accounts/lifecycle";
@@ -57,6 +57,10 @@ describe("password change and remembered devices", () => {
     const requestId = rid();
     const r = await changePasswordDef.handler(req({ requestId, newPassword: PW, recoveryHash: RHASH }, uid, at));
     expect(r.stage).toBe("done");
+    const newUid = (await user("dept-a")).authUid;
+    // D7: the done answer carries the new login's address (the screen logs in as the new uid without the login id).
+    expect(newUid).not.toBe(uid);
+    expect((r as { loginEmail?: string }).loginEmail).toBe(loginEmailFor(newUid));
     expect((await db.doc(`authAccounts/${uid}/devices/${dev(1)}`).get()).get("endReason")).toBe("password_changed");
     expect(await authAccount(uid)).toMatchObject({ status: "retired", retiredFor: "password_changed" });
     const e = await errOf(requireStaff(req({}, uid, at)));
@@ -65,11 +69,14 @@ describe("password change and remembered devices", () => {
     expect(o.startSession).toEqual({ uid, authTime: at });
     expect(o.recoveryHash).toBe(RHASH);
     // Recovery lookups (no sign-in): by opId or by accountId + requestId; state only.
-    expect(await recovery({ opId: r.opId })).toEqual({ state: "done" });
-    expect(await recovery({ accountId: "dept-a", requestId })).toEqual({ state: "done" });
+    // Recovery `done` also carries the new login's address; nothing else (no account, op secret or counts).
+    expect(await recovery({ opId: r.opId })).toEqual({ state: "done", loginEmail: loginEmailFor(newUid) });
+    expect(await recovery({ accountId: "dept-a", requestId })).toEqual({ state: "done", loginEmail: loginEmailFor(newUid) });
+    // Without the recovery secret: nothing (wrong secret = unknown; the op-secret form never has the address).
     expect(await getCredentialOpResultDef.handler(noAuthReq({ opId: r.opId, recoverySecret: "wrong-secret-".padEnd(43, "w") }))).toEqual({ state: "unknown" });
+    expect(await getCredentialOpResultDef.handler(noAuthReq({ accountId: "dept-a", requestId, recoverySecret: "wrong-secret-".padEnd(43, "w") }))).toEqual({ state: "unknown" });
+    expect(await getCredentialOpResultDef.handler(noAuthReq({ opId: r.opId, opSecret: r.opSecret }))).toEqual({ status: "done", done: true });
     // The new login can be remembered (D7 "끝났을 때").
-    const newUid = (await user("dept-a")).authUid;
     const at2 = nowSec() - 2;
     await expect(remember(newUid, at2, 2)).resolves.toMatchObject({ authTimeKey: at2 });
     // A later credential transition hides the result.
@@ -87,7 +94,12 @@ describe("password change and remembered devices", () => {
     const requestId = rid();
     const r = await changePasswordDef.handler(req({ requestId, newPassword: PW }, uid, at));
     const again = await changePasswordDef.handler(req({ requestId, newPassword: PW }, uid, at));
-    expect(again).toEqual({ stage: "done", accountId: "dept-a", opId: r.opId, opSecret: r.opSecret });
+    const newUid = (await user("dept-a")).authUid;
+    expect(again).toEqual({ stage: "done", accountId: "dept-a", opId: r.opId, opSecret: r.opSecret, loginEmail: loginEmailFor(newUid) });
+    // A later credential transition: the address of a login that is no longer linked is not given.
+    await db.doc("users/dept-a").update({ authUid: "uid-later" });
+    expect((await changePasswordDef.handler(req({ requestId, newPassword: PW }, uid, at))).loginEmail).toBeNull();
+    await db.doc("users/dept-a").update({ authUid: newUid });
     await db.doc(`credentialOps/${r.opId}`).update({ doneAt: Timestamp.fromMillis(Date.now() - 16 * 60_000) });
     await expectReason(changePasswordDef.handler(req({ requestId, newPassword: PW }, uid, at)), "login_not_active");
   });

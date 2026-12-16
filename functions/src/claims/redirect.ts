@@ -38,6 +38,7 @@ import { denied, invalid, notFound, precondition } from "../lib/errors";
 import { enqueueMail } from "../lib/mailEvents";
 import { writeAudit } from "../lib/audit";
 import { readProcessable, readProcessableTx } from "../accounts/processable";
+import { committeeOfScope } from "../accounts/model";
 import {
   accountRecipient,
   claimRef,
@@ -987,6 +988,8 @@ export interface CommitteeDepartmentView {
     openAssignments: number;
     /** 9.14.10 C: can process right now (valid redirect target). */
     processable: boolean;
+    /** 9.10.2 D6: linked login uid (expectAuthUid of [모든 기기 로그아웃]) inside the caller's scope, else null. */
+    authUid: string | null;
   } | null;
   redirect: {
     toDeptCode: string;
@@ -1043,6 +1046,9 @@ export const getCommitteeDepartmentsDef = defineCallable(
     const checks = new Map((await Promise.all(leaderIds.map((id) => readProcessable(id)))).map((c, i) => [leaderIds[i], c]));
     const nameOf = new Map(depts.map((d) => [d.code, d.name]));
     const nowMs = Date.now();
+    const releaseScoped = (u: UserAccount) =>
+      u.accountId !== s.accountId &&
+      (s.accountType === "admin" || (u.accountType === "dept" && !!s.scopeCode && committeeOfScope(u.scopeCode) === s.scopeCode));
     const departments: CommitteeDepartmentView[] = await Promise.all(
       depts.map(async (d) => {
         const c = d.leaderId ? checks.get(d.leaderId) : undefined;
@@ -1059,6 +1065,9 @@ export const getCommitteeDepartmentsDef = defineCallable(
                 holderName: u.holderName ?? null,
                 openAssignments: u.openAssignments ?? 0,
                 processable: !!c?.processable,
+                // 9.10.2 D6 expectAuthUid: the linked login, only inside the caller's release scope (9.14.3: admin
+                // any account, chair the dept accounts of its own committee); null otherwise or when unlinked.
+                authUid: releaseScoped(u) ? (u.authUid ?? null) : null,
               }
             : null,
           redirect: r

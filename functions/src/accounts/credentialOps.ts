@@ -268,7 +268,11 @@ const opSecretFor = (opId: string, evidenceHash: string) => hmacHex("credop-secr
 export const attemptUidFor = (opId: string, k: number) => hmacHex("auth-uid", opId, String(k)).slice(0, 28);
 
 export type FlowResult =
-  | { stage: "done"; accountId: string; openAssignments?: number; opId: string; opSecret: string }
+  /**
+   * `loginEmail` (change ops only, 9.10.2 D7): the Auth address of the op's winner uid while it is still the account's
+   * linked login, so the screen logs in as the new uid without the login id (null otherwise).
+   */
+  | { stage: "done"; accountId: string; openAssignments?: number; opId: string; opSecret: string; loginEmail?: string | null }
   | { stage: "enroll_totp"; accountId: string; opId: string; opSecret: string; attemptNo: number; uid: string; loginEmail: string; expiresAt: number };
 
 /** Close earlier attempts when a new one starts: pending -> abandoned, confirmed -> lost (only the newest can win). */
@@ -369,7 +373,7 @@ async function runOp(r: ResolvedEvidence, requestId: string, newPassword: string
     if (extra.recheck) await extra.recheck(tx);
     const existing = opSnap.data() as OpDoc | undefined;
     if (existing && existing.evidenceHash !== r.evidenceHash) denied("op_conflict");
-    if (existing?.status === "done") return { done: true as const, accountType: existing.accountType };
+    if (existing?.status === "done") return { done: true as const, accountType: existing.accountType, winnerUid: existing.winnerUid };
     // 9.10.2 D7: an op aborted because its start session ended answers the same code on every retry.
     if (existing?.status === "aborted") return { aborted: true as const };
     assertState(r.kind, st, r.ref, r.epoch, r.startAuthUid);
@@ -430,7 +434,10 @@ async function runOp(r: ResolvedEvidence, requestId: string, newPassword: string
   if ("aborted" in t1) precondition("start_session_ended", "비밀번호를 바꾸지 않았습니다. 다시 시도해 주세요.");
   if (t1.done) {
     const u = (await userRef(r.accountId).get()).data() as UserDoc | undefined;
-    return { stage: "done", accountId: r.accountId, openAssignments: u?.openAssignments ?? 0, opId, opSecret };
+    return {
+      stage: "done", accountId: r.accountId, openAssignments: u?.openAssignments ?? 0, opId, opSecret,
+      ...(r.kind === "change" ? { loginEmail: currentWinnerEmail(u, t1.winnerUid) } : {}),
+    };
   }
   const isAdmin = t1.accountType === "admin";
   // 9.11 2-1 TOTP enrollment for admins; skipped in a listed dev project with ADMIN_TOTP=off (9.10.1 B).
@@ -479,7 +486,13 @@ async function runOp(r: ResolvedEvidence, requestId: string, newPassword: string
     };
   }
   const done = await switchLogin(opId, t1.k, null, { pwMac: extra.pwMac });
-  return { ...done, opId, opSecret };
+  // 9.10.2 D7: this attempt is the winner just linked (the caller already proved the start session).
+  return { ...done, opId, opSecret, ...(r.kind === "change" ? { loginEmail: loginEmailFor(t1.uid) } : {}) };
+}
+
+/** 9.10.2 D7: the winner's login address only while it is still the account's linked login (else null). */
+function currentWinnerEmail(u: Pick<UserDoc, "authUid"> | undefined, winnerUid: string | null | undefined): string | null {
+  return winnerUid && u?.authUid === winnerUid ? loginEmailFor(winnerUid) : null;
 }
 
 /**
@@ -503,7 +516,8 @@ async function finishedChangeOp(req: CallableRequest, requestId: string): Promis
   // 9.10.2 D7: only within doneAt + 15 minutes, and without openAssignments (after that the normal path refuses the
   // retired login).
   if ((op.doneAt?.toMillis() ?? 0) + RECOVERY_WINDOW_MS <= Date.now()) return null;
-  return { stage: "done", accountId: op.accountId, opId, opSecret: opSecretFor(opId, evidenceHash) };
+  const u = (await userRef(op.accountId).get()).data() as UserDoc | undefined;
+  return { stage: "done", accountId: op.accountId, opId, opSecret: opSecretFor(opId, evidenceHash), loginEmail: currentWinnerEmail(u, op.winnerUid) };
 }
 
 async function setAttemptStatus(opId: string, k: number, from: CredentialAttempt["status"], to: CredentialAttempt["status"]) {
@@ -838,9 +852,12 @@ export const RECOVERY_WINDOW_MS = 15 * 60_000;
 /**
  * 9.10.2 D7 복구 조회 (no sign-in): state of a change op proven by the screen's recovery secret. Anything not
  * provable inside the windows (wrong secret, no op, other kind, window over, a later credential transition) is the
- * same { state: "unknown" }. Never returns the account, op secret or assignment counts.
+ * same { state: "unknown" }. Never returns the account, op secret or assignment counts. `done` carries the new
+ * login's Auth address (`loginEmail`, the winner uid that is still linked) so the screen can log in as the new uid
+ * after a reload without asking for the login id; only a caller holding the recovery secret ever gets it.
  */
-export async function credentialOpRecovery(opId: string, recoverySecret: string): Promise<{ state: "done" | "open" | "aborted" | "unknown" }> {
+export type RecoveryResult = { state: "done"; loginEmail: string } | { state: "open" | "aborted" | "unknown" };
+export async function credentialOpRecovery(opId: string, recoverySecret: string): Promise<RecoveryResult> {
   const unknown = { state: "unknown" as const };
   const op = (await opRef(opId).get()).data() as OpDoc | undefined;
   if (!op || op.kind !== "change" || !op.recoveryHash || op.recoveryHash !== sha256Hex(recoverySecret)) return unknown;
@@ -850,7 +867,8 @@ export async function credentialOpRecovery(opId: string, recoverySecret: string)
   if (op.status === "done") {
     if ((op.doneAt?.toMillis() ?? 0) + RECOVERY_WINDOW_MS <= nowMs) return unknown;
     const u = (await userRef(op.accountId).get()).data() as UserDoc | undefined;
-    return u?.authUid && u.authUid === op.winnerUid ? { state: "done" } : unknown;
+    const loginEmail = currentWinnerEmail(u, op.winnerUid);
+    return loginEmail ? { state: "done", loginEmail } : unknown;
   }
   return unknown;
 }

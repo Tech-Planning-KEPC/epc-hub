@@ -95,6 +95,8 @@ export const adminListAccountsDef = defineCallable({ schema: z.object({}).passth
     const gate = l && l.status === "active" ? loginGate(l) : "ok";
     return {
       ...accountSummary(u),
+      // 9.10.2 D6: the linked login uid the screen sends as expectAuthUid (admins see every account).
+      authUid: u.authUid ?? null,
       verifiedEmails: counts[i],
       passwordGate: gate,
       adminSetPassword: l?.origin === "admin_set" && l.status === "active",
@@ -118,7 +120,7 @@ export const adminGetAccountDef = defineCallable({ schema: z.object({ accountId:
     db.collection("departments").where("redirect.toId", "==", id).get(),
   ]);
   return {
-    account: accountSummary(u),
+    account: { ...accountSummary(u), authUid: u.authUid ?? null }, // authUid: 9.10.2 D6 expectAuthUid
     holders: holders.docs
       .map((h) => ({
         round: Number(h.get("round") ?? h.id),

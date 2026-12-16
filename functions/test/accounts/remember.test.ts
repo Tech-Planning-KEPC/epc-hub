@@ -24,6 +24,8 @@ import {
 import * as entry from "../../src/index";
 import { getLoginStageDef, getMyAccountDef } from "../../src/accounts/login";
 import { resetAccountsDef } from "../../src/accounts/reset";
+import { adminGetAccountDef, adminListAccountsDef } from "../../src/accounts/admin";
+import { getCommitteeDepartmentsDef } from "../../src/claims/redirect";
 import { adminQuarantineAccountDef } from "../../src/accounts/lifecycle";
 import { fakeRequest, resetEmulators, seedActiveAccount, staffToken } from "../helpers";
 import { authAccount, expectReason, noAuthReq, rid, seedOrg, staffReq, user } from "./util";
@@ -667,6 +669,30 @@ describe("D6 adminReleaseDevices", () => {
     await db.doc(`authAccounts/${chair}`).update({ status: "retired" });
     expect((await errOf(exec(chair, by, "dept-a", uid, requestId))).reason).toBe("login_not_active");
     expect((await authAccount(uid)).sessionsEndedAt).toBeUndefined();
+  });
+
+  it("expectAuthUid comes from the screens' loads: admin account list / detail, the chair's committee departments (in scope only)", async () => {
+    const { uid, chair, chair20, admin } = await setup();
+    const by = nowSec() - 10;
+    // Admin: adminListAccounts / adminGetAccount carry the linked login uid (null when unlinked).
+    await seedActiveAccount("dept-b", "dept", "10.2");
+    await db.doc("users/dept-b").update({ authUid: null, status: "unregistered" });
+    const list = await adminListAccountsDef.handler(req({}, admin, by, true));
+    const row = (id: string) => list.accounts.find((a: { accountId: string }) => a.accountId === id) as { authUid: string | null };
+    expect(row("dept-a").authUid).toBe(uid);
+    expect(row("dept-b").authUid).toBeNull();
+    expect((await adminGetAccountDef.handler(req({ accountId: "dept-a" }, admin, by, true))).account.authUid).toBe(uid);
+    // Chair: its committee's dept leader carries the uid; another committee's chair cannot load that committee.
+    const mine = await getCommitteeDepartmentsDef.handler(req({}, chair, by));
+    expect(mine.departments.find((d) => d.code === "10.1")?.leader?.authUid).toBe(uid);
+    expect((await errOf(getCommitteeDepartmentsDef.handler(req({ committeeCode: "10" }, chair20, by)))).reason).toBe("not_committee_chair");
+    // The chair's button flow: prepare + execute with that uid ends the target's sessions.
+    const at = nowSec() - 60;
+    await remember(uid, at, 1);
+    const requestId = rid();
+    await prep(chair, by, "dept-a", mine.departments[0].leader!.authUid!, requestId);
+    await expect(exec(chair, by, "dept-a", uid, requestId)).resolves.toMatchObject({ state: "done" });
+    expect((await device(uid, 1)).endReason).toBe("admin_released");
   });
 
   it("a new holder linked to the requester's account cannot fetch or run the old holder's request (request_session_changed)", async () => {

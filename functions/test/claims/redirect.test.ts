@@ -150,6 +150,27 @@ describe("getCommitteeDepartments", () => {
   });
 });
 
+describe("getCommitteeDepartments: the leader's linked login uid (9.10.2 D6 expectAuthUid)", () => {
+  it("chair: only for dept accounts of its own committee; admin: any; unlinked leaders null", async () => {
+    // 10.3's leader points at an account outside committee 10 (a dept account of 20.1): not in the chair's scope.
+    await db.doc("departments/10.3").update({ leaderId: "facility" });
+    const r = await getDepts(as(u.evChair, {}));
+    const leaderOf = (code: string, v = r) => v.departments.find((d) => d.code === code)?.leader;
+    expect(leaderOf("10.2")?.authUid).toBe(u.training);
+    expect(leaderOf("10.1")?.authUid).toBeNull(); // unregistered: no login
+    expect(leaderOf("10.3")?.accountId).toBe("facility");
+    expect(leaderOf("10.3")?.authUid).toBeNull();
+    // Admin: every leader's uid, any committee.
+    const adm = await getDepts(asAdmin(u.admin, { committeeCode: "10" }));
+    expect(leaderOf("10.2", adm)?.authUid).toBe(u.training);
+    expect(leaderOf("10.3", adm)?.authUid).toBe(u.facility);
+    expect(leaderOf("20.1", await getDepts(asAdmin(u.admin, { committeeCode: "20" })))?.authUid).toBe(u.facility);
+    // A chair account set as a leader of its own committee is not a dept account: no uid for the chair.
+    await db.doc("departments/10.2").update({ leaderId: "evangelism-chair" });
+    expect(leaderOf("10.2", await getDepts(as(u.evChair, {})))?.authUid).toBeNull();
+  });
+});
+
 describe("redirect move resume (worker crash safety net)", () => {
   it("a move left pending/running is resumed by the sweep once stalled; fresh moves are left to the trigger", async () => {
     const waiting = [await makeClaim("10.1"), await makeClaim("10.1")];
