@@ -31,7 +31,7 @@ async function ownAccount(prefix: string, password: string) {
   return a;
 }
 
-test("admin default password, then the forced change with the transfer code", async ({ page }) => {
+test("admin default password, then the forced change with the transfer code", async ({ page, browser }, info) => {
   await seedAdmin();
   const a = await ownAccount("mc", "Old-pass-2026!");
   const { adminSetPasswordsDef } = fnLib("accounts/adminPasswords.js");
@@ -62,11 +62,16 @@ test("admin default password, then the forced change with the transfer code", as
   await page.locator("#np1").fill(newPassword);
   await page.locator("#np2").fill(newPassword);
   await page.getByRole("button", { name: "비밀번호 바꾸기" }).click();
-  await expect(page).toHaveURL(/\/login$/, { timeout: 60_000 });
-  await expect(page.getByText("비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요.")).toBeVisible();
-
-  await login(page, { ...a, password: newPassword });
+  // 9.10.2 D7 (1.26): the screen logs in as the new uid itself (address from the done answer, no login id needed)
+  // and opens 결재 대기.
+  await expect(page.getByRole("heading", { name: "결재 대기" })).toBeVisible({ timeout: 60_000 });
   const u = (await db.doc(`users/${a.accountId}`).get()).data()!;
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("epcStaffAuth") ?? "null")?.uid)).toBe(u.authUid);
+
+  // The new password also works on the login screen (another browser).
+  const other = await newActor(browser, info);
+  await login(other, { ...a, password: newPassword });
+  await other.context().close();
   const l = (await db.doc(`authAccounts/${u.authUid}`).get()).data()!;
   expect(l.mustChange ?? false).toBe(false);
   expect(l.origin).toBe("self_change");
