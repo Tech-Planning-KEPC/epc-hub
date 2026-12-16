@@ -15,6 +15,7 @@
 //   The same requestId resumes a half-finished account and returns "reset" for a finished one.
 //
 // Assigned claims stay as they are (status, assignee, openAssignments unchanged; 9.4 open-work refusal removed).
+import { readRetireDevicesTx } from "./remember";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Transaction } from "firebase-admin/firestore";
@@ -176,6 +177,8 @@ async function step1(s: StaffSession, id: string, input: Required<ResetInput>, d
     if (tracksSignatures && deletion && (deletion.holderRound !== u.holderRound ||
         deletion.key !== signatureDeletion("holder", opId, id, u.holderRound).key)) return failWith("reset_retry");
 
+    const retireDevices = await readRetireDevicesTx(tx, u.authUid);
+
     // ---- writes ----
     if (tracksSignatures && deletion) revokeHolderSignaturesTx(tx, deletion, "reset");
     const actorRef = { accountId: s.accountId, authUid: s.uid };
@@ -188,7 +191,7 @@ async function step1(s: StaffSession, id: string, input: Required<ResetInput>, d
         reason: input.reason,
         details: { previousStatus: u.status, holderRound: u.holderRound, source: input.source, requestId: input.requestId },
       },
-    });
+    }, retireDevices);
     alias.apply();
     const opDoc: ResetOpDoc = {
       accountId: id,

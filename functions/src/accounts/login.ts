@@ -12,6 +12,7 @@ import { hmacHex } from "../lib/links";
 import type { AuthAccount } from "../shared/types";
 import { authAccountRef, notifyEmailsCol, userRef, type UserDoc } from "./model";
 import { normalizeLoginId } from "./loginIds";
+import { readRememberSwitch } from "./remember";
 import { loginAccountOf, lookupAddress } from "./addressReservations";
 
 // ---------- getMyAccount ----------
@@ -26,8 +27,13 @@ export async function loginMailState(u: UserDoc) {
 
 export const getMyAccountDef = defineCallable({ schema: z.object({}).passthrough() }, async (_data, req) => {
   // 9.14.10 A: a mustChange login may read its own account name (the password change screen needs it).
+  // 9.10.2 C: a refused session gets the reason code (session_expired, remember_expired, session_released,
+  // login_not_active + retiredFor) with the judged auth_time in the error details (lib/session.ts).
   const s = await requireStaff(req, { allowMustChange: true });
-  const [snap, login] = await Promise.all([userRef(s.accountId).get(), authAccountRef(s.uid).get()]);
+  const [snap, login, rememberDevice] = await Promise.all([userRef(s.accountId).get(), authAccountRef(s.uid).get(), readRememberSwitch()]);
+  // 9.10.2 B/F: the screen's expiry timer and remaining-period notice use only sessionUntil; serverTime lets it
+  // correct the device clock. features.rememberDevice is the effective switch (off acts as paused once opened).
+  const session = { authTime: s.authTime, sessionUntil: s.sessionUntilMs, serverTime: Date.now(), features: { rememberDevice } };
   const u = snap.data() as UserDoc | undefined;
   if (!u || u.authUid !== s.uid || u.status !== "active") denied("login_not_active");
   // 9.14.2 dev (PASSWORD_FORCE_CHANGE=off): the screen offers the change with [나중에] for admin-set passwords.
@@ -50,6 +56,7 @@ export const getMyAccountDef = defineCallable({ schema: z.object({}).passthrough
       adminSetPassword,
       loginMailVerified: false,
       loginMailPrompt: false,
+      ...session,
     };
   }
   const authTimeMs = s.authTime * 1000;
@@ -70,6 +77,7 @@ export const getMyAccountDef = defineCallable({ schema: z.object({}).passthrough
     mustChange: false,
     adminSetPassword,
     ...(await loginMailState(u)),
+    ...session,
   };
 });
 
@@ -126,7 +134,7 @@ export const getLoginEmailDef = defineCallable({ schema: z.object({ loginId: z.s
   }),
 );
 
-export type LoginStage = { stage: "password"; email: string } | { stage: "register"; loginId: string } | { stage: "pending" };
+export type LoginStage = { stage: "password"; email: string; rememberEnabled: boolean } | { stage: "register"; loginId: string } | { stage: "pending" };
 
 /**
  * 9.14.4 1) login screen step one: the PRIMARY login id of an unregistered account opens the registration form, a
@@ -141,7 +149,8 @@ export const getLoginStageDef = defineCallable({ schema: z.object({ loginId: z.s
       if (owner.user.status === "unregistered") return { stage: "register", loginId: owner.user.loginId! };
       if (owner.user.status === "pending_approval" && !owner.user.operatorRecoveryId) return { stage: "pending" };
     }
-    return { stage: "password", email };
+    // 9.10.2 A/F: the "이 기기 기억하기" date field is shown only while the switch is `on` (same for every id).
+    return { stage: "password", email, rememberEnabled: (await readRememberSwitch()) === "on" };
   }),
 );
 

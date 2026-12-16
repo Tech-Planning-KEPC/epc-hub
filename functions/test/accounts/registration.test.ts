@@ -105,8 +105,8 @@ describe("login stage (9.14.4 1), 9.14.7)", () => {
     expect(Date.now() - t0).toBeGreaterThanOrEqual(LOGIN_STAGE_MIN_MS - 5);
     const ghost = await getLoginStageDef.handler(noAuthReq({ loginId: "nobody@kepc.org" }));
     const ghostEmail = await getLoginEmailDef.handler(noAuthReq({ loginId: "nobody@kepc.org" }));
-    expect(ghost).toEqual({ stage: "password", email: ghostEmail.email });
-    expect(await getLoginStageDef.handler(noAuthReq({ loginId: L("training") }))).toEqual({ stage: "password", email: "uid-training@accounts.invalid" });
+    expect(ghost).toEqual({ stage: "password", email: ghostEmail.email, rememberEnabled: false });
+    expect(await getLoginStageDef.handler(noAuthReq({ loginId: L("training") }))).toEqual({ stage: "password", email: "uid-training@accounts.invalid", rememberEnabled: false });
     await applyForRegistration(LEADER, { email: PERSONAL });
     expect(await getLoginStageDef.handler(noAuthReq({ loginId: L(LEADER) }))).toEqual({ stage: "pending" });
     // A pending personal email is not a login address (fake answer), and never opens registration.

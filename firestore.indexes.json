@@ -571,7 +571,8 @@
           "order": "DESCENDING"
         }
       ]
-    }
+    },
+    {"collectionGroup": "devices", "queryScope": "COLLECTION_GROUP", "fields": [{"fieldPath": "endedAt", "order": "ASCENDING"}, {"fieldPath": "expiresAt", "order": "ASCENDING"}]}
   ],
   "fieldOverrides": [
     {"collectionGroup":"approvalProofs","fieldPath":"png","indexes":[]},
@@ -603,6 +604,9 @@
       "collectionGroup": "members",
       "fieldPath": "txn",
       "indexes": []
-    }
+    },
+    {"collectionGroup": "devices", "fieldPath": "deviceId", "indexes": [{"order": "ASCENDING", "queryScope": "COLLECTION"}, {"order": "DESCENDING", "queryScope": "COLLECTION"}, {"order": "ASCENDING", "queryScope": "COLLECTION_GROUP"}]},
+    {"collectionGroup": "devices", "fieldPath": "endedAt", "indexes": [{"order": "ASCENDING", "queryScope": "COLLECTION"}, {"order": "DESCENDING", "queryScope": "COLLECTION"}, {"order": "ASCENDING", "queryScope": "COLLECTION_GROUP"}]},
+    {"collectionGroup": "endRequests", "fieldPath": "issuedAt", "indexes": [{"order": "ASCENDING", "queryScope": "COLLECTION"}, {"order": "DESCENDING", "queryScope": "COLLECTION"}, {"order": "ASCENDING", "queryScope": "COLLECTION_GROUP"}]}
   ]
 }

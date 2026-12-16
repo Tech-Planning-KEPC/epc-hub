@@ -16,12 +16,25 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/authAccounts/$(request.auth.uid)).data;
     }
 
-    // Token-only checks: password provider, exact internal login email, signed in < 30 days ago.
+    // Token-only checks: password provider, exact internal login email. The session age is judged by sessionAlive().
     function staffToken() {
       return request.auth != null
         && request.auth.token.firebase.sign_in_provider == 'password'
-        && request.auth.token.get('email', '') == request.auth.uid + '@accounts.invalid'
-        && request.time.toMillis() < (request.auth.token.auth_time + 30 * 86400) * 1000;
+        && request.auth.token.get('email', '') == request.auth.uid + '@accounts.invalid';
+    }
+
+    // Session judgment (design 9.10.2 C, same rule and order as functions/src/lib/session.ts judgeSession):
+    //   integer auth_time -> 1. end-every-session boundary (sessionsEndedAt commit time + 2 s margin)
+    //   -> 2. admins ignore the remember map -> 3. a remembered key decides alone -> 4. else auth_time + 30 days.
+    // Reads only the authAccounts doc acct() already reads (one get() per evaluation).
+    function sessionAlive() {
+      let a = acct();
+      let t = request.auth.token.auth_time;
+      let k = string(t);
+      let m = a.accountType == 'admin' ? {} : a.get('rememberUntil', {});
+      return t is int
+        && (!('sessionsEndedAt' in a) || t * 1000 > a.sessionsEndedAt.toMillis() + 2000)
+        && (k in m ? request.time < m[k] : request.time.toMillis() < (t + 30 * 86400) * 1000);
     }
 
     // Active login link (authAccounts.status == "active"; enrolling/retired/abandoned have no rights).
@@ -30,13 +43,15 @@ service cloud.firestore {
     // (design 9.10.1 B); keep the marker exactly as is.
     // A login with an admin-set password (mustChange, design 9.14.2 / 9.14.10 A) has no read rights at all until the
     // password is changed; checked on the same authAccounts get(), so no extra document read.
+    // sessionAlive() (9.10.2 C) is part of every staff check: every protected read goes through staff().
     function staff() {
       return staffToken()
         && acct().status == 'active'
         && acct().get('mustChange', false) != true
         && (acct().accountType != 'admin'
             || request.auth.token.firebase.get('sign_in_second_factor', '') == 'totp'
-            /*DEV_ADMIN_MFA_OFF*/);
+            /*DEV_ADMIN_MFA_OFF*/)
+        && sessionAlive();
     }
 
     function isType(t) { return staff() && acct().accountType == t; }

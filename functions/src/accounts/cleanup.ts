@@ -7,6 +7,7 @@ import { loginEmailFor } from "../lib/session";
 import { adminsRef, attemptUidRef, authAccountRef, getUserTx, opRef, userRef, type CredentialAttempt, type CredentialOpDoc } from "./model";
 import { authOps } from "./authOps";
 import { disableRetiredLogin } from "./revoke";
+import { deleteLoginAccountTree } from "./remember";
 import { quarantineTx } from "./lifecycle";
 import { checkChairResetRedirects } from "./reset";
 import { scrubDueAddressMails } from "../mail/scrub";
@@ -161,6 +162,8 @@ async function reconcileAll(report: CleanupReport) {
       try {
         await authOps.deleteLoginUser(u.uid);
         report.usersDeleted++;
+        // 9.10.2 B / 9.14.10 D: a retired login whose Auth user is gone is removed with its devices and endRequests.
+        if (a?.status === "retired" || a?.status === "abandoned") await deleteLoginAccountTree(u.uid);
       } catch {
         report.failures++;
       }

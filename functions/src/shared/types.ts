@@ -100,6 +100,8 @@ export interface UserAccount {
   createdAt?: Ts;
   createdBy?: string;
   lastLoginAt?: Ts | null;
+  /** 9.10.2 B: written whenever a write ends a session of this account's login (signal only, never read). */
+  sessionsChangedAt?: Ts | null;
 }
 
 export interface AuthAccount {
@@ -130,7 +132,19 @@ export interface AuthAccount {
   mustChangeUntil?: Ts | null;
   /** 9.14.10 A 전달 코드: hash of the 8-digit transfer code the admin hands over with the password. Never the code. */
   transferCodeHash?: string | null;
+  /** 9.10.2 B: why this login was retired (written by the retire transactions; older docs have none). */
+  retiredFor?: RetiredFor | null;
+  /**
+   * 9.10.2 B/C 로그인 기기 기억: auth_time (seconds, as a decimal string) -> expiry, or the instant the session was
+   * released/ended (end mark). Functions only. Admin logins ignore this map (C 2).
+   */
+  rememberUntil?: Record<string, Ts>;
+  /** 9.10.2 C 1: commit time of the last "end every session" transaction (D3 all, D6). Never moves back. */
+  sessionsEndedAt?: Ts | null;
 }
+
+export const RETIRED_FOR = ["admin_set_expired", "password_changed", "account_ended"] as const;
+export type RetiredFor = (typeof RETIRED_FOR)[number];
 
 export const AUTH_ORIGINS = ["registration", "self_change", "admin_set", "reset_link"] as const;
 export type AuthOrigin = (typeof AUTH_ORIGINS)[number];

@@ -67,6 +67,14 @@ export const completeCredentialOp = completeCredentialOpDef.fn;
 export const resumeCredentialOp = resumeCredentialOpDef.fn;
 export const getCredentialOpResult = getCredentialOpResultDef.fn;
 
+// 로그인 기기 기억 (9.10.2, 1.26)
+import { adminReleaseDevicesDef, listRememberedDevicesDef, rebindDeviceDef, releaseDevicesDef, rememberDeviceDef } from "./rememberFns";
+export const rememberDevice = rememberDeviceDef.fn;
+export const rebindDevice = rebindDeviceDef.fn;
+export const releaseDevices = releaseDevicesDef.fn;
+export const listRememberedDevices = listRememberedDevicesDef.fn;
+export const adminReleaseDevices = adminReleaseDevicesDef.fn;
+
 // password reset (9.7)
 export const requestPasswordReset = requestPasswordResetDef.fn;
 export const decidePasswordReset = decidePasswordResetDef.fn;

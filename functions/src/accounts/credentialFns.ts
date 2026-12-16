@@ -3,17 +3,21 @@
 import { adminTotpOff } from "../lib/env";
 import { z } from "zod";
 import { defineCallable } from "../lib/callable";
-import { denied, notFound } from "../lib/errors";
+import { denied, invalid, notFound } from "../lib/errors";
 import { hitLimits } from "../lib/rateLimit";
-import { clientIp } from "../lib/session";
+import { clientIp, requireStaff } from "../lib/session";
 import { opRef, type CredentialOpDoc } from "./model";
-import { completeAdminOp, credentialOpResult, operatorEvidenceHash, requireRequestId, runCredentialFlow, switchLogin, type EvidenceInput } from "./credentialOps";
+import { completeAdminOp, credentialOpRecovery, credentialOpResult, opIdFor, operatorEvidenceHash, requireRequestId, runCredentialFlow, switchLogin, type EvidenceInput } from "./credentialOps";
+import { requireAccountId } from "./model";
 import { sha256Hex, verifyToken } from "../lib/links";
 import { proofSchema } from "./mustChangeFlow";
 
 const requestIdSchema = z.string().min(8).max(64);
 const pwSchema = z.string().min(1).max(200);
 const tokenSchema = z.string().min(10).max(4096);
+/** 9.10.2 D7: hex SHA-256 of the screen's recovery secret (32 random bytes, base64url). */
+const recoveryHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+const recoverySecretSchema = z.string().regex(/^[A-Za-z0-9_-]{32,128}$/);
 
 const linkLimits = (req: Parameters<typeof clientIp>[0]) => [
   { key: `credLink:ip:${clientIp(req)}`, max: 30, windowSeconds: 3600 },
@@ -41,8 +45,9 @@ export const completePasswordResetDef = defineCallable(
  * needs `proof` (login personal email code or transfer code).
  */
 export const changePasswordDef = defineCallable(
-  { schema: z.object({ requestId: requestIdSchema, newPassword: pwSchema, proof: proofSchema.optional() }) },
-  async (data, req) => runCredentialFlow({ kind: "change" }, req, requireRequestId(data.requestId), data.newPassword, { proof: data.proof }),
+  { schema: z.object({ requestId: requestIdSchema, newPassword: pwSchema, proof: proofSchema.optional(), recoveryHash: recoveryHashSchema.optional() }) },
+  async (data, req) =>
+    runCredentialFlow({ kind: "change" }, req, requireRequestId(data.requestId), data.newPassword, { proof: data.proof, recoveryHash: data.recoveryHash ?? null }),
 );
 
 const evidenceSchema = z.discriminatedUnion("kind", [
@@ -53,10 +58,13 @@ const evidenceSchema = z.discriminatedUnion("kind", [
 
 /** Same requestId + same evidence: continue the op with a NEW attempt (new uid), or report it done (9.11 끊긴 경우). */
 export const resumeCredentialOpDef = defineCallable(
-  { schema: z.object({ requestId: requestIdSchema, evidence: evidenceSchema, newPassword: pwSchema, proof: proofSchema.optional() }) },
+  { schema: z.object({ requestId: requestIdSchema, evidence: evidenceSchema, newPassword: pwSchema, proof: proofSchema.optional(), recoveryHash: recoveryHashSchema.optional() }) },
   async (data, req) => {
     if (data.evidence.kind !== "change") await hitLimits(linkLimits(req));
-    return runCredentialFlow(data.evidence as EvidenceInput, req, requireRequestId(data.requestId), data.newPassword, { proof: data.proof });
+    return runCredentialFlow(data.evidence as EvidenceInput, req, requireRequestId(data.requestId), data.newPassword, {
+      proof: data.proof,
+      recoveryHash: data.recoveryHash ?? null,
+    });
   },
 );
 
@@ -82,6 +90,10 @@ export const completeCredentialOpDef = defineCallable(
     let hash: string;
     if (ev.kind === "change") {
       if (!req.auth) denied("unauthenticated");
+      // 9.10.2 D7 직접 완료: the caller must be the start session's uid with a session valid by C (the switch then
+      // re-judges the recorded start session itself).
+      const s = await requireStaff(req, { allowMustChange: true });
+      if (op.startSession && op.startSession.uid !== s.uid) denied("start_session_mismatch");
       hash = sha256Hex(`change|${req.auth.uid}`);
     } else if (ev.kind === "registration" && ev.token.startsWith("op.")) {
       if (!totpOff) denied("totp_login_required"); // operator links are admin-only (TOTP path)
@@ -96,11 +108,32 @@ export const completeCredentialOpDef = defineCallable(
   },
 );
 
-/** Only says whether the op finished; grants nothing (9.11 끊긴 경우). */
+/**
+ * Only says whether the op finished; grants nothing (9.11 끊긴 경우). Two forms (one IP limit for both):
+ *   { opId, opSecret }                                  -> { status, done }
+ *   { opId | accountId + requestId, recoverySecret }    -> { state: "done" | "open" | "aborted" | "unknown" } (9.10.2 D7)
+ */
 export const getCredentialOpResultDef = defineCallable(
-  { schema: z.object({ opId: z.string().min(16).max(64), opSecret: z.string().min(16).max(128) }) },
+  {
+    schema: z.object({
+      opId: z.string().min(16).max(64).optional(),
+      opSecret: z.string().min(16).max(128).optional(),
+      accountId: z.string().max(100).optional(),
+      requestId: requestIdSchema.optional(),
+      recoverySecret: recoverySecretSchema.optional(),
+    }),
+  },
   async (data, req) => {
     await hitLimits([{ key: `credResult:ip:${clientIp(req)}`, max: 60, windowSeconds: 3600 }]);
+    if (data.recoverySecret) {
+      let opId = data.opId;
+      if (!opId) {
+        if (!data.accountId || !data.requestId) invalid("invalid_input");
+        opId = opIdFor("change", requireAccountId(data.accountId), requireRequestId(data.requestId));
+      }
+      return credentialOpRecovery(opId, data.recoverySecret);
+    }
+    if (!data.opId || !data.opSecret) invalid("invalid_input");
     return credentialOpResult(data.opId, data.opSecret);
   },
 );
