@@ -1,10 +1,10 @@
-// [모든 기기 로그아웃] for an account (9.10.2 A, D6; 1.26): admin, from the account row menu (not the own account).
-// A reason (5+ characters) and the 5-minute re-auth at prepare; execute is bound to that request record. The
-// target's linked login uid is read when the dialog opens (expectAuthUid): users/{id} is readable for admins.
+// [모든 기기 로그아웃] for an account (9.10.2 A, D6; 1.26): admin from the account row menu (not the own account),
+// chair from the 부장 결재 위임 screen (its committee's dept leader accounts). A reason (5+ characters) and the
+// 5-minute re-auth at prepare; execute is bound to that request record. expectAuthUid is the target's linked login
+// uid the screen received when it loaded the account (adminListAccounts / adminGetAccount / getCommitteeDepartments);
+// after target_changed the dialog asks the screen to load it again.
 import { useEffect, useRef, useState } from "react";
-import { doc, getDoc } from "firebase/firestore";
 import { ApiError } from "../../lib/api";
-import { firestore } from "../../lib/firebaseFirestore";
 import { useSession } from "../../lib/session";
 import { rememberHooks } from "../../lib/remember/device";
 import { clearEndAll, runAdminEndAll } from "../../lib/remember/endAll";
@@ -15,10 +15,19 @@ import { messageOf } from "./flows";
 
 const isRefusal = (e: unknown) => e instanceof ApiError && REFUSAL_CODES.has(e.reason);
 
-export function EndSessionsModal({ accountId, label, onClose, onDone }: { accountId: string; label: string; onClose: () => void; onDone: () => void }) {
+export function EndSessionsModal({ accountId, label, authUid, reloadTarget, onClose, onDone }: {
+  accountId: string;
+  label: string;
+  /** The target's linked login uid from the screen's load (null: no login linked). */
+  authUid: string | null;
+  /** Load the account again and return its linked login uid now (after target_changed / an unconfirmed result). */
+  reloadTarget: () => Promise<string | null>;
+  onClose: () => void;
+  onDone: () => void;
+}) {
   const { rememberCtx } = useSession();
   const { run, dialog } = useReauth();
-  const [uid, setUid] = useState<string | null | undefined>(undefined);
+  const [uid, setUid] = useState<string | null | undefined>(authUid);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; tone: "info" | "error" | "success" } | null>(null);
@@ -28,17 +37,13 @@ export function EndSessionsModal({ accountId, label, onClose, onDone }: { accoun
   async function loadTarget() {
     setUid(undefined);
     try {
-      const snap = await getDoc(doc(firestore, "users", accountId));
-      setUid((snap.get("authUid") as string | null | undefined) ?? null);
+      setUid(await reloadTarget());
     } catch (e) {
       setErr(messageOf(e));
       setUid(null);
     }
   }
-  useEffect(() => {
-    void loadTarget();
-    return () => clearEndAll();
-  }, [accountId]);
+  useEffect(() => () => clearEndAll(), [accountId]);
 
   async function submit() {
     if (!uid) return;

@@ -23,6 +23,8 @@ interface AccountRow {
   openAssignments: number;
   resettingFor: string | null;
   hasLogin: boolean;
+  /** 9.10.2 D6: the linked login uid (expectAuthUid of [모든 기기 로그아웃]); null when unlinked. */
+  authUid?: string | null;
   lastLoginAt: number | null;
   verifiedEmails?: number;
   loginId: string | null;
@@ -1239,7 +1241,14 @@ export function AdminAccountsPage() {
         </div>
       </main>
       {endSessions && (
-        <EndSessionsModal accountId={endSessions.accountId} label={endSessions.label} onClose={() => setEndSessions(null)} onDone={() => void load()} />
+        <EndSessionsModal
+          accountId={endSessions.accountId}
+          label={endSessions.label}
+          authUid={endSessions.authUid ?? null}
+          reloadTarget={() => call<Detail>("adminGetAccount", { accountId: endSessions.accountId }).then((d) => d.account.authUid ?? null)}
+          onClose={() => setEndSessions(null)}
+          onDone={() => void load()}
+        />
       )}
       {modal === "create" && <CreateAccountModal onClose={() => setModal(null)} onCreated={() => void load()} />}
       {modal === "bulkLoginId" && (

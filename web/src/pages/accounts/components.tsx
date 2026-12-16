@@ -153,7 +153,8 @@ export const isCancelled = (e: unknown) => e instanceof Error && e.message === "
 // ---------- new password + admin TOTP ----------
 
 export type FlowResult =
-  | { stage: "done"; accountId: string; openAssignments: number; opId: string; opSecret: string }
+  /** loginEmail: password change only (9.10.2 D7), the new login's Auth address. */
+  | { stage: "done"; accountId: string; openAssignments: number; opId: string; opSecret: string; loginEmail?: string | null }
   | { stage: "enroll_totp"; accountId: string; opId: string; opSecret: string; attemptNo: number; uid: string; loginEmail: string; expiresAt: number };
 
 const OP_KEY = "epc.credentialOp";

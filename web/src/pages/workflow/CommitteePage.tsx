@@ -3,6 +3,7 @@
 // 되돌리기), and [초기화] of the committee's dept accounts (checkboxes, reason, re-auth, per-account results).
 // Chairs see their committee; admins pick any committee. Below the departments: redirect history (period, moved/routed/
 // returned counts, who set it) so load piling up on one leader can be noticed (6.3, 8.2 리다이렉트 이력).
+// Chairs also get [모든 기기 로그아웃] per dept leader account (9.10.2 A/D6; hidden while the remember switch is off).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { addDays, pacificDate } from "@shared/time";
 import { StaffLayout } from "../../components/StaffLayout";
@@ -15,12 +16,15 @@ import { ACCOUNT_STATUS_LABEL } from "./adminApi";
 import { fmtDate, fmtDateTime } from "./format";
 import { Button, Field, FormGrid, Notice, PageTitle, Sheet, Stack } from "../../ui";
 import { isCancelled, useReauth } from "../accounts/components";
+import { EndSessionsModal } from "../accounts/EndSessionsModal";
+import { endSessionsTarget, type EndTarget } from "./endSessionsTarget";
 
 interface DeptView {
   code: string;
   name: string;
   active: boolean;
-  leader: { accountId: string; status: string; holderName: string | null; openAssignments: number; processable: boolean } | null;
+  /** authUid: 9.10.2 D6 expectAuthUid (the linked login, only inside the caller's scope; null when none). */
+  leader: { accountId: string; status: string; holderName: string | null; openAssignments: number; processable: boolean; authUid?: string | null } | null;
   redirect: {
     toDeptCode: string;
     toDeptName: string;
@@ -150,8 +154,10 @@ export function RedirectHistory({ committeeCode, refreshKey }: { committeeCode?:
 const resettable = (d: DeptView) => !!d.leader && d.leader.status !== "unregistered";
 
 export default function CommitteePage() {
-  const { account } = useSession();
+  const { account, rememberSwitch } = useSession();
   const isAdmin = account?.accountType === "admin";
+  const isChair = account?.accountType === "chair";
+  const [endSessions, setEndSessions] = useState<EndTarget | null>(null);
   const [code, setCode] = useState<string>("");
   const [data, setData] = useState<Result | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -207,7 +213,8 @@ export default function CommitteePage() {
               <div className="wf-delegation-grid">
                 {data.departments.map((dept) => (
                   <DepartmentDelegation key={dept.code} dept={dept} checked={checked}
-                    onSelect={toggle} onEdit={() => setEditing(dept)} />
+                    onSelect={toggle} onEdit={() => setEditing(dept)}
+                    endTarget={endSessionsTarget(dept, { isChair, rememberSwitch })} onEndSessions={setEndSessions} />
                 ))}
               </div>
             </section>
@@ -245,6 +252,21 @@ export default function CommitteePage() {
             }}
           />
         )}
+        {endSessions && (
+          <EndSessionsModal
+            accountId={endSessions.accountId}
+            label={endSessions.label}
+            authUid={endSessions.authUid}
+            reloadTarget={() =>
+              call<Result>("getCommitteeDepartments", {}).then((r) => {
+                setData(r);
+                return r.departments.find((d) => d.leader?.accountId === endSessions.accountId)?.leader?.authUid ?? null;
+              })
+            }
+            onClose={() => setEndSessions(null)}
+            onDone={load}
+          />
+        )}
         {resetting && data && (
           <ResetDialog
             accounts={data.departments
@@ -265,11 +287,13 @@ export default function CommitteePage() {
   );
 }
 
-function DepartmentDelegation({ dept, checked, onSelect, onEdit }: {
+function DepartmentDelegation({ dept, checked, onSelect, onEdit, endTarget, onEndSessions }: {
   dept: DeptView;
   checked: Set<string>;
   onSelect: (id: string, on: boolean) => void;
   onEdit: () => void;
+  endTarget: EndTarget | null;
+  onEndSessions: (t: EndTarget) => void;
 }) {
   const { leader, redirect } = dept;
   const leaderActive = leader?.status === "active";
@@ -316,6 +340,12 @@ function DepartmentDelegation({ dept, checked, onSelect, onEdit }: {
         {(redirect || (dept.active && leader)) && (
           <Button variant={redirect ? "secondary" : "primary"} block={false} onClick={onEdit}>
             {redirect ? "위임 관리" : "위임 설정"}
+          </Button>
+        )}
+        {endTarget && (
+          <Button variant="danger" block={false} disabled={!endTarget.authUid} aria-label={`${dept.name} 부장 계정 모든 기기 로그아웃`}
+            onClick={() => onEndSessions(endTarget)}>
+            모든 기기 로그아웃
           </Button>
         )}
       </div>

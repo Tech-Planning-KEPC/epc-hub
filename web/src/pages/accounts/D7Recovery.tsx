@@ -30,7 +30,7 @@ export async function startD7Change(o: {
   const { recoveryHash } = await beginD7(o);
   try {
     const r = await o.send(recoveryHash);
-    setD7OpId(r.opId);
+    setD7OpId(r.opId, r.stage === "done" ? r.loginEmail : null);
     return r;
   } catch (e) {
     if (reasonOf(e) === "start_session_ended") {
