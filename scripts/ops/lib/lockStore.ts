@@ -75,6 +75,32 @@ export function randomOwner(): string {
 }
 
 type Mutation = { next?: OpsLock | "delete"; serverTimeFields?: string[]; extra?: (tx: FsTx, cur: OpsLock) => Promise<void> | void };
+type Expect = LockStateName | (() => LockStateName);
+interface FenceOpts {
+  /** Session state change applied after a successful commit INSIDE the serialized job (no renew slips in between). */
+  then?: () => void;
+  /** Check the clock skew with a write-free transaction first (before side-effect writes to other documents). */
+  precheckSkew?: boolean;
+}
+
+/**
+ * A copy of `doc` without the dotted `paths`. A field that gets a REQUEST_TIME transform must not also be written
+ * with a value (not even null) in the same write: Firestore rejects a write that both sets and transforms one field
+ * path. Every write with serverTimeFields goes through this, so the field gets ONLY the transform.
+ */
+export function withoutPaths(doc: Record<string, any>, paths: string[]): Record<string, any> {
+  const out = structuredClone(doc);
+  for (const p of paths) {
+    const parts = p.split(".");
+    let o: any = out;
+    for (const k of parts.slice(0, -1)) {
+      o = o?.[k];
+      if (o == null || typeof o !== "object") break;
+    }
+    if (o != null && typeof o === "object") delete o[parts[parts.length - 1]];
+  }
+  return out;
+}
 
 export interface SessionOpts {
   fs: FirestoreClient;
@@ -93,7 +119,15 @@ export class OpsSession {
   expect: LockStateName = "held";
   lastFence: { server: number; local: number } | null = null;
   lost = false;
+  /** Set once release() deleted the lock: later renew ticks do nothing. */
+  finished = false;
   private timer: ReturnType<typeof setInterval> | null = null;
+  /**
+   * Every fenced transaction (and the renew tick) runs one at a time, in call order. A renewal that started before a
+   * state change (held -> verify_failed, recovering -> held, release) therefore reads the state that change left,
+   * instead of failing its fence on a stale expected state and marking the session lost.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(o: SessionOpts) {
     this.fs = o.fs;
@@ -103,21 +137,53 @@ export class OpsSession {
     this.log = o.log ?? (() => undefined);
   }
 
+  private serial<T>(job: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(job, job);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
   async readLock(): Promise<OpsLock | null> {
     return decodeLock(await this.fs.get(LOCK_PATH));
+  }
+
+  /**
+   * Clock skew pre-check before a write with side effects: a transaction without writes gives the server time
+   * (commit time) at no cost to the lock. If this backend gives no commit time for an empty commit the pre-check is
+   * skipped; the post-commit check of the real write still applies.
+   */
+  async checkClockSkew(): Promise<void> {
+    let before = 0;
+    let commitTime: number;
+    try {
+      ({ commitTime } = await this.fs.runTransaction(async (tx) => {
+        before = this.clock.now(); // recaptured on every retry of the transaction
+        await tx.get(LOCK_PATH);
+      }));
+    } catch (e) {
+      if (/no commitTime/.test((e as Error).message)) {
+        this.log("NOTE: clock skew pre-check unavailable (empty commit has no commit time); relying on the post-commit check");
+        return;
+      }
+      throw e;
+    }
+    this.checkSkew(commitTime, before, this.clock.now());
   }
 
   /** Take the lock (held) or become the recovering owner. Throws LockBusy. */
   async acquire(): Promise<{ state: "held" | "recovering"; lock: OpsLock }> {
     const me: Me = { owner: this.owner, command: this.command };
-    const local = this.clock.now();
+    // Skew first: a machine whose clock is off never writes the lock at all (design H).
+    await this.checkClockSkew();
+    let local = 0;
     const { result, commitTime } = await this.fs.runTransaction(async (tx) => {
+      local = this.clock.now(); // local-before of the attempt that commits (recaptured on each retry)
       const cur = decodeLock(await tx.get(LOCK_PATH));
       // Server time is unknown before commit: judge expiry with local time minus the allowed skew (conservative:
       // a lease is treated as still valid for up to 30 s longer than the server would).
       const d = decideAcquire(cur, local - MAX_CLOCK_SKEW_MS, me);
       if (d.kind === "busy") return d;
-      tx.set(LOCK_PATH, { ...encodeLock(d.next), lastFenceAt: null }, { serverTimeFields: ["lastFenceAt"] });
+      tx.set(LOCK_PATH, withoutPaths(encodeLock(d.next), ["lastFenceAt"]), { serverTimeFields: ["lastFenceAt"] });
       return d;
     });
     if (result.kind === "busy") throw new LockBusy(result.reason);
@@ -141,22 +207,36 @@ export class OpsSession {
     return { state: this.expect as "held" | "recovering", lock: result.next };
   }
 
+  /** Both the local time before the transaction and the local time after it must be within 30 s of the commit time. */
+  private checkSkew(commitTime: number, localBefore: number, localAfter: number) {
+    if (!skewOk(commitTime, localBefore) || !skewOk(commitTime, localAfter)) {
+      throw new Error(
+        `clock skew: server ${new Date(commitTime).toISOString()} vs local ${new Date(localBefore).toISOString()}..${new Date(localAfter).toISOString()} (> 30 s)`,
+      );
+    }
+  }
+
   private afterCommit(commitTime: number, localBefore: number) {
     const localAfter = this.clock.now();
-    if (!skewOk(commitTime, localAfter) && !skewOk(commitTime, localBefore)) {
-      throw new Error(`clock skew: server ${new Date(commitTime).toISOString()} vs local ${new Date(localAfter).toISOString()} (> 30 s)`);
-    }
+    this.checkSkew(commitTime, localBefore, localAfter);
     this.lastFence = { server: commitTime, local: localAfter };
   }
 
-  /** Generic fenced transaction. */
-  private async fenced(expect: LockStateName, mutate: (cur: OpsLock) => Mutation): Promise<{ lock: OpsLock; commitTime: number }> {
+  /** Generic fenced transaction, serialized with every other fenced transaction of this session. */
+  private fenced(expect: Expect, mutate: (cur: OpsLock) => Mutation, opts: FenceOpts = {}): Promise<{ lock: OpsLock; commitTime: number }> {
+    return this.serial(() => this.fencedNow(expect, mutate, opts));
+  }
+
+  private async fencedNow(expectArg: Expect, mutate: (cur: OpsLock) => Mutation, opts: FenceOpts = {}): Promise<{ lock: OpsLock; commitTime: number }> {
     if (this.lost) throw new LostOwnership("ownership already lost");
-    const local = this.clock.now();
+    const expect = typeof expectArg === "function" ? expectArg() : expectArg;
+    if (opts.precheckSkew) await this.checkClockSkew();
+    let local = 0;
     let leaseUntilRead = 0;
     let after: OpsLock | null = null;
     let outcome: { ok: true } | { ok: false; reason: string } = { ok: true };
     const { commitTime } = await this.fs.runTransaction(async (tx) => {
+      local = this.clock.now(); // local-before of the attempt that commits (recaptured on each retry)
       const cur = decodeLock(await tx.get(LOCK_PATH));
       const est = local + MAX_CLOCK_SKEW_MS + LEASE_CHECK_MARGIN_MS;
       outcome = checkFence(cur, this.owner, expect, est);
@@ -169,7 +249,8 @@ export class OpsSession {
         after = null;
       } else {
         const next = m.next ?? (cur as OpsLock);
-        tx.set(LOCK_PATH, { ...encodeLock(next), lastFenceAt: null }, { serverTimeFields: ["lastFenceAt", ...(m.serverTimeFields ?? [])] });
+        const timeFields = ["lastFenceAt", ...(m.serverTimeFields ?? [])];
+        tx.set(LOCK_PATH, withoutPaths(encodeLock(next), timeFields), { serverTimeFields: timeFields });
         after = next;
       }
     });
@@ -185,6 +266,7 @@ export class OpsSession {
       throw new LostOwnership("fence committed after the lease ended");
     }
     this.afterCommit(commitTime, local);
+    opts.then?.();
     return { lock: (after ?? (null as unknown)) as OpsLock, commitTime };
   }
 
@@ -194,10 +276,10 @@ export class OpsSession {
   async fence(minRemaining = 0): Promise<number> {
     const renewIfShort = (cur: OpsLock): Mutation =>
       needsRenewal(cur, this.clock.now() + MAX_CLOCK_SKEW_MS, minRemaining) ? { next: renewed(cur, this.clock.now()) } : {};
-    let r = await this.fenced(this.expect, renewIfShort);
+    let r = await this.fenced(() => this.expect, renewIfShort);
     // Renewal uses the local clock; confirm the lease really has minRemaining at the server fence time.
     if (minRemaining > 0 && this.expect !== "verify_failed" && r.lock.leaseUntil - r.commitTime < minRemaining) {
-      r = await this.fenced(this.expect, (cur) => ({ next: renewed(cur, this.clock.now()) }));
+      r = await this.fenced(() => this.expect, (cur) => ({ next: renewed(cur, this.clock.now()) }));
       if (r.lock.leaseUntil - r.commitTime < minRemaining) throw new Error("could not get the required lease time at the fence");
     }
     return r.commitTime;
@@ -209,8 +291,16 @@ export class OpsSession {
     return this.lastFence.server;
   }
 
+  /**
+   * Lease renewal. Runs in the session's queue and reads the expected state when its turn comes, so a tick that
+   * started before a state change renews against the new state. Nothing to renew after release or in verify_failed
+   * (whose leaseUntil is never extended).
+   */
   async renew(): Promise<void> {
-    await this.fenced(this.expect, (cur) => ({ next: renewed(cur, this.clock.now()) }));
+    await this.serial(async () => {
+      if (this.finished || this.expect === "verify_failed") return;
+      await this.fencedNow(() => this.expect, (cur) => ({ next: renewed(cur, this.clock.now()) }));
+    });
   }
 
   /**
@@ -237,11 +327,11 @@ export class OpsSession {
 
   /** Write grantExpiresAt = max(old, planned) BEFORE the IAM change. */
   async writeGrant(planned: number): Promise<OpsLock> {
-    return (await this.fenced(this.expect, (cur) => ({ next: withGrant(cur, planned) }))).lock;
+    return (await this.fenced(() => this.expect, (cur) => ({ next: withGrant(cur, planned) }))).lock;
   }
 
   async recordOperation(name: string): Promise<void> {
-    await this.fenced(this.expect, (cur) => ({ next: withOperation(cur, name) }));
+    await this.fenced(() => this.expect, (cur) => ({ next: withOperation(cur, name) }));
   }
 
   /** recovering -> held. `serverLowerBound` is a fence time already >= deadline (commit times only grow). */
@@ -254,14 +344,12 @@ export class OpsSession {
         return {};
       }
       return { next: recoveredToHeld(cur) };
-    });
+    }, { then: () => void (bad ? undefined : (this.expect = "held")) });
     if (bad as string | null) throw new Error(`cannot finish recovery: ${bad}`);
-    this.expect = "held";
   }
 
   async markVerifyFailed(cause: string): Promise<OpsLock> {
-    const r = await this.fenced("held", (cur) => ({ next: toVerifyFailed(cur, cause), serverTimeFields: ["failure.at"] }));
-    this.expect = "verify_failed";
+    const r = await this.fenced("held", (cur) => ({ next: toVerifyFailed(cur, cause), serverTimeFields: ["failure.at"] }), { then: () => void (this.expect = "verify_failed") });
     this.stopAutoRenew();
     return r.lock;
   }
@@ -296,9 +384,14 @@ export class OpsSession {
 
   /** The only writer of settings/liveRelease (deploy.sh), inside a fence. */
   async writeLiveRelease(live: LiveRelease): Promise<void> {
-    await this.fenced("held", () => ({
-      extra: (tx) => tx.set(LIVE_RELEASE_PATH, { ...live, writtenAt: null, writtenBy: this.owner }, { serverTimeFields: ["writtenAt"] }),
-    }));
+    await this.fenced(
+      "held",
+      () => ({
+        // writtenAt gets only the REQUEST_TIME transform (no value in the same write).
+        extra: (tx) => tx.set(LIVE_RELEASE_PATH, { ...live, writtenBy: this.owner }, { serverTimeFields: ["writtenAt"] }),
+      }),
+      { precheckSkew: true },
+    );
   }
 
   /** open-remember-device: rememberDevice = "on" (and rememberDeviceOpenedAt the first time), inside a fence. */
@@ -313,13 +406,28 @@ export class OpsSession {
         if (f) tx.update(FEATURES_PATH, { rememberDevice: "on" }, opts);
         else tx.set(FEATURES_PATH, { rememberDevice: "on" }, opts);
       },
-    }));
+    }), { precheckSkew: true });
     return { firstOpen };
   }
 
-  /** Normal end: delete the lock doc (only from held, by its owner). */
+  /**
+   * Normal end: delete the lock doc (only from held, by its owner). A lock that carries a failure record is never
+   * deleted here: only scripts/deploy.sh may take over a failure (its recovery clears the record first).
+   */
   async release(): Promise<void> {
     this.stopAutoRenew();
-    await this.fenced("held", () => ({ next: "delete" }));
+    let refused = false;
+    await this.fenced(
+      "held",
+      (cur) => {
+        if (cur.failure) {
+          refused = true;
+          return {};
+        }
+        return { next: "delete" };
+      },
+      { then: () => void (this.finished = !refused) },
+    );
+    if (refused) throw new Error("the ops lock carries a failure record; not deleting it (only scripts/deploy.sh may take over)");
   }
 }

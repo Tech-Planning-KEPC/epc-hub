@@ -1,6 +1,6 @@
 // In-memory fakes for the ops tooling tests. Nothing here talks to a network.
 import { crc32, deflateRawSync } from "node:zlib";
-import type { FirestoreClient, FsTx, WriteOpts } from "../lib/firestore.ts";
+import { assertNoValueForTransform, type FirestoreClient, type FsTx, type WriteOpts } from "../lib/firestore.ts";
 import type { AccessToken, Gcp, RulesRelease, ServiceAccount } from "../lib/gcp.ts";
 import { HttpError } from "../lib/gcp.ts";
 import type { Policy } from "../lib/iamPolicy.ts";
@@ -59,13 +59,16 @@ export class FakeFirestore implements FirestoreClient {
     const writes: ((commit: number) => void)[] = [];
     const tx: FsTx = {
       get: async (p) => clone(this.docs.get(p) ?? null),
-      set: (p, data, opts?: WriteOpts) =>
+      set: (p, data, opts?: WriteOpts) => {
+        assertNoValueForTransform(data, opts?.serverTimeFields); // as Firestore: never value + transform on one field
         writes.push((c) => {
           const d = clone(data);
           for (const f of opts?.serverTimeFields ?? []) setPath(d, f, new Date(c));
           this.docs.set(p, d);
-        }),
-      update: (p, data, opts) =>
+        });
+      },
+      update: (p, data, opts) => {
+        assertNoValueForTransform(data, opts?.serverTimeFields);
         writes.push((c) => {
           const cur = this.docs.get(p);
           if (!cur) throw new Error(`update of missing ${p}`);
@@ -73,7 +76,8 @@ export class FakeFirestore implements FirestoreClient {
           for (const f of opts?.deleteFields ?? []) delete d[f];
           for (const f of opts?.serverTimeFields ?? []) setPath(d, f, new Date(c));
           this.docs.set(p, d);
-        }),
+        });
+      },
       delete: (p) => writes.push(() => this.docs.delete(p)),
     };
     const result = await fn(tx);

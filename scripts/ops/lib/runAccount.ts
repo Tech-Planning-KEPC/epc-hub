@@ -2,17 +2,20 @@
 import type { Gcp, ServiceAccount } from "./gcp.ts";
 import { HttpError } from "./gcp.ts";
 import { applyRunGrant, memberIsAccount, removeMembers, RUN_SA_PATTERN, runAccountOfMember, saMember, type Policy } from "./iamPolicy.ts";
-import type { OpsSession } from "./lockStore.ts";
+import { LostOwnership, type OpsSession } from "./lockStore.ts";
 import { runServiceAccountId } from "./iamPolicy.ts";
 
 import type { Clock } from "./time.ts";
 
 export const runEmail = (project: string, owner: string) => `${runServiceAccountId(owner)}@${project}.iam.gserviceaccount.com`;
 
-async function updatePolicy(get: () => Promise<Policy>, set: (p: Policy) => Promise<Policy>, mutate: (p: Policy) => Policy | null): Promise<boolean> {
+type PolicyMutation = (p: Policy) => Policy | null | Promise<Policy | null>;
+
+/** Read-modify-write of an IAM policy; `mutate` runs right before EVERY setIamPolicy attempt (guards go there). */
+async function updatePolicy(get: () => Promise<Policy>, set: (p: Policy) => Promise<Policy>, mutate: PolicyMutation): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
     const cur = await get();
-    const next = mutate(cur);
+    const next = await mutate(cur);
     if (!next) return false;
     try {
       await set(next);
@@ -24,14 +27,20 @@ async function updatePolicy(get: () => Promise<Policy>, set: (p: Policy) => Prom
   }
 }
 
-export const updateProjectPolicy = (gcp: Gcp, project: string, mutate: (p: Policy) => Policy | null) =>
+export const updateProjectPolicy = (gcp: Gcp, project: string, mutate: PolicyMutation) =>
   updatePolicy(() => gcp.getProjectPolicy(project), (p) => gcp.setProjectPolicy(project, p), mutate);
 
-export const updateSaPolicy = (gcp: Gcp, project: string, email: string, mutate: (p: Policy) => Policy | null) =>
+export const updateSaPolicy = (gcp: Gcp, project: string, email: string, mutate: PolicyMutation) =>
   updatePolicy(() => gcp.getServiceAccountPolicy(project, email), (p) => gcp.setServiceAccountPolicy(project, email, p), mutate);
 
-/** Create this run's account. An existing account with the same email is never reused (owner collision: stop). */
-export async function createRunAccount(gcp: Gcp, project: string, owner: string): Promise<ServiceAccount> {
+/**
+ * Create this run's account. An existing account with the same email is never reused (owner collision: stop). Created
+ * only while this run holds the lock (fenced right before): once the run's account was deleted by a newer owner's
+ * cleanup, a run that lost the lock never recreates it.
+ */
+export async function createRunAccount(gcp: Gcp, project: string, session: OpsSession): Promise<ServiceAccount> {
+  await session.fence(); // throws LostOwnership (writing nothing) when the lock moved on
+  const owner = session.owner;
   const id = runServiceAccountId(owner);
   const email = `${id}@${project}.iam.gserviceaccount.com`;
   if (await gcp.getServiceAccount(project, email)) throw new Error(`${email} already exists; refusing to reuse it`);
@@ -90,9 +99,21 @@ export async function revokeOwnRun(gcp: Gcp, project: string, sa: ServiceAccount
 }
 
 /**
- * Before granting anything: delete other runs' deploy-* accounts and their bindings. Each deletion re-reads
- * opsLock.owner right before and skips the account of the current owner (a woken-up old run cannot delete ours,
- * because it no longer passes this check for our account).
+ * Guard before every destructive call on OTHER runs' accounts or bindings: re-read opsLock and require that this run
+ * still holds it. A woken-up old run fails here (the lock names the new owner) and stops with LostOwnership, so it
+ * can neither delete the new owner's account nor strip its bindings.
+ */
+export async function assertStillHeld(session: OpsSession, what: string): Promise<void> {
+  const lock = await session.readLock();
+  if (!lock || lock.owner !== session.owner || lock.state !== "held") {
+    throw new LostOwnership(`ops lock not held by this run (owner ${lock?.owner || "(none)"}, state ${lock?.state ?? "(none)"}); not ${what}`);
+  }
+}
+
+/**
+ * Before granting anything: delete other runs' deploy-* accounts and their bindings. Each deletion AND each
+ * setIamPolicy that strips other runs' members re-reads opsLock.owner right before (assertStillHeld) and skips the
+ * account of the current owner (a woken-up old run cannot delete or strip ours, because it no longer passes this check).
  */
 export async function cleanupOtherRuns(gcp: Gcp, project: string, session: OpsSession, actAs: string[], log: (s: string) => void): Promise<string[]> {
   const mine = runEmail(project, session.owner);
@@ -100,9 +121,7 @@ export async function cleanupOtherRuns(gcp: Gcp, project: string, session: OpsSe
   const accounts = (await gcp.listServiceAccounts(project)).filter((a) => RUN_SA_PATTERN.test(a.email.split("@")[0]) && a.email.endsWith(`@${project}.iam.gserviceaccount.com`));
   for (const a of accounts) {
     if (a.email === mine) continue;
-    const lock = await session.readLock();
-    if (!lock || lock.owner !== session.owner || lock.state !== "held") throw new Error("ops lock not held by this run; not deleting other run accounts");
-    if (a.email === runEmail(project, lock.owner)) continue;
+    await assertStillHeld(session, "deleting other run accounts");
     await gcp.deleteServiceAccount(project, a.uniqueId);
     deleted.push(a.email);
     log(`deleted old run account ${a.email}`);
@@ -112,9 +131,11 @@ export async function cleanupOtherRuns(gcp: Gcp, project: string, session: OpsSe
     const e = runAccountOfMember(m, project);
     return !!e && e !== mine;
   };
-  const strip = (p: Policy) => {
+  const strip = async (p: Policy) => {
     const r = removeMembers(p, stale);
-    return r.removed.length ? r.policy : null;
+    if (!r.removed.length) return null;
+    await assertStillHeld(session, "removing other run bindings"); // right before this setIamPolicy
+    return r.policy;
   };
   await updateProjectPolicy(gcp, project, strip);
   for (const t of actAs) await updateSaPolicy(gcp, project, t, strip).catch((e) => (e instanceof HttpError && e.status === 404 ? false : Promise.reject(e)));

@@ -104,6 +104,9 @@ deploy_locked() { # $1 = all|rules|functions
   [ -n "$REPAIR" ] && extra+=("$REPAIR")
   node scripts/ops/deploy-locked.ts --project "$PROJECT_ID" --alias "$ALIAS" --only "$1" ${extra[@]+"${extra[@]}"}
 }
+# --only rules / --only functions on the locked path: deploy-locked refuses (before taking the lock, exit 1) unless the
+# part NOT deployed already matches this commit's record, because the post-deploy check verifies everything against
+# it. On refusal run the full deploy: scripts/deploy.sh <alias>.
 if [ "$LOCKED" = yes ]; then
   echo "Functions/Firestore rules: locked path (9.10.2 F)"
   case "$ONLY" in

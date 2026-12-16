@@ -109,9 +109,11 @@ export class RestFirestore implements FirestoreClient {
       const tx: FsTx = {
         get: (p) => self.get(p, transaction),
         set(p, data, opts) {
+          assertNoValueForTransform(data, opts?.serverTimeFields);
           writes.push({ update: { name: self.name(p), fields: encodeFields(data) }, ...transforms(opts?.serverTimeFields) });
         },
         update(p, data, opts) {
+          assertNoValueForTransform(data, opts?.serverTimeFields);
           const mask = [...Object.keys(data), ...(opts?.deleteFields ?? [])].map(fieldPath);
           writes.push({
             update: { name: self.name(p), fields: encodeFields(data) },
@@ -126,6 +128,8 @@ export class RestFirestore implements FirestoreClient {
       };
       let result: T;
       try {
+        // fn runs again on every retry: callers capture their local "before" time inside fn (lockStore.ts), so the
+        // clock skew check compares with the attempt that actually committed.
         result = await fn(tx);
       } catch (e) {
         await this.api(`${this.base}:rollback`, { method: "POST", body: { transaction } }).catch(() => undefined);
@@ -140,6 +144,20 @@ export class RestFirestore implements FirestoreClient {
       if (!Number.isFinite(commitTime)) throw new Error("commit returned no commitTime");
       return { result, commitTime };
     }
+  }
+}
+
+/**
+ * A write must not set a field and also transform it: Firestore rejects a write whose update carries a value (even
+ * null) for a field path that also has a REQUEST_TIME transform. Callers send such fields ONLY as transforms (see
+ * lockStore.ts withoutPaths); this check fails fast instead of letting the commit be rejected mid-protocol.
+ */
+export function assertNoValueForTransform(data: Record<string, any>, fields?: string[]) {
+  for (const f of fields ?? []) {
+    let o: any = data;
+    const parts = f.split(".");
+    for (const k of parts.slice(0, -1)) o = o != null && typeof o === "object" ? o[k] : undefined;
+    if (o != null && typeof o === "object" && parts[parts.length - 1] in o) throw new Error(`field ${f} is both written and set to the server time in one write`);
   }
 }
 

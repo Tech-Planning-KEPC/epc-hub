@@ -108,7 +108,8 @@ export async function verifySessionJudgment(i: SessionJudgmentInput): Promise<Se
   const record: VerifiedRelease = { sourceTreeSha256: tree.sha256, devRulesSha256, prodRulesSha256, excludedFiles: tree.excludedFiles };
   if (!i.write) return { ok: true, problems, vectors: vec.results, record, written: false };
   await i.gcp.firestore(i.devProject).runTransaction(async (tx) => {
-    tx.set(`${VERIFIED_RELEASES}/${i.commit}`, { ...record, verifiedAt: null }, { serverTimeFields: ["verifiedAt"] });
+    // verifiedAt gets only the REQUEST_TIME transform: a value (even null) plus a transform on one field is rejected.
+    tx.set(`${VERIFIED_RELEASES}/${i.commit}`, { ...record }, { serverTimeFields: ["verifiedAt"] });
   });
   return { ok: true, problems, vectors: vec.results, record, written: true };
 }
