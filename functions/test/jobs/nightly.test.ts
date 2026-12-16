@@ -140,7 +140,7 @@ describe("nightlySweep (7.5.1 C)", () => {
   it("dailyJobs no longer releases expired delegations (moved to nightlySweep)", () => {
     expect(DAILY_TASKS.map((t) => t.name)).not.toContain("expireRedirects");
     expect(DAILY_TASKS.map((t) => t.name)).toEqual(expect.arrayContaining(["nightlySweepCheck", "taskEnqueueFailures", "mailWaiting"]));
-    expect(NIGHTLY_TASKS.map((t) => t.name)).toEqual(["redirectOps", "redirectExpiry", "signatureOutageReminder", "mail", "mailWaiting"]);
+    expect(NIGHTLY_TASKS.map((t) => t.name)).toEqual(["redirectOps", "redirectExpiry", "signatureOutageReminder", "mail", "mailWaiting", "rememberDevice", "liveRelease"]);
   });
 });
 

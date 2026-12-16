@@ -4,6 +4,7 @@ import type { z } from "zod";
 import { REGION } from "../shared/constants";
 import { LINK_SIGNING_KEY } from "./links";
 import { invalid } from "./errors";
+import { assertSessionJudgmentVersion } from "./session";
 
 /**
  * App Check: monitor mode first 2 weeks (design 10.3), then enforce via APP_CHECK_ENFORCE=true at deploy time.
@@ -31,7 +32,11 @@ export function parseInput<S extends z.ZodTypeAny>(schema: S, data: unknown): z.
  * Define a callable. Returns `{ fn, handler }`: export `fn` from the module index; tests call `handler(req)`.
  */
 export function defineCallable<S extends z.ZodTypeAny, R>(opts: DefineCallableOptions<S>, impl: Handler<S, R>) {
-  const handler = async (req: CallableRequest<unknown>): Promise<R> => impl(parseInput(opts.schema, req.data), req);
+  const handler = async (req: CallableRequest<unknown>): Promise<R> => {
+    // 9.10.2 F: a build deployed with another session judgment version refuses every call.
+    assertSessionJudgmentVersion();
+    return impl(parseInput(opts.schema, req.data), req);
+  };
   const fn = onCall(
     {
       region: REGION,

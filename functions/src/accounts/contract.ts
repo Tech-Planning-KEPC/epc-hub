@@ -1,5 +1,6 @@
 // CONTRACT (owner: accounts module). Used by codes module when a committee/department is created (design 4.2, 9.1),
 // by the accounts bulk create path, and by scripts/create-accounts.ts.
+import { readRetireDevicesTx } from "./remember";
 import type { Transaction } from "firebase-admin/firestore";
 import type { AccountType } from "../shared/constants";
 import { FieldValue } from "../lib/firebase";
@@ -100,6 +101,7 @@ export async function prepareClosePositionAccount(tx: Transaction, accountId: st
   const u = snap.data() as UserDoc | undefined;
   if (u && u.accountType !== "dept" && u.accountType !== "chair") precondition("wrong_account_type");
   const needed = !!u && u.status !== "closed";
+  const retireDevices = await readRetireDevicesTx(tx, needed ? u!.authUid : null);
   return {
     needed,
     commit(tx2, actor, reason) {
@@ -109,7 +111,7 @@ export async function prepareClosePositionAccount(tx: Transaction, accountId: st
         newStatus: "closed",
         audit: { action: "account.close", actor, reason: reason ?? null, details: { previousStatus: u.status } },
         extra: { resettingFor: null },
-      });
+      }, retireDevices);
     },
   };
 }

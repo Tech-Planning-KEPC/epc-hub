@@ -1,6 +1,7 @@
 // 9.12 로그인 연결 폐기: one transaction shared by reset, quarantine, suspend, close (and operator recovery).
 // epoch +1, authUid cleared, the login's authAccounts doc -> retired, status change, roles/finance and
 // settings/admins upkeep with their guards (6.7, 9.9), audit. Auth user disabling happens afterwards (cleanup).
+import { applyRetireDevices, type RetireDevices } from "./remember";
 import type { Transaction } from "firebase-admin/firestore";
 import type { AccountStatus } from "../shared/constants";
 import { FieldValue } from "../lib/firebase";
@@ -96,8 +97,11 @@ export interface RevokeCommit {
   extra?: Record<string, unknown>;
 }
 
-/** Writes of the common transition. `u` and `c` must have been read in this transaction. */
-export function commitRevoke(tx: Transaction, u: UserDoc, c: RoleCounters, w: RevokeCommit): { retiredUid: string | null } {
+/**
+ * Writes of the common transition. `u`, `c` and `devices` (readRetireDevicesTx(tx, u.authUid)) must have been read in
+ * this transaction. 9.10.2 E: the retired login gets retiredFor = account_ended and its active remembered devices end.
+ */
+export function commitRevoke(tx: Transaction, u: UserDoc, c: RoleCounters, w: RevokeCommit, devices: RetireDevices): { retiredUid: string | null } {
   const retiredUid = u.authUid ?? null;
   tx.update(userRef(u.accountId), {
     credentialControl: { epoch: epochOf(u) + 1, opId: null },
@@ -111,6 +115,7 @@ export function commitRevoke(tx: Transaction, u: UserDoc, c: RoleCounters, w: Re
       { status: "retired", retiredAt: FieldValue.serverTimestamp(), needsAuthDisable: true },
       { merge: true },
     );
+    applyRetireDevices(tx, devices.uid === retiredUid ? devices : { uid: retiredUid, docs: [] }, "account_ended", u.accountId);
   }
   if (u.accountType === "finance" && u.status === "active") {
     tx.set(financeRef(), { activeAccounts: Math.max(0, c.finance.activeAccounts - 1) }, { merge: true });

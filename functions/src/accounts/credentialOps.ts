@@ -14,7 +14,8 @@ import { denied, fail, invalid, notFound, precondition } from "../lib/errors";
 import { writeAudit } from "../lib/audit";
 import { enqueueMail } from "../lib/mailEvents";
 import { hmacHex, sha256Hex, verifyToken } from "../lib/links";
-import { checkStaffToken, loginEmailFor, loginGate, recheckStaffInTx, requireStaff, type StaffSession } from "../lib/session";
+import { checkStaffToken, judgeSession, loginEmailFor, loginGate, recheckStaffInTx, refusalReason, refuseSession, requireStaff, type StaffSession } from "../lib/session";
+import { applyRetireDevices, readRetireDevicesTx } from "./remember";
 import { isCurrentDefaultPassword } from "../lib/defaultPassword";
 import { adminSetMacOf, checkMustChangeProof, type MustChangeProof } from "./mustChangeFlow";
 import { reexpandNoRecipientEvents } from "../mail/contract";
@@ -95,6 +96,8 @@ interface ResolvedEvidence {
   startAuthUid: string | null;
   /** change: the caller's login is a mustChange login (admin-set password, 9.14.10 A). */
   mustChange?: boolean;
+  /** 9.10.2 D7: the staff session starting (or continuing) the op: change / admin_set. */
+  startSession?: { uid: string; authTime: number } | null;
 }
 
 /** Operator links (bootstrap / recover-admin) are random secrets, only their hash is stored (9.12). */
@@ -127,6 +130,7 @@ async function resolveEvidence(ev: EvidenceInput, req: CallableRequest): Promise
       epoch: epochOf(u),
       startAuthUid: s.uid,
       mustChange: s.mustChange,
+      startSession: { uid: s.uid, authTime: s.authTime },
     };
   }
   if (ev.kind === "registration" && ev.token.startsWith(OPERATOR_TOKEN_PREFIX)) {
@@ -264,7 +268,7 @@ const opSecretFor = (opId: string, evidenceHash: string) => hmacHex("credop-secr
 export const attemptUidFor = (opId: string, k: number) => hmacHex("auth-uid", opId, String(k)).slice(0, 28);
 
 export type FlowResult =
-  | { stage: "done"; accountId: string; openAssignments: number; opId: string; opSecret: string }
+  | { stage: "done"; accountId: string; openAssignments?: number; opId: string; opSecret: string }
   | { stage: "enroll_totp"; accountId: string; opId: string; opSecret: string; attemptNo: number; uid: string; loginEmail: string; expiresAt: number };
 
 /** Close earlier attempts when a new one starts: pending -> abandoned, confirmed -> lost (only the newest can win). */
@@ -291,7 +295,7 @@ export async function runCredentialFlow(
   req: CallableRequest,
   requestId: string,
   newPassword: string,
-  opts: { proof?: MustChangeProof } = {},
+  opts: { proof?: MustChangeProof; recoveryHash?: string | null } = {},
 ): Promise<FlowResult> {
   if (ev.kind === "change") {
     const finished = await finishedChangeOp(req, requestId);
@@ -303,7 +307,8 @@ export async function runCredentialFlow(
   await refuseDefaultPassword(newPassword, !!r.mustChange);
   // 9.14.10 A: a mustChange login needs one holder proof (production; never in the dev PASSWORD_FORCE_CHANGE=off case).
   if (r.kind === "change" && r.mustChange) await checkMustChangeProof(r.startAuthUid!, r.accountId, opts.proof, newPassword);
-  return runOp(r, requestId, newPassword, {});
+  // 9.10.2 D7: recovery hash of a change op (stored only when the op is created).
+  return runOp(r, requestId, newPassword, r.kind === "change" && opts.recoveryHash ? { recoveryHash: opts.recoveryHash } : {});
 }
 
 async function refuseDefaultPassword(pw: string, strict: boolean) {
@@ -333,6 +338,7 @@ export async function runAdminSetOp(s: StaffSession, accountId: string, info: Ad
     ref: { holderRound: u.holderRound },
     epoch: epochOf(u),
     startAuthUid: null,
+    startSession: { uid: s.uid, authTime: s.authTime },
   };
   const opId = opIdFor("admin_set", accountId, info.batchId);
   await runOp(r, info.batchId, password, {
@@ -349,6 +355,8 @@ interface RunOpExtra {
   recheck?: (tx: Transaction) => Promise<void>;
   /** In-memory only: stored on the new login by the switch (admin_set). */
   pwMac?: string;
+  /** 9.10.2 D7: hash of the screen's recovery secret (change ops; kept from the first call only). */
+  recoveryHash?: string;
 }
 
 async function runOp(r: ResolvedEvidence, requestId: string, newPassword: string, extra: RunOpExtra): Promise<FlowResult> {
@@ -362,7 +370,16 @@ async function runOp(r: ResolvedEvidence, requestId: string, newPassword: string
     const existing = opSnap.data() as OpDoc | undefined;
     if (existing && existing.evidenceHash !== r.evidenceHash) denied("op_conflict");
     if (existing?.status === "done") return { done: true as const, accountType: existing.accountType };
+    // 9.10.2 D7: an op aborted because its start session ended answers the same code on every retry.
+    if (existing?.status === "aborted") return { aborted: true as const };
     assertState(r.kind, st, r.ref, r.epoch, r.startAuthUid);
+    // 9.10.2 D7: the start (or continuing) transaction re-judges the calling session on the login read here: same uid
+    // (evidence hash), C 1-4 and the 5-minute sign-in; no mustChange gate (the change is that login's one allowed act).
+    if (r.kind === "change" && r.startSession && st.startLogin) {
+      const v = judgeSession(st.startLogin, r.startSession.authTime);
+      if (!v.ok) refuseSession(await refusalReason(r.startSession.uid, r.startSession.authTime, v), r.startSession.authTime);
+      if (Date.now() / 1000 - r.startSession.authTime > 300) fail("unauthenticated", "reauth_required", undefined, { sessionUntil: v.sessionUntilMs });
+    }
     const u = st.u;
     const ctl = u.credentialControl;
     let prev: OpDoc | null = null;
@@ -395,17 +412,22 @@ async function runOp(r: ResolvedEvidence, requestId: string, newPassword: string
       doneAt: null,
       needsCleanup: true,
       ...(extra.adminSet ? { adminSet: extra.adminSet } : {}),
+      ...(r.startSession ? { startSession: r.startSession } : {}),
+      ...(extra.recoveryHash ? { recoveryHash: extra.recoveryHash } : {}),
     };
     const k = base.nextAttemptNo;
     const uid = attemptUidFor(opId, k);
     const attempts = [...closeOlderAttempts(base.attempts), { no: k, uid, status: "pending" as const, createdAt: Timestamp.now() }];
     abandonEnrollingDocs(tx, base, base.attempts);
-    tx.set(opRef(opId), { ...base, attempts, nextAttemptNo: k + 1 });
+    // 9.10.2 D7: a continuation with the same requestId re-judged the calling session (resolveEvidence) and records it
+    // as the start session (a rebind after the re-auth ended the previous key). recoveryHash is never changed.
+    tx.set(opRef(opId), { ...base, ...(existing && r.startSession ? { startSession: r.startSession } : {}), attempts, nextAttemptNo: k + 1 });
     tx.set(attemptUidRef(uid), { opId, attemptNo: k, accountId: u.accountId, createdAt: FieldValue.serverTimestamp() });
     if (!existing) tx.update(userRef(u.accountId), { credentialControl: { epoch: epochOf(u), opId } });
     return { done: false as const, k, uid, accountType: u.accountType, expiresAt: base.expiresAt.toMillis() };
   });
 
+  if ("aborted" in t1) precondition("start_session_ended", "비밀번호를 바꾸지 않았습니다. 다시 시도해 주세요.");
   if (t1.done) {
     const u = (await userRef(r.accountId).get()).data() as UserDoc | undefined;
     return { stage: "done", accountId: r.accountId, openAssignments: u?.openAssignments ?? 0, opId, opSecret };
@@ -478,8 +500,10 @@ async function finishedChangeOp(req: CallableRequest, requestId: string): Promis
   const op = (await opRef(opId).get()).data() as CredentialOpDoc | undefined;
   const evidenceHash = sha256Hex(`change|${uid}`);
   if (!op || op.status !== "done" || op.kind !== "change" || op.startAuthUid !== uid || op.evidenceHash !== evidenceHash) return null;
-  const u = (await userRef(op.accountId).get()).data() as UserDoc | undefined;
-  return { stage: "done", accountId: op.accountId, openAssignments: u?.openAssignments ?? 0, opId, opSecret: opSecretFor(opId, evidenceHash) };
+  // 9.10.2 D7: only within doneAt + 15 minutes, and without openAssignments (after that the normal path refuses the
+  // retired login).
+  if ((op.doneAt?.toMillis() ?? 0) + RECOVERY_WINDOW_MS <= Date.now()) return null;
+  return { stage: "done", accountId: op.accountId, opId, opSecret: opSecretFor(opId, evidenceHash) };
 }
 
 async function setAttemptStatus(opId: string, k: number, from: CredentialAttempt["status"], to: CredentialAttempt["status"]) {
@@ -501,6 +525,33 @@ export async function completeAdminOp(req: CallableRequest, opId: string, attemp
   return done;
 }
 
+type SwitchTx =
+  | { aborted: true }
+  | { already: true; op: OpDoc }
+  | { already: false; op: OpDoc; oldUid: string | null; openAssignments: number; accountId: string };
+
+/** D7: abort closes only this op's pending / confirmed attempts (-> lost); other states stay. */
+const closeAbortedAttempts = (attempts: CredentialAttempt[]) =>
+  attempts.map((a) => (a.status === "pending" || a.status === "confirmed" ? { ...a, status: "lost" as const } : a));
+
+/**
+ * 9.10.2 D7: is the op's start session still valid? Active login linked to this account + C 1-4 with its auth_time.
+ * admin_set: the requesting admin must still be linked to that login and active (범위 재확인).
+ */
+function startSessionAlive(op: OpDoc, login: AuthAccount | null, adminUser: UserDoc | null): boolean {
+  const ss = op.startSession;
+  if (!ss) return true;
+  if (!login || login.status !== "active") return false;
+  if (!judgeSession(login, ss.authTime).ok) return false;
+  if (op.kind === "admin_set") {
+    if (!adminUser || adminUser.status !== "active" || adminUser.authUid !== ss.uid || adminUser.accountType !== "admin") return false;
+    if (login.accountId !== adminUser.accountId) return false;
+  } else if (login.accountId !== op.accountId) {
+    return false;
+  }
+  return true;
+}
+
 /** 9.11 step 3: the one transaction that links the new login. `callerUid` is set for admin (TOTP) completion. */
 export async function switchLogin(
   opId: string,
@@ -508,7 +559,7 @@ export async function switchLogin(
   callerUid: string | null,
   mem: { pwMac?: string } = {},
 ): Promise<{ stage: "done"; accountId: string; openAssignments: number }> {
-  const res = await db.runTransaction(async (tx) => {
+  const res = await db.runTransaction(async (tx): Promise<SwitchTx> => {
     const op = (await tx.get(opRef(opId))).data() as OpDoc | undefined;
     if (!op) notFound("op_not_found");
     const st = await readStateTx(tx, op.kind, op.accountId, op.ref, op.startAuthUid);
@@ -522,9 +573,14 @@ export async function switchLogin(
     // (claims module helper); the older in-module clear below is then skipped.
     const autoRelease = extra ? await prepareRedirectAutoReleaseTx(tx, op.accountId) : null;
     if (extra?.dept && autoRelease) extra.dept = { ...extra.dept, redirect: null };
+    // 9.10.2 D7: the start session's login (and the admin_set requester's link), and the devices of the login retired here.
+    const startLogin = op.startSession ? (((await tx.get(authAccountRef(op.startSession.uid))).data() as AuthAccount | undefined) ?? null) : null;
+    const adminUser = op.kind === "admin_set" && op.adminSet ? await getUserTx(tx, op.adminSet.by.accountId) : null;
+    const retireDevices = await readRetireDevicesTx(tx, st.u?.authUid && st.u.authUid !== attempt?.uid ? st.u.authUid : null);
 
     // ---- checks (all again, 9.11 3) ----
     if (op.status === "done" && op.winnerUid === attempt?.uid) return { already: true as const, op };
+    if (op.status === "aborted") return { aborted: true as const };
     if (op.status !== "open" || op.winnerUid) precondition("op_closed", "이미 끝났거나 취소된 작업입니다.");
     if (op.expiresAt.toMillis() <= Date.now()) precondition("op_expired", "시간이 지났습니다. 처음부터 다시 해 주세요.");
     if (!attempt || attempt.status !== "confirmed") precondition("attempt_not_confirmed");
@@ -539,6 +595,21 @@ export async function switchLogin(
       if ((enrolling.enrollingUntil?.toMillis() ?? 0) <= Date.now()) precondition("op_expired");
     } else if (callerUid) {
       denied("wrong_account_type");
+    }
+    // 9.10.2 D7 최종 연결 전환의 세션 확인: the session that started the op must still be valid (active login + C 1-4;
+    // no mustChange gate). If not, the op is closed as `aborted` IN THIS TRANSACTION (returned as a value so the
+    // write commits; the caller turns it into start_session_ended).
+    if (op.startSession && !startSessionAlive(op, startLogin, adminUser)) {
+      tx.update(opRef(opId), {
+        status: "aborted",
+        abortedAt: FieldValue.serverTimestamp(),
+        abortReason: "start_session_ended",
+        attempts: closeAbortedAttempts(op.attempts),
+        needsCleanup: true,
+      });
+      abandonEnrollingDocs(tx, op, op.attempts);
+      if (u.credentialControl?.opId === opId) tx.update(userRef(u.accountId), { credentialControl: { epoch: u.credentialControl.epoch, opId: null } });
+      return { aborted: true as const };
     }
 
     // ---- writes ----
@@ -581,6 +652,8 @@ export async function switchLogin(
         { status: "retired", retiredAt: FieldValue.serverTimestamp(), needsAuthDisable: true, transferCodeHash: null, mustChangeCode: null, adminSetMac: null },
         { merge: true },
       );
+      // 9.10.2 E: the retired login's remembered devices end with it (password_changed), retiredFor recorded.
+      applyRetireDevices(tx, retireDevices, "password_changed", u.accountId);
     }
     const attempts = op.attempts.map((a) =>
       a.no === k ? { ...a, status: "winner" as const } : a.status === "pending" || a.status === "confirmed" ? { ...a, status: "lost" as const } : a,
@@ -618,6 +691,7 @@ export async function switchLogin(
     });
     return { already: false as const, op, oldUid, openAssignments: u.openAssignments ?? 0, accountId: u.accountId };
   });
+  if ("aborted" in res) precondition("start_session_ended", "비밀번호를 바꾸지 않았습니다. 다시 시도해 주세요.");
   if (res.already) {
     const u = (await userRef(res.op.accountId).get()).data() as UserDoc | undefined;
     return { stage: "done", accountId: res.op.accountId, openAssignments: u?.openAssignments ?? 0 };
@@ -753,6 +827,29 @@ function commitActivation(
 }
 
 // ---------- result lookup ----------
+
+/** 9.10.2 D7: recovery lookups answer done / aborted for 15 minutes after doneAt / abortedAt. */
+export const RECOVERY_WINDOW_MS = 15 * 60_000;
+
+/**
+ * 9.10.2 D7 복구 조회 (no sign-in): state of a change op proven by the screen's recovery secret. Anything not
+ * provable inside the windows (wrong secret, no op, other kind, window over, a later credential transition) is the
+ * same { state: "unknown" }. Never returns the account, op secret or assignment counts.
+ */
+export async function credentialOpRecovery(opId: string, recoverySecret: string): Promise<{ state: "done" | "open" | "aborted" | "unknown" }> {
+  const unknown = { state: "unknown" as const };
+  const op = (await opRef(opId).get()).data() as OpDoc | undefined;
+  if (!op || op.kind !== "change" || !op.recoveryHash || op.recoveryHash !== sha256Hex(recoverySecret)) return unknown;
+  const nowMs = Date.now();
+  if (op.status === "open") return op.expiresAt.toMillis() > nowMs ? { state: "open" } : unknown;
+  if (op.status === "aborted") return (op.abortedAt?.toMillis() ?? 0) + RECOVERY_WINDOW_MS > nowMs ? { state: "aborted" } : unknown;
+  if (op.status === "done") {
+    if ((op.doneAt?.toMillis() ?? 0) + RECOVERY_WINDOW_MS <= nowMs) return unknown;
+    const u = (await userRef(op.accountId).get()).data() as UserDoc | undefined;
+    return u?.authUid && u.authUid === op.winnerUid ? { state: "done" } : unknown;
+  }
+  return unknown;
+}
 
 export async function credentialOpResult(opId: string, opSecret: string) {
   const op = (await opRef(opId).get()).data() as OpDoc | undefined;

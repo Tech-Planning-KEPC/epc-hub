@@ -173,7 +173,8 @@ export interface CredentialOpDoc {
     deliveryId?: string | null;
     operatorRecoveryId?: string | null;
   };
-  status: "open" | "done" | "expired" | "superseded";
+  /** "aborted" (1.26, 9.10.2 D7): the session that started the op ended before the switch (abortReason). */
+  status: "open" | "done" | "expired" | "superseded" | "aborted";
   attempts: CredentialAttempt[];
   nextAttemptNo: number;
   winnerUid: string | null;
@@ -182,6 +183,15 @@ export interface CredentialOpDoc {
   doneAt: Timestamp | null;
   /** true until every non-winner attempt has been reclaimed and closed (cleanupAuthAccounts). */
   needsCleanup: boolean;
+  /**
+   * 9.10.2 D7: the staff session that started (or last continued) the op — change and admin_set only. The switch
+   * re-judges it (active login + C); a missing value (ops made before 1.26) skips that check.
+   */
+  startSession?: { uid: string; authTime: number } | null;
+  /** 9.10.2 D7: SHA-256 (hex) of the screen's recovery secret; stored once when the op is created, never changed. */
+  recoveryHash?: string | null;
+  abortedAt?: Timestamp | null;
+  abortReason?: "start_session_ended" | null;
 }
 
 // ---------- identifiers ----------

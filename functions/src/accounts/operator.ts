@@ -1,5 +1,6 @@
 // 9.1 첫 관리자 설치 and 9.12 운영자 복구 (유일 관리자). Run only from scripts/ by an operator with project
 // owner rights (never callable). The one-time link is printed to the operator's terminal; only its hash is stored.
+import { readRetireDevicesTx } from "./remember";
 import { PATHS } from "../shared/urls";
 import { db, FieldValue, Timestamp } from "../lib/firebase";
 import { writeAudit } from "../lib/audit";
@@ -126,13 +127,14 @@ export async function recoverAdmin(opts: { operator: string; baseUrl: string; ac
     if (admins.some((id) => id !== u.accountId)) throw new Error("Another admin is active; that admin should use the normal reset flow (9.7).");
     if (!reservationFreeFor(res, u.accountId)) throw new Error(`login id ${loginId} is already used by account ${res.holder?.accountId}; fix the conflict first.`);
     loginIdOut = loginId;
+    const retireDevices = await readRetireDevicesTx(tx, u.authUid);
     if (!(res.reservation?.accountId === u.accountId && res.reservation.loginId === loginId)) tx.set(loginIdRef(loginId), reservationDoc(u.accountId, loginId));
     if (u.operatorRecoveryId) tx.update(operatorRecoveryRef(u.operatorRecoveryId), { superseded: true });
     const { retiredUid } = commitRevoke(tx, u, c, {
       newStatus: "pending_approval",
       extra: { operatorRecoveryId: recordId, resettingFor: null, ...(u.loginId ? {} : loginFieldsFor(u.accountId, loginId)) },
       audit: { action: "operator.recover_admin", actor: "operator", reason: opts.reason.trim(), details: { operator: opts.operator, recordId } },
-    });
+    }, retireDevices);
     tx.create(operatorRecoveryRef(recordId), recordDoc("recover", u.accountId, u.holderRound, epochOf(u) + 1, opts.operator, opts.reason.trim(), sha256Hex(secret)));
     return retiredUid;
   });

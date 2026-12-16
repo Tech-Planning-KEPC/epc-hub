@@ -1,6 +1,7 @@
 // 9.5 긴급 격리, 9.9 정지, 9.12 정지 해제. Every revoke uses the common transition (revoke.ts).
 // Account reset (9.4 / 9.14.3 초기화) lives in reset.ts (resetAccounts); the old adminResetAccount /
 // adminBulkResetAccounts entry points are gone.
+import { readRetireDevicesTx } from "./remember";
 import { z } from "zod";
 import { isValidReason } from "../shared/claimRules";
 import { defineCallable } from "../lib/callable";
@@ -46,11 +47,12 @@ export async function quarantineTx(actor: { accountId: string; authUid: string }
     if (u.status === "resetting") precondition("already_resetting", "이미 격리되었거나 초기화 중입니다.");
     const alias = await prepareReleaseAllAliasesTx(tx, id, u);
     const chk = checkRevoke(u, c, "quarantine", s ? s.accountId : null, finance);
+    const retireDevices = await readRetireDevicesTx(tx, u.authUid);
     const { retiredUid } = commitRevoke(tx, u, c, {
       newStatus: "resetting",
       extra: { resettingFor: "quarantine" },
       audit: { action: "account.quarantine", actor, reason, details: { previousStatus: u.status } },
-    });
+    }, retireDevices);
     // 9.14.7: personal-email login ends with the quarantine (aliases released by exact reservationId).
     alias.apply();
     if (chk.lastFinanceAlarm) {
@@ -78,6 +80,7 @@ export const adminSetAccountStatusDef = defineCallable(
       if (!["active", "unregistered", "pending_approval"].includes(u.status)) precondition("invalid_status", "지금 상태에서는 정지할 수 없습니다.");
       const alias = await prepareReleaseAllAliasesTx(tx, id, u);
       checkRevoke(u, c, "suspend", s.accountId, finance);
+      const retireDevices = await readRetireDevicesTx(tx, u.authUid);
       alias.apply();
       for (const r of reqs.docs) {
         if (["pending", "approved"].includes(r.get("status"))) tx.update(requestRef(r.id), { status: "superseded", updatedAt: FieldValue.serverTimestamp() });
@@ -86,7 +89,7 @@ export const adminSetAccountStatusDef = defineCallable(
         newStatus: "disabled",
         extra: { registrationRequestNo: (u.registrationRequestNo ?? 0) + 1, resettingFor: null },
         audit: { action: "account.suspend", actor: { accountId: s.accountId, authUid: s.uid }, reason, details: { previousStatus: u.status } },
-      }).retiredUid;
+      }, retireDevices).retiredUid;
     });
     await disableRetiredLogin(retiredUid);
     return { status: "disabled" };

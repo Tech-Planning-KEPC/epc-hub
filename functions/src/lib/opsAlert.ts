@@ -19,7 +19,8 @@ export type AlertKind =
   | "cleanup_previous_incomplete"
   | "problem_report_limit"
   | "problem_report_delivery"
-  | "signature_purge_overdue";
+  | "signature_purge_overdue"
+  | "live_release_drift";
 
 /** Writes the structured alert log line only (no Firestore access). */
 export function logAlert(kind: AlertKind, message: string, details: Record<string, unknown> = {}): void {

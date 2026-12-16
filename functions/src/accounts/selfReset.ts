@@ -18,6 +18,7 @@
 //   selfResets/{requestId}           { accountId, authUid, holderRound, epoch, reservationId, aliasKeyHash, anonUid,
 //                                      codeHash, attempts, expiresAt, status, proofNo, proofExpiresAt, opId, ... }
 //   selfResetAccounts/{accountId}    { currentRequestId }
+import { applyRetireDevices, readRetireDevicesTx } from "./remember";
 import { z } from "zod";
 import type { Transaction } from "firebase-admin/firestore";
 import type { CallableRequest } from "firebase-functions/v2/https";
@@ -381,6 +382,8 @@ async function switchSelfReset(p: ProofPayload, opId: string, k: number, req: Ca
     const u = await getUserTx(tx, p.a);
     const slot = await readSlotTx(tx, u);
     const oldLogin = u?.authUid ? (((await tx.get(authAccountRef(u.authUid))).data() as AuthAccount | undefined) ?? null) : null;
+    // 9.10.2 E: devices of the login this switch retires (read before any write).
+    const retireDevices = await readRetireDevicesTx(tx, u?.authUid ?? null);
     if (!op) precondition("op_closed");
     const attempt = op.attempts.find((a) => a.no === k);
     if (op.status !== "open" || op.winnerUid) precondition("op_closed", "이미 끝났거나 취소된 작업입니다.");
@@ -412,7 +415,10 @@ async function switchSelfReset(p: ProofPayload, opId: string, k: number, req: Ca
       transferCodeHash: null,
       ...(acc.accountType === "admin" && adminTotpOff() ? { mfa: "off" as const } : {}),
     });
-    if (oldUid && oldUid !== newUid) tx.set(authAccountRef(oldUid), { status: "retired", retiredAt: FieldValue.serverTimestamp(), needsAuthDisable: true }, { merge: true });
+    if (oldUid && oldUid !== newUid) {
+      tx.set(authAccountRef(oldUid), { status: "retired", retiredAt: FieldValue.serverTimestamp(), needsAuthDisable: true }, { merge: true });
+      applyRetireDevices(tx, retireDevices, "password_changed", acc.accountId);
+    }
     const attempts = op.attempts.map((a) =>
       a.no === k ? { ...a, status: "winner" as const } : a.status === "pending" || a.status === "confirmed" ? { ...a, status: "lost" as const } : a,
     );
