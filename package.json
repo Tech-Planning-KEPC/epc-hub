@@ -10,7 +10,8 @@
   "scripts": {
     "build": "npm run build -w functions && npm run build -w web",
     "typecheck": "npm run typecheck -w functions && npm run typecheck -w web",
-    "test": "npm test -w functions && npm test -w tests/rules"
+    "test": "npm test -w functions && npm test -w tests/rules",
+    "test:ops": "node --test scripts/ops/test/*.test.ts"
   },
   "devDependencies": {
     "firebase-tools": "15.37.0",
