@@ -4,21 +4,23 @@
 //   result from the real state (never from the CLI exit code / a lost response).
 // After all targets the read-only live check runs (download mode) and, if it passes, settings/liveRelease is written
 // in a fence; then the run account is deleted and the lock released. A failed check marks verify_failed and tries to
-// settle. Lost ownership writes nothing.
+// settle. Lost ownership writes nothing. A partial target (rules only, functions only, a functions subset) is refused
+// before the lock unless the parts it does not deploy already match the record (partialTargetProblems). A cleanup
+// failure after liveRelease was written is reported as ok + cleanupFailure, never verify_failed.
 import type { FirestoreClient } from "./firestore.ts";
 import type { Gcp, ServiceAccount } from "./gcp.ts";
 import { FUNCTION_TARGET_PERMISSIONS, FUNCTION_TARGET_ROLES, JUDGMENT_ENV, MIN_SESSION_JUDGMENT_VERSION, RULES_TARGET_PERMISSIONS, RULES_TARGET_ROLES } from "./config.ts";
-import { decodeLiveRelease, functionTreeHash, liveCheck, observeServing, type VerifiedRelease } from "./liveCheck.ts";
+import { decodeLiveRelease, functionTreeHash, liveCheck, observeServing, servingDiffs, type ServingNow, type VerifiedRelease } from "./liveCheck.ts";
 import { FEATURES_PATH, LIVE_RELEASE_PATH, LockBusy, LostOwnership, OpsSession, randomOwner } from "./lockStore.ts";
 import {
   checkJudgmentEnv,
   checkTraffic,
-  compareWithLiveRelease,
   createdAtOrAfter,
   functionResource,
   matchDeployOperations,
   shortName,
   type Check,
+  type LiveRelease,
 } from "./operations.ts";
 import { recoverToHeld, settleFailure, type ExternalCtx } from "./recovery.ts";
 import { sha256Text } from "./rulesSource.ts";
@@ -64,7 +66,9 @@ export interface DeployPlan {
 }
 
 export type DeployOutcome =
-  | { kind: "ok"; owner: string }
+  /** cleanupFailure: deployed, verified and liveRelease written, but removing the run account / freeing the lock did
+   *  not finish. Not a verify_failed: the lock is left to expire and the next command's recovery settles it. */
+  | { kind: "ok"; owner: string; cleanupFailure?: string }
   | { kind: "busy"; reason: string }
   | { kind: "refused"; reason: string; owner: string }
   | { kind: "lost"; reason: string; owner: string }
@@ -74,8 +78,68 @@ export type DeployOutcome =
 class TargetFailed extends Error {}
 class AccountVanished extends Error {}
 
+/** A partial target: rules not deployed, or not every function deployed (--only rules|functions, a subset). */
+export function partialParts(plan: DeployPlan): { rulesSkipped: boolean; functionsSkipped: string[] } {
+  const deployed = new Set(plan.functions);
+  return { rulesSkipped: plan.rulesSource == null, functionsSkipped: plan.liveFunctions.filter((f) => !deployed.has(f)) };
+}
+
+/**
+ * Design 9.10.2 F: after a partial deploy the post-deploy check still verifies EVERYTHING against the new commit's
+ * record. So a partial target is allowed only when the parts it does not deploy already match that record:
+ *  - rules not deployed: the live ruleset source hash equals record.prodRulesSha256;
+ *  - functions not deployed: settings/liveRelease.sourceTreeSha256 equals record.sourceTreeSha256 and each such
+ *    function serves exactly its liveRelease revision with clean traffic (no split, no tag).
+ * Otherwise the run would change the cloud and then end in verify_failed. Returns the problems (empty = allowed).
+ */
+export async function partialTargetProblems(gcp: Gcp, plan: DeployPlan, lr: LiveRelease | null, now: ServingNow): Promise<string[]> {
+  const { rulesSkipped, functionsSkipped } = partialParts(plan);
+  const problems: string[] = [];
+  if (rulesSkipped) {
+    const sha = sha256Text(await gcp.getRulesetSource(now.rulesRelease.ruleset));
+    if (sha !== plan.record.prodRulesSha256) problems.push(`rules are not deployed but the live rules hash ${sha} != the record's prodRulesSha256 ${plan.record.prodRulesSha256}`);
+  }
+  if (functionsSkipped.length) {
+    if (!lr) problems.push(`functions ${functionsSkipped.join(", ")} are not deployed and there is no settings/liveRelease proving their source tree`);
+    else if (lr.sourceTreeSha256 !== plan.record.sourceTreeSha256) {
+      problems.push(`functions ${functionsSkipped.join(", ")} are not deployed but liveRelease tree ${lr.sourceTreeSha256 || "(none)"} != the record's sourceTreeSha256 ${plan.record.sourceTreeSha256}`);
+    } else {
+      for (const fn of functionsSkipped) {
+        if (!lr.revisions[fn]) problems.push(`${fn}: not deployed and not in liveRelease`);
+        else if (shortName(now.revisions[fn]) !== shortName(lr.revisions[fn])) problems.push(`${fn}: not deployed and serving ${now.revisions[fn] || "(nothing)"} != liveRelease ${lr.revisions[fn]}`);
+        else if (now.traffic[fn]) problems.push(`${fn}: not deployed and its traffic is not clean (${now.traffic[fn]})`);
+      }
+    }
+  }
+  return problems;
+}
+
+const partialRefusal = (plan: DeployPlan, problems: string[]) => {
+  const { rulesSkipped, functionsSkipped } = partialParts(plan);
+  const what = rulesSkipped ? "functions only" : plan.functions.length ? "rules and a subset of functions" : "rules only";
+  return (
+    `partial deploy (${what}${functionsSkipped.length && plan.functions.length ? `; not deploying ${functionsSkipped.join(", ")}` : ""}) refused: ` +
+    `the parts not being deployed do not match verified commit ${plan.commit}, so the post-deploy check would fail after the cloud changed:\n  ${problems.join("\n  ")}\n` +
+    `Run the full deploy instead: scripts/deploy.sh <alias> (without --only, or --only all).`
+  );
+};
+
+const isPartial = (plan: DeployPlan) => {
+  const p = partialParts(plan);
+  return p.rulesSkipped || p.functionsSkipped.length > 0;
+};
+
 export async function runLockedDeploy(d: DeployDeps, plan: DeployPlan): Promise<DeployOutcome> {
   const owner = d.owner ?? randomOwner();
+
+  // Partial target: refused BEFORE taking the lock (read-only) unless the rest already matches the record.
+  if (isPartial(plan)) {
+    const lr = decodeLiveRelease(await d.fs.get(LIVE_RELEASE_PATH));
+    const now = await observeServing(d.gcp, plan.project, plan.region, [...new Set([...plan.liveFunctions, ...Object.keys(lr?.revisions ?? {})])]);
+    const problems = await partialTargetProblems(d.gcp, plan, lr, now);
+    if (problems.length) return { kind: "refused", reason: partialRefusal(plan, problems), owner };
+  }
+
   const session = new OpsSession({ fs: d.fs, clock: d.clock, owner, command: "deploy", log: d.log });
   const ext: ExternalCtx = { gcp: d.gcp, clock: d.clock, project: plan.project, region: plan.region, functions: plan.liveFunctions, log: d.log };
   let lostReason = "";
@@ -108,32 +172,43 @@ export async function runLockedDeploy(d: DeployDeps, plan: DeployPlan): Promise<
   let cli: FunctionDeployer | null = null;
   let cloudTouched = false;
   let accountVanished = false;
+  let liveReleaseWritten = false;
   try {
-    // Start-time comparison with settings/liveRelease (prod).
+    // Start-time comparison with settings/liveRelease (prod) and, for a partial target, the same check again under
+    // the lock (the state may have moved since the read-only pre-check).
     let knownGood: Record<string, string> | undefined;
-    if (plan.isProd) {
+    if (plan.isProd || isPartial(plan)) {
       const lr = decodeLiveRelease(await d.fs.get(LIVE_RELEASE_PATH));
-      if (!lr) {
+      const now = await observeServing(d.gcp, plan.project, plan.region, [...new Set([...plan.liveFunctions, ...Object.keys(lr?.revisions ?? {})])]);
+      if (plan.isProd && !lr) {
         const features = (await d.fs.get(FEATURES_PATH)) ?? {};
         if (features.rememberDeviceOpenedAt) {
           await session.release();
           return { kind: "refused", reason: "settings/liveRelease is missing although the feature was opened (rememberDeviceOpenedAt); not bootstrapping", owner };
         }
         d.log("liveRelease missing and the feature never opened: first production deploy, the post-deploy check writes it");
-      } else {
-        const now = await observeServing(d.gcp, plan.project, plan.region, [...new Set([...plan.liveFunctions, ...Object.keys(lr.revisions)])]);
-        const diffs = compareWithLiveRelease(lr, now);
+      } else if (plan.isProd && lr) {
+        const diffs = servingDiffs(lr, now);
         if (diffs.length && !plan.repairLiveMismatch) {
           await session.release();
           return { kind: "refused", reason: `serving state differs from settings/liveRelease (rerun with --repair-live-mismatch to redeploy):\n  ${diffs.join("\n  ")}`, owner };
         }
         if (diffs.length) d.log(`WARN: liveRelease mismatch, redeploying to repair:\n  ${diffs.join("\n  ")}`);
-        if (lr.commit === plan.commit && lr.sourceTreeSha256 === plan.record.sourceTreeSha256) knownGood = lr.revisions;
       }
+      if (isPartial(plan)) {
+        const problems = await partialTargetProblems(d.gcp, plan, lr, now);
+        if (problems.length) {
+          await session.release();
+          return { kind: "refused", reason: partialRefusal(plan, problems), owner };
+        }
+      }
+      // A function still serving its liveRelease revision was verified against this same tree when liveRelease was
+      // written: reuse that (no bundle download) whenever the tree hashes are equal, whatever the commit.
+      if (lr && lr.sourceTreeSha256 === plan.record.sourceTreeSha256) knownGood = lr.revisions;
     }
 
     await cleanupOtherRuns(d.gcp, plan.project, session, plan.actAs, d.log);
-    sa = await createRunAccount(d.gcp, plan.project, owner);
+    sa = await createRunAccount(d.gcp, plan.project, session);
     d.log(`run account ${sa.email} (uniqueId ${sa.uniqueId})`);
 
     const grantForTarget = async (roles: string[], perms: string[], label: string): Promise<{ fence: number; expiry: number }> => {
@@ -236,11 +311,22 @@ export async function runLockedDeploy(d: DeployDeps, plan: DeployPlan): Promise<
       revisions: live.observed.revisions,
       rulesRelease: live.observed.rulesRelease,
     });
+    liveReleaseWritten = true;
     d.log("settings/liveRelease written");
     cli?.dispose();
     cli = null;
-    await revokeOwnRun(d.gcp, plan.project, sa, plan.actAs);
-    await session.release();
+    try {
+      await revokeOwnRun(d.gcp, plan.project, sa, plan.actAs);
+      await session.release();
+    } catch (e) {
+      // The deploy is verified and recorded; only the cleanup did not finish. Not verify_failed: stop renewing and
+      // leave the lock as it is. Its lease ends, and the next command's recovery (deadline past grantExpiresAt,
+      // external checks) and cleanupOtherRuns remove what is left of this run.
+      session.stopAutoRenew();
+      const msg = (e as Error).message;
+      d.log(`WARN: cleanup after a verified deploy did not finish (${msg}); the lock is left to expire and the next run's recovery cleans up`);
+      return { kind: "ok", owner, cleanupFailure: msg };
+    }
     return { kind: "ok", owner };
   } catch (e) {
     cli?.dispose();
@@ -249,6 +335,11 @@ export async function runLockedDeploy(d: DeployDeps, plan: DeployPlan): Promise<
     if (e instanceof LostOwnership || session.lost) {
       d.log(`WARN: ops lock lost (${lostReason || msg}); stopping without writing anything`);
       return { kind: "lost", reason: lostReason || msg, owner };
+    }
+    if (liveReleaseWritten) {
+      // Defensive: nothing after the liveRelease write may turn a verified deploy into verify_failed.
+      d.log(`WARN: error after liveRelease was written (${msg}); recorded as a cleanup failure`);
+      return { kind: "ok", owner, cleanupFailure: msg };
     }
     if (e instanceof AccountVanished) accountVanished = true;
     if (!cloudTouched) {

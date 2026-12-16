@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodeLock, encodeLock, LOCK_PATH, LockBusy, LostOwnership, OpsSession, randomOwner } from "../lib/lockStore.ts";
+import { assertNoValueForTransform } from "../lib/firestore.ts";
+import { decodeLock, encodeLock, LOCK_PATH, LockBusy, LostOwnership, OpsSession, randomOwner, withoutPaths } from "../lib/lockStore.ts";
 import { MINUTE } from "../lib/time.ts";
 import { releaseLock } from "../ops-lock.ts";
 import { FakeClock, FakeFirestore } from "./fakes.ts";
@@ -151,4 +152,72 @@ test("switch write touches only rememberDevice and the first-open time", async (
 test("lock codec round-trips", () => {
   const l = { owner: "o", command: "deploy", leaseUntil: 5, state: "verify_failed" as const, operations: ["x"], deadline: null, grantExpiresAt: 7, failure: { cause: "c", at: 1, settled: true, checkStartedAt: 8 } };
   assert.deepEqual(decodeLock(encodeLock(l)), l);
+});
+
+test("L1: release never deletes a lock that holds a failure record", async () => {
+  const { fs, mk } = setup();
+  const s = mk("open-remember-device");
+  await s.acquire();
+  const cur = decodeLock(fs.docs.get(LOCK_PATH)!)!;
+  fs.docs.set(LOCK_PATH, encodeLock({ ...cur, failure: { cause: "boom", at: 1, settled: false, checkStartedAt: null } }));
+  await assert.rejects(s.release(), /failure record/);
+  assert.equal(decodeLock(fs.docs.get(LOCK_PATH)!)!.failure!.cause, "boom");
+});
+
+test("L2: a renewal racing a state change neither loses ownership nor extends verify_failed", async () => {
+  const { fs, mk } = setup();
+  const s = mk();
+  await s.acquire();
+  const lease = decodeLock(fs.docs.get(LOCK_PATH)!)!.leaseUntil;
+  await Promise.all([s.markVerifyFailed("boom"), s.renew()]);
+  assert.equal(s.lost, false);
+  const l = decodeLock(fs.docs.get(LOCK_PATH)!)!;
+  assert.equal(l.state, "verify_failed");
+  assert.equal(l.leaseUntil, lease, "verify_failed keeps leaseUntil");
+  // renew started first, the transition right after: both succeed in order
+  const t = mk();
+  fs.docs.delete(LOCK_PATH);
+  await t.acquire();
+  await Promise.all([t.renew(), t.release()]);
+  assert.equal(t.lost, false);
+  assert.equal(fs.docs.get(LOCK_PATH), undefined);
+  await t.renew(); // a tick after release does nothing
+  assert.equal(t.lost, false);
+});
+
+test("L3: skew is checked against local time both before and after the transaction", async () => {
+  const { clock, fs, mk } = setup();
+  const s = mk();
+  await s.acquire();
+  // the transaction takes 45 s: local-after matches the server, local-before is 45 s off
+  fs.beforeCommit = () => {
+    clock.t += 45_000;
+  };
+  await assert.rejects(s.fence(), /clock skew/);
+});
+
+test("L3: a skewed clock is caught by the pre-check before the lock or liveRelease is written", async () => {
+  const { fs, mk } = setup();
+  fs.serverSkewMs = 31_000;
+  await assert.rejects(mk().acquire(), /clock skew/);
+  assert.equal(fs.docs.get(LOCK_PATH), undefined, "lock never written");
+  fs.serverSkewMs = 0;
+  const s = mk();
+  await s.acquire();
+  fs.serverSkewMs = 31_000;
+  await assert.rejects(s.writeLiveRelease({ commit: "c", sourceTreeSha256: "t", revisions: {}, rulesRelease: { ruleset: "r", updateTime: "u" } }), /clock skew/);
+  assert.equal(await fs.get("settings/liveRelease"), null);
+});
+
+test("server-time fields are sent only as transforms, never with a value in the same write", async () => {
+  assert.throws(() => assertNoValueForTransform({ a: null }, ["a"]), /both written/);
+  assert.throws(() => assertNoValueForTransform({ failure: { at: null } }, ["failure.at"]), /both written/);
+  assert.doesNotThrow(() => assertNoValueForTransform({ failure: { cause: "x" } }, ["failure.at", "lastFenceAt"]));
+  assert.deepEqual(withoutPaths({ a: 1, failure: { at: null, cause: "x" } }, ["failure.at", "lastFenceAt"]), { a: 1, failure: { cause: "x" } });
+  // the fake enforces the same rule, so these writes would throw if they still carried null + transform
+  const { fs, mk } = setup();
+  const s = mk();
+  await s.acquire();
+  await s.markVerifyFailed("boom");
+  assert.ok(decodeLock(fs.docs.get(LOCK_PATH)!)!.failure!.at! > 0);
 });

@@ -123,3 +123,15 @@ test("grant writability and token bound", () => {
   assert.equal(skewOk(T, T + 30_000), true);
   assert.equal(skewOk(T, T + 30_001), false);
 });
+
+test("L1: a recovering lock carrying a verify_failed failure is busy for open-remember-device; deploy recovers it", () => {
+  const failure = { cause: "post-deploy verification failed", at: T - 40 * MINUTE, settled: false, checkStartedAt: null };
+  const cur = base({ state: "recovering", owner: "", command: "released", leaseUntil: 0, deadline: T - MINUTE, failure });
+  const d = decideAcquire(cur, T, { owner: me.owner, command: "open-remember-device" });
+  assert.equal(d.kind, "busy");
+  if (d.kind === "busy") assert.match(d.reason, /only scripts\/deploy\.sh/);
+  assert.equal(decideAcquire({ ...cur, failure: { ...failure, settled: true } }, T, { owner: me.owner, command: "open-remember-device" }).kind, "busy");
+  assert.equal(decideAcquire(cur, T, me).kind, "recover");
+  // without a failure record the switch may recover an abandoned lock as before
+  assert.equal(decideAcquire({ ...cur, failure: null }, T, { owner: me.owner, command: "open-remember-device" }).kind, "recover");
+});

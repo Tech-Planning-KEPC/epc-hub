@@ -74,6 +74,8 @@ function toRecovering(cur: OpsLock, me: Me, now: number, deadline: number): OpsL
  *  - held, lease valid                      -> busy
  *  - held, lease expired                    -> recover, deadline = recoverDeadline (leaseUntil + 15 min)
  *  - recovering, owner set and lease valid  -> busy
+ *  - recovering with a failure record, not deploy -> busy (a verify_failed incident taken over by a deploy that
+ *                                             then died: only scripts/deploy.sh may continue it, never clear it)
  *  - recovering otherwise (released/dead)   -> recover, deadline = max(old deadline, recoverDeadline)
  *  - verify_failed, not deploy              -> busy (only scripts/deploy.sh takes over)
  *  - verify_failed, deploy, settled ok      -> take (held)
@@ -89,6 +91,10 @@ export function decideAcquire(cur: OpsLock | null, now: number, me: Me): Acquire
     case "recovering":
       if (cur.owner && cur.leaseUntil > now) {
         return { kind: "busy", reason: `recovering by ${cur.command} (${cur.owner}) until ${iso(cur.leaseUntil)}` };
+      }
+      if (cur.failure && me.command !== "deploy") {
+        const what = cur.failure.settled ? "settled" : "unsettled";
+        return { kind: "busy", reason: `recovering from a verify_failed incident (${what}: ${cur.failure.cause || "no cause"}): only scripts/deploy.sh may take over` };
       }
       return { kind: "recover", next: toRecovering(cur, me, now, Math.max(cur.deadline ?? 0, recoverDeadline(cur))) };
     case "verify_failed":

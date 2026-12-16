@@ -4,7 +4,11 @@
 //   node scripts/ops/deploy-locked.ts --project <id> --alias <alias> --only all|rules|functions
 //        [--functions a,b] [--dev-rules-file <path>] [--dev-project <id>] [--repair-live-mismatch]
 //
-// Exit codes: 0 ok, 1 refused/error, 2 lock busy, 3 ownership lost, 4 verify_failed, 5 recovery still pending.
+// A partial target (--only rules, --only functions, or --functions a,b) is refused before the lock is taken unless the
+// parts not being deployed already match the new commit's record (live rules hash = prodRulesSha256; liveRelease tree =
+// sourceTreeSha256 with each skipped function still serving its liveRelease revision); otherwise run the full deploy.
+//
+// Exit codes: 0 ok (also when only the cleanup after a verified deploy failed: WARN), 1 refused/error, 2 lock busy, 3 ownership lost, 4 verify_failed, 5 recovery still pending.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { IsolatedCli, readOperatorAdc } from "./lib/cliRunner.ts";
@@ -109,6 +113,10 @@ async function main() {
   );
   switch (out.kind) {
     case "ok":
+      if (out.cleanupFailure) {
+        log(`WARN: deployed and verified (settings/liveRelease written), but cleanup did not finish: ${out.cleanupFailure}`);
+        log(`WARN: the ops lock (owner ${out.owner}) is left to expire; the next locked run recovers it and removes the run account`);
+      }
       log("done");
       return 0;
     case "busy":

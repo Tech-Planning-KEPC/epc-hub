@@ -220,3 +220,18 @@ test("verify-session-judgment writes verifiedReleases/{commit} with both rule ha
   assert.equal(rec.devRulesSha256, sha256Text(devRulesTransform(PROD_RULES)));
   assert.ok(rec.verifiedAt instanceof Date);
 });
+
+test("L1: open-remember-device cannot clear a verify_failed incident left recovering by a dead deploy", async () => {
+  const w = prod();
+  w.fs.docs.set(LIVE_RELEASE_PATH, w.live);
+  // a deploy took over verify_failed (-> recovering, failure kept) and then died; its lease is over
+  const failure = { cause: "post-deploy verification failed", at: w.clock.now() - 60 * MINUTE, settled: false, checkStartedAt: null };
+  const lock = { owner: "2".repeat(32), command: "deploy", leaseUntil: w.clock.now() - 20 * MINUTE, state: "recovering" as const, operations: [], deadline: w.clock.now() - MINUTE, grantExpiresAt: null, failure };
+  w.fs.docs.set(LOCK_PATH, encodeLock(lock));
+  const out = await openRememberDevice({ gcp: w.gcp, fs: w.fs, clock: w.clock, log: () => {} }, openPlan);
+  assert.equal(out.kind, "busy");
+  const after = (await w.fs.get(LOCK_PATH))!;
+  assert.equal(after.failure.cause, failure.cause, "failure record kept");
+  assert.equal(after.state, "recovering");
+  assert.equal((await w.fs.get("settings/features"))?.rememberDevice, undefined);
+});

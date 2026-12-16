@@ -71,8 +71,9 @@ export interface LiveCheckInput {
   mode: "download" | "liveRelease";
   liveRelease?: LiveRelease | null;
   /**
-   * download mode: function -> revision already verified for this same commit (an existing liveRelease of this commit
-   * and tree). A function still serving exactly that revision is not downloaded again (bundles expire after ~1 day).
+   * download mode: function -> revision already verified for this same source tree (an existing liveRelease whose
+   * sourceTreeSha256 equals the record's, whatever its commit). A function still serving exactly that revision is
+   * not downloaded again (bundles expire after ~1 day).
    */
   knownGood?: Record<string, string>;
   log?: (s: string) => void;
@@ -176,16 +177,45 @@ export async function stabilitySnapshot(gcp: Gcp, project: string, region: strin
   return out;
 }
 
-/** What serves now: each function's serviceConfig.revision and the rules release (for the liveRelease comparison). */
-export async function observeServing(gcp: Gcp, project: string, region: string, functions: string[]) {
+export interface ServingNow {
+  /** function -> serviceConfig.revision */
+  revisions: Record<string, string>;
+  rulesRelease: { ruleset: string; updateTime: string };
+  /**
+   * function -> why its traffic is not "that revision at 100%, nothing else, no tag" (split traffic, an older
+   * revision still receiving some, a traffic tag, a rollout in progress, no service). Empty when clean.
+   */
+  traffic: Record<string, string>;
+}
+
+/**
+ * What serves now, for the start-time comparison with settings/liveRelease (design 9.10.2 F "같은 비교": the traffic
+ * revisions and tags and the rules release). Per function: serviceConfig.revision plus its Cloud Run traffic split
+ * and tags (checkTraffic: 100% to that revision, no other revision with traffic, no tag).
+ */
+export async function observeServing(gcp: Gcp, project: string, region: string, functions: string[]): Promise<ServingNow> {
   const rel = await gcp.getRelease(project);
   const revisions: Record<string, string> = {};
+  const traffic: Record<string, string> = {};
   for (const fn of functions) {
     const f = await gcp.getFunction(project, region, fn);
     const rev = shortName(f?.serviceConfig?.revision);
-    if (rev) revisions[fn] = rev;
+    if (!rev) continue;
+    revisions[fn] = rev;
+    const svcName = f?.serviceConfig?.service;
+    if (!svcName) {
+      traffic[fn] = "no Cloud Run service";
+      continue;
+    }
+    const t = checkTraffic(await gcp.getService(svcName), rev);
+    if (!t.ok) traffic[fn] = t.reason;
   }
-  return { revisions, rulesRelease: { ruleset: rel.rulesetName, updateTime: rel.updateTime } };
+  return { revisions, rulesRelease: { ruleset: rel.rulesetName, updateTime: rel.updateTime }, traffic };
+}
+
+/** Differences between what serves now and settings/liveRelease, traffic split and tags included. */
+export function servingDiffs(lr: LiveRelease, now: ServingNow): string[] {
+  return [...compareWithLiveRelease(lr, now), ...Object.entries(now.traffic).sort().map(([fn, why]) => `${fn}: traffic ${why}`)];
 }
 
 export function decodeLiveRelease(d: Record<string, any> | null): LiveRelease | null {

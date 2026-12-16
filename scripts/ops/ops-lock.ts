@@ -18,7 +18,8 @@ export async function releaseLock(fs: FirestoreClient, owner: string): Promise<{
     const cur = decodeLock(await tx.get(LOCK_PATH));
     const r = manualRelease(cur, owner);
     if (!r.ok) return r;
-    tx.set(LOCK_PATH, { ...encodeLock(r.next), releasedAt: null, releasedOwner: owner }, { serverTimeFields: ["releasedAt"] });
+    // releasedAt gets only the REQUEST_TIME transform: a value (even null) plus a transform on one field is rejected.
+    tx.set(LOCK_PATH, { ...encodeLock(r.next), releasedOwner: owner }, { serverTimeFields: ["releasedAt"] });
     return { ok: true as const, deadline: r.next.deadline as number };
   });
   return result;
