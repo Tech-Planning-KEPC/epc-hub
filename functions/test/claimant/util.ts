@@ -3,7 +3,7 @@ import sharp from "sharp";
 import { PDFDocument } from "pdf-lib";
 import { anonToken, fakeRequest } from "../helpers";
 import { bucket, db } from "../../src/lib/firebase";
-import { handlers } from "../../src/claimant";
+import { handlers } from "../../src/claimant/handlers";
 import type { ClaimFormInput } from "../../src/claimant/form";
 
 export const H = handlers;

@@ -10,7 +10,7 @@ import type { InferBody, InferResponse } from "../../src/ocr/infer";
 import { setConsent } from "../../src/ocr/consent";
 import { OCR_NOTICE_VERSION } from "../../src/ocr/constants";
 import { OCR_SETTINGS_DEFAULTS } from "../../src/ocr/settings";
-import { ocrHandlers } from "../../src/ocr";
+import { ocrHandlers } from "../../src/ocr/handlers";
 import { pacificDate } from "../../src/shared/time";
 
 export const OH = ocrHandlers;
