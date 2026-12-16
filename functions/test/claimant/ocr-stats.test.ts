@@ -127,7 +127,9 @@ describe("submit statistics (6.9.7)", () => {
         merchant: { suggested: 2, matched: 2 },
       },
     });
-    const raw = JSON.stringify(ev[0]);
+    // Leave out the timestamp: its nanoseconds can contain "12000" by chance.
+    const { createdAt: _createdAt, ...rest } = ev[0] as Record<string, unknown>;
+    const raw = JSON.stringify(rest);
     for (const k of [runA, runB, runC, "Costco", "12000", draftId]) expect(raw).not.toContain(k);
   });
 
