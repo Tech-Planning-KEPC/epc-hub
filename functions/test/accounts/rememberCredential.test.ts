@@ -10,6 +10,7 @@ import { sha256Hex } from "../../src/lib/links";
 import { requireStaff } from "../../src/lib/session";
 import { changePasswordDef, completeCredentialOpDef, getCredentialOpResultDef, resumeCredentialOpDef } from "../../src/accounts/credentialFns";
 import { adminSetPasswordsDef } from "../../src/accounts/adminPasswords";
+import { adminQuarantineAccountDef } from "../../src/accounts/lifecycle";
 import { opIdFor } from "../../src/accounts/credentialOps";
 import { authOps } from "../../src/accounts/authOps";
 import { rebindDeviceDef, rememberDeviceDef } from "../../src/accounts/rememberFns";
@@ -159,6 +160,31 @@ describe("password change and remembered devices", () => {
     // Recovery: aborted for 15 minutes after abortedAt, then unknown.
     await db.doc(`credentialOps/${opId}`).update({ abortedAt: Timestamp.fromMillis(Date.now() - 16 * 60_000) });
     expect(await recovery({ opId })).toEqual({ state: "unknown" });
+  });
+
+  it("the start login is retired by a quarantine during the change: the op is aborted (not left open until expiresAt)", async () => {
+    const admin = await seedActiveAccount("admin", "admin", null, { uid: "uid-admin" });
+    const uid = await seedActiveAccount("dept-a", "dept", "10.1");
+    const at = nowSec() - 30;
+    const requestId = rid();
+    const real = authOps.createLoginUser.bind(authOps);
+    // While the new Auth user of the change is created, an admin quarantines the account (epoch + 1, opId null, the
+    // start login retired). assertState (login_changed) and op_superseded would fail; D7 closes the op first.
+    vi.spyOn(authOps, "createLoginUser").mockImplementationOnce(async (...args: Parameters<typeof authOps.createLoginUser>) => {
+      await adminQuarantineAccountDef.handler(req({ accountId: "dept-a", reason: "suspicious login" }, admin, nowSec() - 5, true));
+      return real(...args);
+    });
+    const e = await errOf(changePasswordDef.handler(req({ requestId, newPassword: PW, recoveryHash: RHASH }, uid, at)));
+    expect(e.reason).toBe("start_session_ended");
+    const opId = opIdFor("change", "dept-a", requestId);
+    const o = await op(opId);
+    expect(o).toMatchObject({ status: "aborted", abortReason: "start_session_ended", winnerUid: null });
+    expect(o.attempts.map((a: any) => a.status)).toEqual(["lost"]);
+    const u = await user("dept-a");
+    expect(u.authUid).toBeNull();
+    expect(u.credentialControl.opId).toBeNull();
+    expect(await authAccount(uid)).toMatchObject({ status: "retired", retiredFor: "account_ended" });
+    expect(await recovery({ opId })).toEqual({ state: "aborted" });
   });
 
   it("direct completion (completeCredentialOp, change evidence) needs a valid session of the start uid", async () => {

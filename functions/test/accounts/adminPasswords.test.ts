@@ -263,10 +263,14 @@ describe("finishing an admin-set password (9.14.10 A)", () => {
       changePasswordDef.handler(staffReq({ requestId: rid(), newPassword: "my own phrase", proof: { kind: "transfer_code", code: code! } }, uid)),
       "password_change_expired",
     );
+    // 9.10.2 E: an active device doc of the login (seeded directly) ends with the retirement.
+    const devRef = db.doc(`authAccounts/${uid}/devices/${"device-1".padEnd(22, "x")}`);
+    await devRef.set({ deviceId: devRef.id, endedAt: null, endReason: null, expiresAt: Timestamp.fromMillis(Date.now() + 86_400_000) });
     vi.spyOn(authOps, "disableLoginUser").mockResolvedValue("disabled");
     const out = await runExpireAdminSetPasswords();
     expect(out.retired).toEqual([uid]);
-    expect((await authAccount(uid)).status).toBe("retired");
+    expect(await authAccount(uid)).toMatchObject({ status: "retired", retiredFor: "admin_set_expired" });
+    expect((await devRef.get()).get("endReason")).toBe("password_changed");
     const u = await user("dept-a");
     expect(u.status).toBe("active");
     expect(u.authUid).toBeNull();

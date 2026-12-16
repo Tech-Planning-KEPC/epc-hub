@@ -50,12 +50,21 @@ type AuthData = NonNullable<CallableRequest["auth"]>;
 // 9.10.2 F 되돌리기 하한: the marker constant lives in entrypoints.ts (read there by scripts/deploy.sh).
 export { SESSION_JUDGMENT_VERSION };
 
-/** Throws when the deployed SESSION_JUDGMENT_VERSION does not match this build (unset = not configured, allowed). */
+/**
+ * Throws when the deployed SESSION_JUDGMENT_VERSION differs from this build (9.10.2 F: deploy.sh always writes it, and
+ * verify-live-judgment requires it on every serving revision). Unset or empty counts as different in a deployed
+ * project (a direct `firebase deploy` without deploy.sh, forbidden by ch.13); it is allowed only under an emulator or
+ * in a demo-* project (unit tests, E2E).
+ */
 export function assertSessionJudgmentVersion(env: NodeJS.ProcessEnv = process.env) {
   const v = env.SESSION_JUDGMENT_VERSION;
-  if (v !== undefined && v !== "" && v !== String(SESSION_JUDGMENT_VERSION)) {
-    fail("unavailable", "session_judgment_version_mismatch", "서버 설정 오류입니다. 관리자에게 알려 주세요.");
+  if (v === String(SESSION_JUDGMENT_VERSION)) return;
+  if (v === undefined || v === "") {
+    const project = env.GCLOUD_PROJECT ?? env.GCP_PROJECT ?? "";
+    const emulator = env.FUNCTIONS_EMULATOR === "true" || !!env.FIRESTORE_EMULATOR_HOST;
+    if (emulator || project.startsWith("demo-")) return;
   }
+  fail("unavailable", "session_judgment_version_mismatch", "서버 설정 오류입니다. 관리자에게 알려 주세요.");
 }
 
 /**

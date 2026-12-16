@@ -13,7 +13,14 @@ import {
   releaseDevicesDef,
   rememberDeviceDef,
 } from "../../src/accounts/rememberFns";
-import { deleteLoginAccountTree, endAllSessionsForUid, endRequestRef, expiryFor } from "../../src/accounts/remember";
+import {
+  deleteLoginAccountTree,
+  endAllSessionsForUid,
+  endRequestRef,
+  expiryFor,
+  readRememberSwitch,
+  readRememberSwitchForDisplay,
+} from "../../src/accounts/remember";
 import * as entry from "../../src/index";
 import { getLoginStageDef, getMyAccountDef } from "../../src/accounts/login";
 import { resetAccountsDef } from "../../src/accounts/reset";
@@ -61,6 +68,29 @@ const alive = (uid: string, at: number) => requireStaff(req({}, uid, at));
 beforeEach(async () => {
   await resetEmulators();
   await setSwitch("on");
+});
+
+describe("feature switch reads (F)", () => {
+  it("a read error propagates in a transaction and from the gate read; only the display read counts it as off", async () => {
+    await setSwitch("on");
+    const boom = Object.assign(new Error("transient"), { code: 14 });
+    const failingTx = { get: async () => Promise.reject(boom) } as unknown as FirebaseFirestore.Transaction;
+    await expect(readRememberSwitch(failingTx)).rejects.toBe(boom);
+    await expect(db.runTransaction((tx) => readRememberSwitch(tx))).resolves.toBe("on");
+    const ref = db.doc("settings/features");
+    const proto = Object.getPrototypeOf(ref);
+    const orig = proto.get;
+    proto.get = async function () {
+      throw boom;
+    };
+    try {
+      await expect(readRememberSwitch()).rejects.toBe(boom);
+      await expect(readRememberSwitchForDisplay()).resolves.toBe("off");
+    } finally {
+      proto.get = orig;
+    }
+    await expect(readRememberSwitchForDisplay()).resolves.toBe("on");
+  });
 });
 
 describe("D1 rememberDevice", () => {

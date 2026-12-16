@@ -12,7 +12,7 @@ import { hmacHex } from "../lib/links";
 import type { AuthAccount } from "../shared/types";
 import { authAccountRef, notifyEmailsCol, userRef, type UserDoc } from "./model";
 import { normalizeLoginId } from "./loginIds";
-import { readRememberSwitch } from "./remember";
+import { readRememberSwitchForDisplay } from "./remember";
 import { loginAccountOf, lookupAddress } from "./addressReservations";
 
 // ---------- getMyAccount ----------
@@ -30,7 +30,7 @@ export const getMyAccountDef = defineCallable({ schema: z.object({}).passthrough
   // 9.10.2 C: a refused session gets the reason code (session_expired, remember_expired, session_released,
   // login_not_active + retiredFor) with the judged auth_time in the error details (lib/session.ts).
   const s = await requireStaff(req, { allowMustChange: true });
-  const [snap, login, rememberDevice] = await Promise.all([userRef(s.accountId).get(), authAccountRef(s.uid).get(), readRememberSwitch()]);
+  const [snap, login, rememberDevice] = await Promise.all([userRef(s.accountId).get(), authAccountRef(s.uid).get(), readRememberSwitchForDisplay()]);
   // 9.10.2 B/F: the screen's expiry timer and remaining-period notice use only sessionUntil; serverTime lets it
   // correct the device clock. features.rememberDevice is the effective switch (off acts as paused once opened).
   const session = { authTime: s.authTime, sessionUntil: s.sessionUntilMs, serverTime: Date.now(), features: { rememberDevice } };
@@ -150,7 +150,7 @@ export const getLoginStageDef = defineCallable({ schema: z.object({ loginId: z.s
       if (owner.user.status === "pending_approval" && !owner.user.operatorRecoveryId) return { stage: "pending" };
     }
     // 9.10.2 A/F: the "이 기기 기억하기" date field is shown only while the switch is `on` (same for every id).
-    return { stage: "password", email, rememberEnabled: (await readRememberSwitch()) === "on" };
+    return { stage: "password", email, rememberEnabled: (await readRememberSwitchForDisplay()) === "on" };
   }),
 );
 
