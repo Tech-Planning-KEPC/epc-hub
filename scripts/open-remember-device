@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Ops command of design 9.10.2 F. Implementation and usage: scripts/ops/open-remember-device.ts
+set -euo pipefail
+exec node "$(cd "$(dirname "$0")" && pwd)/ops/open-remember-device.ts" "$@"
