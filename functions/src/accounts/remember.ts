@@ -106,11 +106,19 @@ export function rememberSwitchOf(d: Record<string, unknown> | undefined): Rememb
   return d?.rememberDeviceOpenedAt ? "paused" : "off";
 }
 
-/** Read the switch (in `tx` when given). Any read problem counts as off. */
+/**
+ * Read the switch (in `tx` when given). A read error propagates: a gate (D1-D6) must never turn a transient
+ * failure into remember_disabled, and inside a transaction the error must reach the retry logic.
+ */
 export async function readRememberSwitch(tx?: Transaction): Promise<RememberSwitch> {
+  const snap = tx ? await tx.get(featuresRef()) : await featuresRef().get();
+  return rememberSwitchOf(snap.data());
+}
+
+/** Informational reads only (getLoginStage, getMyAccount): any read problem counts as off (the screen hides the option). */
+export async function readRememberSwitchForDisplay(): Promise<RememberSwitch> {
   try {
-    const snap = tx ? await tx.get(featuresRef()) : await featuresRef().get();
-    return rememberSwitchOf(snap.data());
+    return await readRememberSwitch();
   } catch {
     return "off";
   }
@@ -174,16 +182,18 @@ export async function readRetireDevicesTx(tx: Transaction, uid: string | null | 
 /**
  * Same transaction as the retire write: retiredFor on the login and its active devices ended with the same reason
  * (account_ended / password_changed), plus one audit entry when any device was ended. Keys need no end mark: the
- * retired login is refused before C is looked at.
+ * retired login is refused before C is looked at. `admin_set_expired` (9.14.2 유효 기간) keeps that retiredFor; the
+ * device end reason list of B has no such value, so its devices end as `password_changed` (a password lifecycle end).
  */
-export function applyRetireDevices(tx: Transaction, prep: RetireDevices, retiredFor: Extract<RetiredFor, "account_ended" | "password_changed">, accountId: string) {
+export function applyRetireDevices(tx: Transaction, prep: RetireDevices, retiredFor: RetiredFor, accountId: string) {
   if (!prep.uid) return;
   tx.set(authAccountRef(prep.uid), { retiredFor }, { merge: true });
+  const reason: EndReason = retiredFor === "admin_set_expired" ? "password_changed" : retiredFor;
   const nowMs = Date.now();
   const ended: string[] = [];
   for (const d of prep.docs) {
     if (!isActiveDevice(d.data() as DeviceDoc, nowMs)) continue;
-    endDeviceDoc(tx, d.ref, retiredFor);
+    endDeviceDoc(tx, d.ref, reason);
     ended.push(d.id);
   }
   if (ended.length) {
@@ -191,7 +201,7 @@ export function applyRetireDevices(tx: Transaction, prep: RetireDevices, retired
       action: "remember_ended_by_retire",
       actor: "system",
       target: `users/${accountId}`,
-      details: { authUid: prep.uid, deviceIds: ended, endReason: retiredFor },
+      details: { authUid: prep.uid, deviceIds: ended, endReason: reason, retiredFor },
     });
   }
 }

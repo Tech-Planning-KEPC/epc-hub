@@ -120,10 +120,19 @@ describe("session judgment vectors (server = rules)", () => {
 });
 
 describe("SESSION_JUDGMENT_VERSION guard (9.10.2 F)", () => {
-  it("refuses only a different deployed value", () => {
-    expect(() => assertSessionJudgmentVersion({})).not.toThrow();
-    expect(() => assertSessionJudgmentVersion({ SESSION_JUDGMENT_VERSION: String(SESSION_JUDGMENT_VERSION) })).not.toThrow();
-    expect(() => assertSessionJudgmentVersion({ SESSION_JUDGMENT_VERSION: String(SESSION_JUDGMENT_VERSION + 1) })).toThrow();
+  it("refuses a different value; unset is refused in a deployed project, allowed under an emulator or demo-*", () => {
+    const v = String(SESSION_JUDGMENT_VERSION);
+    const real = { GCLOUD_PROJECT: "epc-claims-prod" };
+    expect(() => assertSessionJudgmentVersion({ ...real, SESSION_JUDGMENT_VERSION: v })).not.toThrow();
+    expect(() => assertSessionJudgmentVersion({ ...real, SESSION_JUDGMENT_VERSION: String(SESSION_JUDGMENT_VERSION + 1) })).toThrow();
+    expect(() => assertSessionJudgmentVersion(real)).toThrow();
+    expect(() => assertSessionJudgmentVersion({ ...real, SESSION_JUDGMENT_VERSION: "" })).toThrow();
+    expect(() => assertSessionJudgmentVersion({})).toThrow();
+    expect(() => assertSessionJudgmentVersion({ GCLOUD_PROJECT: "demo-epc" })).not.toThrow();
+    expect(() => assertSessionJudgmentVersion({ ...real, FUNCTIONS_EMULATOR: "true" })).not.toThrow();
+    expect(() => assertSessionJudgmentVersion({ ...real, FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080" })).not.toThrow();
+    // A wrong value is refused even under an emulator.
+    expect(() => assertSessionJudgmentVersion({ GCLOUD_PROJECT: "demo-epc", SESSION_JUDGMENT_VERSION: "0" })).toThrow();
   });
 });
 

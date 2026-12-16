@@ -584,10 +584,6 @@ export async function switchLogin(
     if (op.status !== "open" || op.winnerUid) precondition("op_closed", "이미 끝났거나 취소된 작업입니다.");
     if (op.expiresAt.toMillis() <= Date.now()) precondition("op_expired", "시간이 지났습니다. 처음부터 다시 해 주세요.");
     if (!attempt || attempt.status !== "confirmed") precondition("attempt_not_confirmed");
-    assertState(op.kind, st, op.ref, op.epoch, op.startAuthUid);
-    const u = st.u;
-    assertRegistrationCompletion(u, regx);
-    if (u.credentialControl?.opId !== opId || epochOf(u) !== op.epoch) precondition("op_superseded");
     const totpOff = adminTotpOff();
     if (op.accountType === "admin" && !totpOff) {
       if (!callerUid || callerUid !== attempt.uid) denied("totp_login_required");
@@ -598,8 +594,12 @@ export async function switchLogin(
     }
     // 9.10.2 D7 최종 연결 전환의 세션 확인: the session that started the op must still be valid (active login + C 1-4;
     // no mustChange gate). If not, the op is closed as `aborted` IN THIS TRANSACTION (returned as a value so the
-    // write commits; the caller turns it into start_session_ended).
+    // write commits; the caller turns it into start_session_ended). This runs after the caller checks (attempt, TOTP
+    // login) but BEFORE the state checks: when the start login was retired by a reset, quarantine or an admin-set
+    // password, assertState (login_changed / account_changed) or op_superseded would otherwise throw, roll back, and
+    // leave the op `open` until expiresAt instead of closing it as aborted.
     if (op.startSession && !startSessionAlive(op, startLogin, adminUser)) {
+      const cur = st.u;
       tx.update(opRef(opId), {
         status: "aborted",
         abortedAt: FieldValue.serverTimestamp(),
@@ -608,9 +608,13 @@ export async function switchLogin(
         needsCleanup: true,
       });
       abandonEnrollingDocs(tx, op, op.attempts);
-      if (u.credentialControl?.opId === opId) tx.update(userRef(u.accountId), { credentialControl: { epoch: u.credentialControl.epoch, opId: null } });
+      if (cur?.credentialControl?.opId === opId) tx.update(userRef(cur.accountId), { credentialControl: { epoch: cur.credentialControl.epoch, opId: null } });
       return { aborted: true as const };
     }
+    assertState(op.kind, st, op.ref, op.epoch, op.startAuthUid);
+    const u = st.u;
+    assertRegistrationCompletion(u, regx);
+    if (u.credentialControl?.opId !== opId || epochOf(u) !== op.epoch) precondition("op_superseded");
 
     // ---- writes ----
     if (op.kind === "admin_set" && !op.adminSet) precondition("op_closed");

@@ -25,6 +25,7 @@ const REAUTH_SECONDS = 300;
 import { opIdFor, requireRequestId, runAdminSetOp, type AdminSetOpInfo } from "./credentialOps";
 import { ADMIN_SET_VALID_DAYS, transferCodeHashOf } from "./mustChangeFlow";
 import { disableRetiredLogin } from "./revoke";
+import { applyRetireDevices, readRetireDevicesTx } from "./remember";
 
 export const ADMIN_SET_MAX_ACCOUNTS = 50;
 const TARGET_TYPES = new Set(["chair", "dept", "finance"]);
@@ -276,12 +277,15 @@ export async function runExpireAdminSetPasswords(nowMs = Date.now()): Promise<{ 
     const done = await db.runTransaction(async (tx) => {
       const cur = (await tx.get(d.ref)).data() as AuthAccount | undefined;
       const u = cur ? ((await tx.get(userRef(cur.accountId))).data() as UserDoc | undefined) : undefined;
+      // 9.10.2 E: the devices of the login retired here (read before any write).
+      const retireDevices = await readRetireDevicesTx(tx, cur?.status === "active" ? d.id : null);
       if (!cur || cur.status !== "active" || loginGate(cur, nowMs) !== "expired") return false;
       tx.set(
         d.ref,
         { status: "retired", retiredAt: FieldValue.serverTimestamp(), needsAuthDisable: true, retiredFor: "admin_set_expired", transferCodeHash: null, mustChangeCode: null, adminSetMac: null },
         { merge: true },
       );
+      applyRetireDevices(tx, retireDevices, "admin_set_expired", cur.accountId);
       if (u && u.authUid === d.id) tx.update(userRef(u.accountId), { authUid: null });
       writeAudit(tx, {
         action: "credential.admin_set_expired",
