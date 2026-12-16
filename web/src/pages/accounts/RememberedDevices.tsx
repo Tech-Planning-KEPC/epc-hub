@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ApiError, call } from "../../lib/api";
 import { useSession } from "../../lib/session";
 import { endText, koDate, lastDayOfExpiry } from "../../lib/remember/dates";
-import { logoutWithNotice, releaseFromCard, rememberHooks } from "../../lib/remember/device";
+import { logoutWithNotice, refusalGate, releaseFromCard, rememberHooks } from "../../lib/remember/device";
 import { runOwnEndAll } from "../../lib/remember/endAll";
 import { REFUSAL_CODES, RM } from "../../lib/remember/messages";
 import { dropUid, readRecords, updateRecords } from "../../lib/remember/records";
@@ -82,6 +82,7 @@ export function RememberedDevicesCard() {
     if (!ctx) return;
     setAllBusy(true);
     setAllMsg(null);
+    refusalGate.until = Date.now() + 120_000;
     try {
       const r = await runOwnEndAll(ctx.uid, fresh, () => setAllMsg({ text: RM.allChecking, retry: false }), isRefusal);
       switch (r.kind) {
@@ -110,6 +111,7 @@ export function RememberedDevicesCard() {
           setAllMsg({ text: RM.allFailed, retry: true });
       }
     } finally {
+      refusalGate.until = 0;
       setAllBusy(false);
     }
   }

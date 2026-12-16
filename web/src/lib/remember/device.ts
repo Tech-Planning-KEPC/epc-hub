@@ -26,7 +26,7 @@ export interface RememberCtx {
 
 /** Hooks the session provider installs: refusal logout, sessionUntil updates, logout with a notice. */
 export const rememberHooks = {
-  onRefusal: (_e: ApiError, _ctx: RememberCtx): void => undefined,
+  onRefusal: (_e: ApiError, _ctx: RememberCtx, _source?: "register"): void => undefined,
   onSessionUntil: (_ms: number | null, _ctx: RememberCtx): void => undefined,
   onLoggedOut: (_notice: string | null): void => undefined,
 };
@@ -46,9 +46,19 @@ function stillCurrent(ctx: RememberCtx): boolean {
   return !!rec && rec.uid === ctx.uid && rec.authTime === ctx.authTime && rec.seq === ctx.seq && readMySeq() === ctx.seq;
 }
 
-function handleRefusal(e: unknown, ctx: RememberCtx): boolean {
+/**
+ * While a flow that ends this very session runs ([해제] of this device, [모든 기기에서 로그아웃]), the signal's
+ * refusal is left to that flow so the G notice of the flow is the one shown.
+ */
+export const refusalGate = { until: 0 };
+export const refusalGated = () => Date.now() < refusalGate.until;
+
+/** D1 calls in flight in this tab (the session load must not resend them). */
+const inflight = new Set<string>();
+
+function handleRefusal(e: unknown, ctx: RememberCtx, source?: "register"): boolean {
   if (e instanceof ApiError && REFUSAL_CODES.has(e.reason)) {
-    rememberHooks.onRefusal(e, ctx);
+    rememberHooks.onRefusal(e, ctx, source);
     return true;
   }
   return false;
@@ -125,7 +135,7 @@ function settleRegister(ctx: RememberCtx, r: DeviceRecord, res: { ok: RememberAn
     if (next[r.deviceId]?.state === "pending") delete next[r.deviceId];
     return next;
   });
-  if (handleRefusal(e, ctx)) return "refused";
+  if (handleRefusal(e, ctx, "register")) return "refused";
   reportUntil(e, ctx);
   const reason = e instanceof ApiError ? e.reason : "unknown";
   const t = registerFailText(reason, sessionUntilOf(e));
@@ -158,23 +168,29 @@ export async function registerDevice(ctx: RememberCtx, lastDay: string): Promise
   });
   if (!saved) return "stale";
   const r = readRecords()[rec.deviceId];
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (attempt) await sleep(3000);
-    let out: RegisterResult;
-    try {
-      out = settleRegister(ctx, r, { ok: await sendRegister(r) });
-    } catch (e) {
-      out = settleRegister(ctx, r, { err: e });
+  inflight.add(r.deviceId);
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await sleep(3000);
+      let out: RegisterResult;
+      try {
+        out = settleRegister(ctx, r, { ok: await sendRegister(r) });
+      } catch (e) {
+        out = settleRegister(ctx, r, { err: e });
+      }
+      if (out !== "unknown") return out;
+      if (stillCurrent(ctx)) setRememberNotice({ text: RM.checking, checking: true });
     }
-    if (out !== "unknown") return out;
-    if (stillCurrent(ctx)) setRememberNotice({ text: RM.checking, checking: true });
+    updateRecords((all) => (all[r.deviceId] ? { ...all, [r.deviceId]: { ...all[r.deviceId], unknown: 2 } } : all));
+    return "unknown";
+  } finally {
+    inflight.delete(r.deviceId);
   }
-  updateRecords((all) => (all[r.deviceId] ? { ...all, [r.deviceId]: { ...all[r.deviceId], unknown: 2 } } : all));
-  return "unknown";
 }
 
 /** Session load: a pending of this session gets one more send; still unknown -> undo_pending. */
 async function retryRegister(ctx: RememberCtx, r: DeviceRecord) {
+  if (inflight.has(r.deviceId)) return;
   setRememberNotice({ text: RM.checking, checking: true });
   let out: RegisterResult;
   try {
@@ -356,29 +372,38 @@ export async function runSessionLoad(ctx: RememberCtx): Promise<void> {
 export async function releaseFromCard(ctx: RememberCtx, deviceId: string): Promise<"logout" | "ended" | "checking"> {
   const local = readRecords()[deviceId];
   if (local && local.uid === ctx.uid) {
-    const moved = await withAuthLock(() => {
-      if (!stillCurrent(ctx)) return null;
-      const cur = readRecords()[deviceId];
-      if (!cur) return null;
-      const { undo: _u, movedRetried: _m, ...rest } = cur;
-      const r: DeviceRecord = { ...rest, state: "release_pending", cause: "user", startedAuthTime: ctx.authTime, startedSeq: ctx.seq, expectAuthTime: null };
-      updateRecords((all) => ({ ...all, [deviceId]: r }));
-      return r;
-    });
-    if (!moved) return "checking";
-    const out = await sendReleases(ctx, [moved]);
-    if (out.logoutUser) {
-      await logoutNow(ctx, RM.releasedThisDevice);
-      return "logout";
+    refusalGate.until = Date.now() + 30_000;
+    try {
+      return await releaseOwn(ctx, deviceId);
+    } finally {
+      refusalGate.until = 0;
     }
-    if (out.unconfirmed) {
-      setRememberNotice({ text: RM.releaseChecking, checking: true });
-      return "checking";
-    }
-    return "ended";
   }
   const a = await call<{ results: ItemResult[]; sessionUntil: number | null }>("releaseDevices", { items: [{ deviceId }], reason: "released" });
   rememberHooks.onSessionUntil(a.sessionUntil, ctx);
+  return "ended";
+}
+
+async function releaseOwn(ctx: RememberCtx, deviceId: string): Promise<"logout" | "ended" | "checking"> {
+  const moved = await withAuthLock(() => {
+    if (!stillCurrent(ctx)) return null;
+    const cur = readRecords()[deviceId];
+    if (!cur) return null;
+    const { undo: _u, movedRetried: _m, ...rest } = cur;
+    const r: DeviceRecord = { ...rest, state: "release_pending", cause: "user", startedAuthTime: ctx.authTime, startedSeq: ctx.seq, expectAuthTime: null };
+    updateRecords((all) => ({ ...all, [deviceId]: r }));
+    return r;
+  });
+  if (!moved) return "checking";
+  const out = await sendReleases(ctx, [moved]);
+  if (out.logoutUser) {
+    await logoutNow(ctx, RM.releasedThisDevice);
+    return "logout";
+  }
+  if (out.unconfirmed) {
+    setRememberNotice({ text: RM.releaseChecking, checking: true });
+    return "checking";
+  }
   return "ended";
 }
 

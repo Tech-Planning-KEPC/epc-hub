@@ -21,7 +21,7 @@ import {
 import { decidePending, decidePendingCopy, reconcile, refusalApplies, type SdkLogin } from "./remember/reconcile";
 import { onPendingFinish, onRefusal, readRecords, writeRecords } from "./remember/records";
 import {
-  finishPendingRelease, logoutD4, rememberHooks, runSessionLoad, type RememberCtx, type RememberSwitch,
+  finishPendingRelease, logoutD4, refusalGated, rememberHooks, runSessionLoad, type RememberCtx, type RememberSwitch,
 } from "./remember/device";
 import { REFUSAL_CODES, REMEMBER_ERROR_TEXTS, RM, refusalText } from "./remember/messages";
 import { setRememberNotice } from "./remember/notices";
@@ -152,7 +152,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }
 
   /** E 거부 처리: compare under the lock, then log out with the reason's notice. */
-  async function handleRefusal(e: ApiError, started: { uid: string; authTime: number; seq: number } | null) {
+  async function handleRefusal(e: ApiError, started: { uid: string; authTime: number; seq: number } | null, source?: "register") {
+    // A flow ending this very session is running ([해제] of this device, all devices): it logs out with its notice.
+    if (refusalGated()) {
+      setTimeout(() => void recheck(), 30_000);
+      return;
+    }
     // D7: while this tab's change marker is valid, the old uid's refusal is not a logout (the change screen stays).
     if (d7TabMarkerValid()) return;
     const retiredFor = (e.details?.retiredFor as string | null | undefined) ?? null;
@@ -166,6 +171,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (judged != null && me && judged !== me.authTime) return void load(auth.currentUser, true).catch(() => undefined);
     const st = started ?? (me ? { uid: me.uid, authTime: me.authTime, seq: readMySeq() ?? -1 } : null);
     if (!st) return;
+    // E: without Web Locks a late refusal (for another login than this tab's current one) is not a logout;
+    // the screen stays covered with a reload request.
+    if (!hasLocks() && me && (me.uid !== st.uid || me.authTime !== st.authTime)) {
+      setVeil({ kind: "stale", text: RM.refreshForLogin });
+      return;
+    }
     let applied = false;
     const act = async () => {
       if (hasLocks() && !refusalApplies(st, readAuthRecord(), me)) return;
@@ -180,7 +191,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       return void load(auth.currentUser, true).catch(() => undefined);
     }
     clearTimers();
-    const justReleased = e.reason === "session_released" && Date.now() - st.authTime * 1000 < 120_000;
+    // G: session_released answering D1 right after the login = the just-committed all-devices boundary.
+    const justReleased = e.reason === "session_released" && source === "register";
     goLogin(justReleased ? RM.sessionReleasedJustNow : refusalText(e.reason, retiredFor), justReleased ? { blockUntil: Date.now() + 5000 } : {});
   }
 
@@ -457,7 +469,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     alive.current = true;
     holdTabLock();
-    rememberHooks.onRefusal = (e, ctx) => void handleRefusal(e, { uid: ctx.uid, authTime: ctx.authTime, seq: ctx.seq });
+    rememberHooks.onRefusal = (e, ctx, source) => void handleRefusal(e, { uid: ctx.uid, authTime: ctx.authTime, seq: ctx.seq }, source);
     rememberHooks.onSessionUntil = (ms) => {
       const until = ms == null ? null : ms - clockOffset.current;
       setSessionUntil(until);
