@@ -4,9 +4,12 @@
 //     an out-of-range day blocks [로그인] with the error tied to the field; a remembered login registers the device
 //     (D1), a new context with the same storage opens the staff screen without logging in, and [해제] of this
 //     device in 내 정보 logs out with the G notice.
+//   - D6 by a chair: [모든 기기 로그아웃] on the 부장 결재 위임 screen for its committee's leader (reason, re-auth at
+//     prepare, expectAuthUid from getCommitteeDepartments) ends the leader's remembered device (admin_released).
 import { expect, test, type Page } from "@playwright/test";
 import { clearRateLimits, db, waitFor } from "../helpers/admin";
 import { ACCOUNTS } from "../helpers/accounts";
+import { login, newActor } from "../helpers/staff";
 
 const leader = ACCOUNTS.leader;
 const FEATURES = "settings/features";
@@ -113,4 +116,41 @@ test("switch on: remember box, last-day range, device remembered across contexts
   await expect(page).toHaveURL(/\/login/);
   await waitFor("device ended", async () => (await db.doc(`authAccounts/${leader.uid}/devices/${deviceId}`).get()).get("endedAt"));
   await expect.poll(() => page.evaluate(() => localStorage.getItem("epcRememberDevices"))).toBeNull();
+});
+
+test("D6 by a chair: [모든 기기 로그아웃] on 부장 결재 위임 ends the leader's devices", async ({ page, browser }, info) => {
+  await setSwitch("on");
+  await endLeaderDevices();
+  // The leader logs in with "이 기기 기억하기" (D1 registers this device).
+  await toPasswordStep(page);
+  const box = page.getByRole("checkbox", { name: /이 기기 기억하기/ });
+  if (!(await box.isChecked())) await box.check();
+  await page.locator("#login-pw").fill(leader.password);
+  await page.getByRole("button", { name: "로그인", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "결재 대기" })).toBeVisible();
+  const deviceId = await waitFor("remembered device", async () => {
+    const snap = await db.collection(`authAccounts/${leader.uid}/devices`).get();
+    return snap.docs.find((x) => !x.get("endedAt"))?.id ?? null;
+  });
+
+  const chair = await newActor(browser, info);
+  await login(chair, ACCOUNTS.chair);
+  await chair.goto("/app/committee");
+  await expect(chair.getByRole("heading", { name: "부장 결재 위임", level: 1 })).toBeVisible();
+  const card = chair.getByRole("article", { name: `${leader.scopeCode} ` });
+  await card.getByRole("button", { name: /모든 기기 로그아웃/ }).click();
+  const dlg = chair.getByRole("dialog");
+  await expect(dlg.getByText("비밀번호는 바뀌지 않습니다", { exact: false })).toBeVisible();
+  const go = dlg.getByRole("button", { name: "로그아웃", exact: true });
+  await dlg.getByLabel(/사유/).fill("휴대폰 분실");
+  await go.click();
+  // The chair just logged in, so prepare's 5-minute re-auth check passes without the password dialog.
+  await expect(dlg.getByText("이 계정의 모든 기기를 로그아웃했습니다.")).toBeVisible();
+  await waitFor("device ended", async () => (await db.doc(`authAccounts/${leader.uid}/devices/${deviceId}`).get()).get("endReason") === "admin_released");
+  const req = (await db.collection(`authAccounts/${leader.uid}/endRequests`).where("byAccountId", "==", ACCOUNTS.chair.accountId).get()).docs;
+  expect(req.some((d) => d.get("state") === "done" && d.get("reason") === "휴대폰 분실")).toBe(true);
+  await chair.context().close();
+  // The leader's open screen leaves (E): the next server check refuses the ended session.
+  await page.reload();
+  await expect(page).toHaveURL(/\/login/, { timeout: 30_000 });
 });
